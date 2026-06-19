@@ -1,0 +1,401 @@
+/*============================================================================
+ * ck286.c - 286-era chipset implementations (lifted from cache-kit CK_LEGAC.C)
+ *
+ * Only the chipsets that run on an 80286: C&T CS8221 (NEAT), C&T 82C235 (SCAT),
+ * Headland HT12/HT101/HT102, VLSI VL82C100/VL82C311. Detection, A20 control,
+ * chipset cache enable, and the documented register layout are kept verbatim;
+ * shadow ops remain info-only stubs here (the documented shadow-register
+ * locations are noted for the future shadow_set write side).
+ *
+ * All use the legacy 0x22/0x23 index/data ports.
+ *============================================================================*/
+
+#include "ck_hal.h"
+
+#define LEGACY_INDEX_PORT   0x22
+#define LEGACY_DATA_PORT    0x23
+
+/*--- shared legacy register helpers (lifted) -------------------------------*/
+
+static unsigned char legacy_read_default(unsigned char reg)
+{
+    return legacy_read_22_23(reg);
+}
+
+static void legacy_write_default(unsigned char reg, unsigned char val)
+{
+    legacy_write_22_23(reg, val);
+}
+
+static int legacy_reg_read(int reg)
+{
+    if (reg < 0 || reg > 0xFF) return -1;
+    return legacy_read_default((unsigned char)reg);
+}
+
+static int legacy_reg_write(int reg, int val)
+{
+    if (reg < 0 || reg > 0xFF || val < 0 || val > 0xFF) return HAL_ERR_PARAM;
+    legacy_write_default((unsigned char)reg, (unsigned char)val);
+    return HAL_OK;
+}
+
+/*============================================================================
+ * C&T CS8221 (NEAT) - 286.  A20 in RB12 (0x6F) GA20 bit (bit1, inverted:
+ * clear = A20 enabled). The old "control reg 0x1D" was cache-kit lore.
+ *
+ * Shadow/ROM control (verified: CS8221 databook + 86Box neat.c) - the cache-kit
+ * comment claiming 0x19-0x1B was WRONG; the real registers are:
+ *   RB1 (0x65): per-64K ROM enable  (bits 0-3 = F,E,D,C; 0 = ROM enabled)
+ *             + per-64K write-protect(bits 4-7 = F,E,D,C; 1 = read-only)
+ *   RB4 (0x68): per-16K shadow ENABLE, C0000-DFFFF (bit0=C0000 .. bit7=DC000)
+ *   RB5 (0x69): per-16K shadow ENABLE, E0000-FFFFF (bit0=E0000 .. bit7=FC000)
+ * => 16 controllable 16K blocks span C0000-FFFFF (regions 0..15).
+ * ROMCS has priority: a block is RAM only if its RB1 ROM bit = 1 AND its
+ * RB4/RB5 enable bit = 1.
+ *
+ * Prerequisites (assumed already set by BIOS; not touched here): the 384K
+ * "640K-1M hole" DRAM must be present and relocated (RB7 bit6 / RB2 bit7) to
+ * back the shadow blocks, and the active EMS page frame (if any) must not
+ * overlap blocks used as UMBs. For an RO shadow the caller must copy ROM->RAM
+ * before enabling; an RW UMB needs no copy (scratch RAM).
+ *============================================================================*/
+
+#define NEAT_RB12_MISC      0x6F    /* RB12 "misc" reg; bit1 (GA20) gates A20 */
+#define NEAT_A20_BIT        0x02    /* GA20: SET = A20 masked, CLEAR = A20 enabled */
+
+#define NEAT_RB1_ROMCFG     0x65    /* ROM enable + write-protect, per 64K seg */
+#define NEAT_RB4_SHEN_CD    0x68    /* shadow enable, C0000-DFFFF, per 16K     */
+#define NEAT_RB5_SHEN_EF    0x69    /* shadow enable, E0000-FFFFF, per 16K     */
+#define NEAT_SHADOW_REGIONS 16      /* 16K blocks across C0000-FFFFF           */
+
+/*
+ * NEAT detection, verified against the real CS8221 register model (86Box
+ * neat.c): port 0x22 is a readable index latch and the data port (0x23) only
+ * decodes indices 0x60-0x6E (out-of-window reads float to 0xFF). The earlier
+ * 0x1D/0x19 heuristic was wrong - those indices are outside NEAT's window, so
+ * every read returned 0xFF and detection silently failed on real hardware.
+ * (It only "passed" against the host register-file sim, which answered any
+ * index.) We now identify the chip non-destructively by:
+ *   1. round-tripping two distinct index values through 0x22, and
+ *   2. confirming the data port answers in-window but floats out-of-window.
+ */
+static int neat_probe(void)
+{
+    unsigned char a, b, win_in, win_out;
+
+    io_write_byte(LEGACY_INDEX_PORT, 0x65);
+    a = io_read_byte(LEGACY_INDEX_PORT);
+    io_write_byte(LEGACY_INDEX_PORT, 0x6A);
+    b = io_read_byte(LEGACY_INDEX_PORT);
+    if (a != 0x65 || b != 0x6A)
+        return 0;                       /* no index latch -> not an index/data chipset */
+
+    io_write_byte(LEGACY_INDEX_PORT, 0x10);             /* outside NEAT 0x60-0x6E window */
+    win_out = io_read_byte(LEGACY_DATA_PORT);
+    io_write_byte(LEGACY_INDEX_PORT, NEAT_RB4_SHEN_CD); /* 0x68, inside the window       */
+    win_in  = io_read_byte(LEGACY_DATA_PORT);
+
+    return (win_out == 0xFF && win_in != 0xFF);
+}
+
+static int neat_a20_get(void)
+{
+    /* A20 is enabled when the GA20 gate bit is CLEAR (RB12; cf. 86Box neat.c
+     * mem_a20_alt = !(val & RB12_GA20)). */
+    return (legacy_read_default(NEAT_RB12_MISC) & NEAT_A20_BIT) ? 0 : 1;
+}
+
+static int neat_a20_set(int enable)
+{
+    unsigned char val = legacy_read_default(NEAT_RB12_MISC);
+    if (enable) val &= ~NEAT_A20_BIT;   /* clear GA20 to enable A20 */
+    else        val |=  NEAT_A20_BIT;   /* set GA20 to mask A20      */
+    legacy_write_default(NEAT_RB12_MISC, val);
+    return HAL_OK;
+}
+
+/* 286 chipsets have no CPU L2 cache to control: report "enabled". */
+static int neat_cache_get(void) { return CACHE_ENABLED; }
+
+/* Map a 16K shadow region (0 = C0000, 4 = D0000, 8 = E0000, 12 = F0000) to its
+ * RB1 ROM/WP bits (per 64K segment) and RB4/RB5 enable bit (per 16K). */
+static void neat_shadow_bits(int region, int *rom_bit, int *wp_bit,
+                             unsigned char *en_reg, int *en_bit)
+{
+    int g  = region >> 2;                 /* 0=C,1=D,2=E,3=F */
+    *rom_bit = 3 - g;                      /* RB1 ROM-enable bit (0=ROM on)  */
+    *wp_bit  = 7 - g;                      /* RB1 write-protect bit (1=RO)   */
+    if (region < 8) { *en_reg = NEAT_RB4_SHEN_CD; *en_bit = region;     }
+    else            { *en_reg = NEAT_RB5_SHEN_EF; *en_bit = region - 8; }
+}
+
+static int neat_shadow_set(int region, int mode)
+{
+    int rom_bit, wp_bit, en_bit;
+    unsigned char en_reg, rb1, en;
+
+    if (region < 0 || region >= NEAT_SHADOW_REGIONS) return HAL_ERR_PARAM;
+    neat_shadow_bits(region, &rom_bit, &wp_bit, &en_reg, &en_bit);
+
+    rb1 = legacy_read_default(NEAT_RB1_ROMCFG);   /* read-modify-write: keep */
+    en  = legacy_read_default(en_reg);            /* other blocks' bits intact */
+
+    switch (mode) {
+    case SHADOW_DISABLED:                          /* ROM visible */
+        rb1 &= (unsigned char)~(1 << rom_bit);     /* ROM enabled (0)  */
+        en  &= (unsigned char)~(1 << en_bit);      /* shadow disabled  */
+        break;
+    case SHADOW_RO:                                /* read-only RAM copy */
+        rb1 |= (unsigned char)(1 << rom_bit);      /* ROM disabled (1) */
+        rb1 |= (unsigned char)(1 << wp_bit);       /* write-protect (1) */
+        en  |= (unsigned char)(1 << en_bit);       /* shadow enabled    */
+        break;
+    case SHADOW_RW:                                /* read-write UMB */
+        rb1 |= (unsigned char)(1 << rom_bit);      /* ROM disabled (1) */
+        rb1 &= (unsigned char)~(1 << wp_bit);      /* writable (0)      */
+        en  |= (unsigned char)(1 << en_bit);       /* shadow enabled    */
+        break;
+    default:
+        return HAL_ERR_PARAM;
+    }
+
+    legacy_write_default(NEAT_RB1_ROMCFG, rb1);
+    legacy_write_default(en_reg, en);
+    return HAL_OK;
+}
+
+static int neat_shadow_get(int region)
+{
+    int rom_bit, wp_bit, en_bit;
+    unsigned char en_reg, rb1, en;
+
+    if (region < 0 || region >= NEAT_SHADOW_REGIONS) return HAL_ERR_PARAM;
+    neat_shadow_bits(region, &rom_bit, &wp_bit, &en_reg, &en_bit);
+
+    rb1 = legacy_read_default(NEAT_RB1_ROMCFG);
+    en  = legacy_read_default(en_reg);
+
+    /* RAM only if shadow enabled AND ROM disabled (ROMCS priority). */
+    if (!(en & (1 << en_bit)) || !(rb1 & (1 << rom_bit)))
+        return SHADOW_DISABLED;
+    return (rb1 & (1 << wp_bit)) ? SHADOW_RO : SHADOW_RW;
+}
+
+const chipset_ops_t ops_ct_neat = {
+    "C&T CS8221 (NEAT)", "C&T", "B", 72,
+    neat_probe,
+    neat_cache_get, hal_stub_unsupported_i, generic_invd_flush, 0,
+    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
+    NEAT_SHADOW_REGIONS, neat_shadow_get, neat_shadow_set,  /* real shadow/UMB! */
+    neat_a20_get, neat_a20_set,                             /* direct A20 control */
+    32, 0x00, legacy_reg_read, legacy_reg_write,
+    0, LEGACY_INDEX_PORT, LEGACY_DATA_PORT                  /* controllable now */
+};
+
+/*============================================================================
+ * C&T 82C235 (SCAT) - 286.  ID 0x11 at reg 0x17; cache enable reg 0x14 bit0.
+ *============================================================================*/
+
+#define CT_CACHE_REG        0x14
+#define CT_CACHE_ENABLE     0x01
+
+static int ct_cache_get(void)
+{
+    return (legacy_read_default(CT_CACHE_REG) & CT_CACHE_ENABLE) ? CACHE_ENABLED : CACHE_DISABLED;
+}
+
+static int ct_cache_set(int enable)
+{
+    unsigned char val = legacy_read_default(CT_CACHE_REG);
+    if (enable) val |= CT_CACHE_ENABLE;
+    else        val &= ~CT_CACHE_ENABLE;
+    legacy_write_default(CT_CACHE_REG, val);
+    return HAL_OK;
+}
+
+static int ct_scat_probe(void)
+{
+    if (!legacy_port_valid(LEGACY_INDEX_PORT, LEGACY_DATA_PORT)) return 0;
+    return (legacy_read_default(0x17) == 0x11) ? 1 : 0;
+}
+
+const chipset_ops_t ops_ct_scat = {
+    "C&T 82C235 (SCAT)", "C&T", "C", 55,
+    ct_scat_probe,
+    ct_cache_get, ct_cache_set, generic_invd_flush, 0,
+    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
+    0, hal_stub_unsupported_i, hal_stub_unsupported_ii,
+    generic_port92_a20_get, generic_port92_a20_set,
+    32, 0x00, legacy_reg_read, legacy_reg_write,
+    0, LEGACY_INDEX_PORT, LEGACY_DATA_PORT
+};
+
+/*============================================================================
+ * Headland HT12 - 286/386.  ID 0x1x at reg 0x17; cache reg 0x10 bit0;
+ * shadow control 0x12-0x13 (documented; shadow_set not yet implemented).
+ *============================================================================*/
+
+#define HEADLAND_CACHE_REG      0x10
+#define HEADLAND_CACHE_ENABLE   0x01
+
+static int headland_ht12_probe(void)
+{
+    unsigned char id;
+    if (!legacy_port_valid(LEGACY_INDEX_PORT, LEGACY_DATA_PORT)) return 0;
+    id = legacy_read_default(0x17);
+    return ((id & 0xF0) == 0x10) ? 1 : 0;
+}
+
+static int headland_cache_get(void)
+{
+    return (legacy_read_default(HEADLAND_CACHE_REG) & HEADLAND_CACHE_ENABLE) ? CACHE_ENABLED : CACHE_DISABLED;
+}
+
+static int headland_cache_set(int enable)
+{
+    unsigned char val = legacy_read_default(HEADLAND_CACHE_REG);
+    if (enable) val |= HEADLAND_CACHE_ENABLE;
+    else        val &= ~HEADLAND_CACHE_ENABLE;
+    legacy_write_default(HEADLAND_CACHE_REG, val);
+    return HAL_OK;
+}
+
+const chipset_ops_t ops_headland_ht12 = {
+    "Headland HT12", "Headland", "B", 72,
+    headland_ht12_probe,
+    headland_cache_get, headland_cache_set, generic_invd_flush, 0,
+    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
+    0, hal_stub_unsupported_i, hal_stub_unsupported_ii,   /* shadow @0x12-0x13: TODO */
+    generic_port92_a20_get, generic_port92_a20_set,
+    32, 0x00, legacy_reg_read, legacy_reg_write,
+    0, LEGACY_INDEX_PORT, LEGACY_DATA_PORT
+};
+
+/*============================================================================
+ * Headland HT101 / HT102 - early 286 (info-only).  ID 0x0x / 0x2x at reg 0x17.
+ *============================================================================*/
+
+static int headland_ht101_probe(void)
+{
+    unsigned char id;
+    if (!legacy_port_valid(LEGACY_INDEX_PORT, LEGACY_DATA_PORT)) return 0;
+    id = legacy_read_default(0x17);
+    return ((id & 0xF0) == 0x00 && id != 0x00) ? 1 : 0;
+}
+
+const chipset_ops_t ops_headland_ht101 = {
+    "Headland HT101", "Headland", "I", 30,
+    headland_ht101_probe,
+    neat_cache_get, hal_stub_unsupported_i, generic_invd_flush, 0,
+    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
+    0, hal_stub_unsupported_i, hal_stub_unsupported_ii,
+    generic_port92_a20_get, generic_port92_a20_set,
+    32, 0x00, legacy_reg_read, legacy_reg_write,
+    1, LEGACY_INDEX_PORT, LEGACY_DATA_PORT
+};
+
+static int headland_ht102_probe(void)
+{
+    unsigned char id;
+    if (!legacy_port_valid(LEGACY_INDEX_PORT, LEGACY_DATA_PORT)) return 0;
+    id = legacy_read_default(0x17);
+    return ((id & 0xF0) == 0x20) ? 1 : 0;
+}
+
+const chipset_ops_t ops_headland_ht102 = {
+    "Headland HT102", "Headland", "I", 30,
+    headland_ht102_probe,
+    neat_cache_get, hal_stub_unsupported_i, generic_invd_flush, 0,
+    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
+    0, hal_stub_unsupported_i, hal_stub_unsupported_ii,
+    generic_port92_a20_get, generic_port92_a20_set,
+    32, 0x00, legacy_reg_read, legacy_reg_write,
+    1, LEGACY_INDEX_PORT, LEGACY_DATA_PORT
+};
+
+/*============================================================================
+ * VLSI VL82C100 (286) / VL82C311 (286/386).  ID reg 0xFF (0xAx/0xBx);
+ * cache reg 0x12 bit0.
+ *============================================================================*/
+
+#define VLSI_ID_REG         0xFF
+#define VLSI_CACHE_REG      0x12
+#define VLSI_CACHE_ENABLE   0x01
+
+static int vlsi_cache_get(void)
+{
+    return (legacy_read_default(VLSI_CACHE_REG) & VLSI_CACHE_ENABLE) ? CACHE_ENABLED : CACHE_DISABLED;
+}
+
+static int vlsi_cache_set(int enable)
+{
+    unsigned char val = legacy_read_default(VLSI_CACHE_REG);
+    if (enable) val |= VLSI_CACHE_ENABLE;
+    else        val &= ~VLSI_CACHE_ENABLE;
+    legacy_write_default(VLSI_CACHE_REG, val);
+    return HAL_OK;
+}
+
+static int vlsi_probe(void)
+{
+    unsigned char id;
+    if (!legacy_port_valid(LEGACY_INDEX_PORT, LEGACY_DATA_PORT)) return 0;
+    id = legacy_read_default(VLSI_ID_REG);
+    return ((id & 0xF0) == 0xA0 || (id & 0xF0) == 0xB0) ? 1 : 0;
+}
+
+static int vlsi_311_probe(void)
+{
+    unsigned char id;
+    if (!legacy_port_valid(LEGACY_INDEX_PORT, LEGACY_DATA_PORT)) return 0;
+    id = legacy_read_default(VLSI_ID_REG);
+    return ((id & 0xF0) == 0xB0) ? 1 : 0;   /* VL82C311: 0xBx */
+}
+
+const chipset_ops_t ops_vlsi_vl82c100 = {
+    "VLSI VL82C100", "VLSI", "I", 30,
+    vlsi_probe,
+    vlsi_cache_get, vlsi_cache_set, generic_invd_flush, 0,
+    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
+    0, hal_stub_unsupported_i, hal_stub_unsupported_ii,
+    generic_port92_a20_get, generic_port92_a20_set,
+    32, 0x00, legacy_reg_read, legacy_reg_write,
+    1, LEGACY_INDEX_PORT, LEGACY_DATA_PORT
+};
+
+const chipset_ops_t ops_vlsi_vl82c311 = {
+    "VLSI VL82C311", "VLSI", "B", 70,
+    vlsi_311_probe,
+    vlsi_cache_get, vlsi_cache_set, generic_invd_flush, 0,
+    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
+    0, hal_stub_unsupported_i, hal_stub_unsupported_ii,
+    generic_port92_a20_get, generic_port92_a20_set,
+    32, 0x00, legacy_reg_read, legacy_reg_write,
+    0, LEGACY_INDEX_PORT, LEGACY_DATA_PORT
+};
+
+/*============================================================================
+ * Detection - probe order: most-specific ID first (VL82C311 before VL82C100,
+ * HT12 before HT101/102), so a more-capable match wins.
+ *============================================================================*/
+
+static const chipset_ops_t *ck286_table[] = {
+    &ops_ct_neat,
+    &ops_ct_scat,
+    &ops_headland_ht12,
+    &ops_vlsi_vl82c311,
+    &ops_vlsi_vl82c100,
+    &ops_headland_ht102,
+    &ops_headland_ht101,
+    0
+};
+
+const chipset_ops_t *ck286_detect(void)
+{
+    int i;
+    for (i = 0; ck286_table[i] != 0; i++) {
+        if (ck286_table[i]->probe()) return ck286_table[i];
+    }
+    return 0;
+}

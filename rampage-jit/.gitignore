@@ -1,0 +1,10 @@
+# build artifacts
+*.obj
+*.exe
+*.map
+*.err
+# host test binaries
+test_host
+bench_host
+*.lst
+*.com
