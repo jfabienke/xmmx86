@@ -23,8 +23,10 @@ const board_descriptor_t board_ast_rampage286 = {
     16                 /* bus_width: 286 AT card (16-bit)          */
 };
 
-/* Lo-tech 2MB EMS: base 0x260, 4 windows in a 64KB frame at E000h,
- * raw page number 0..127, no commit, write-only registers. */
+/* Lo-tech 2MB EMS: base 0x260, 4 windows in a 64KB frame at E000h, raw page
+ * number 0..127, no commit, write-only; unmap = 0xFF. CONFIRMED against the
+ * published LTEMM r01 source (lotech-analysis/): consecutive ports ("registers
+ * sequential from base", INC BX), PHYS_PAGES=4, PAGE_MAX=128, DIS_EMS=0FFH. */
 const board_descriptor_t board_lotech_2mb = {
     "Lo-tech 2MB EMS", EMIT_CONSECUTIVE,
     0x0260, 0xE000, 4, 127, 0, 0x00, 0xFF,
