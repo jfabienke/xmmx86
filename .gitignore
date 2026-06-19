@@ -1,0 +1,23 @@
+# macOS
+.DS_Store
+
+# Third-party AST SuperPak distribution (not ours; bulky, copyrighted).
+# The single REMM driver under study lives in remm-analysis/ and is tracked.
+AST SuperPak software - Version 6/
+
+# DOS build artifacts (Open Watcom / NASM)
+*.obj
+*.OBJ
+*.o
+*.exe
+*.EXE
+*.com
+*.COM
+*.map
+*.err
+*.lst
+
+# host test binaries
+test_host
+bench_host
+test_neat

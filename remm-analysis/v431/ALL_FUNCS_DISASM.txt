@@ -1,0 +1,2654 @@
+  ; DATA XREF from sub_dev_ok_stub @ 0x361(r)
+11: sub_strategy (int16_t arg1);
+`- args(bx)
+0000:0300     2e891ec600     mov word cs:[0xc6], bx                    ; arg3
+0000:0305     2e8c06c800     mov word cs:[0xc8], es
+0000:030a     cb             retf
+82: sub_dev_dispatch (int16_t arg1, int16_t arg2, int16_t arg3, int16_t arg4);
+`- args(ax, dx, bx, cx)
+0000:030b     fc             cld
+0000:030c     50             push ax                                   ; arg1
+0000:030d     2e8c16e202     mov word cs:[0x2e2], ss
+0000:0312     2e8926e402     mov word cs:[0x2e4], sp
+0000:0317     8cc8           mov ax, cs
+0000:0319     8ed0           mov ss, ax
+0000:031b     bce202         mov sp, 0x2e2
+0000:031e     53             push bx                                   ; arg3
+0000:031f     51             push cx                                   ; arg4
+0000:0320     52             push dx                                   ; arg2
+0000:0321     57             push di
+0000:0322     56             push si
+0000:0323     55             push bp
+0000:0324     1e             push ds
+0000:0325     06             push es
+0000:0326     2ec51ec600     lds bx, cs:[0xc6]
+0000:032b     8a4702         mov al, byte [bx + 2]
+0000:032e     b400           mov ah, 0
+0000:0330     8bf0           mov si, ax
+0000:0332     d1e6           shl si, 1
+0000:0334     3d0d00         cmp ax, 0xd                               ; "XXXX0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:0337     b80381         mov ax, 0x8103
+0000:033a     7705           ja 0x341
+0000:033c     2eff94e602     call word cs:[si + fcn.000002e6]          ; 0x2e6
+0000:0341     2ec51ec600     lds bx, cs:[0xc6]
+0000:0346     894703         mov word [bx + 3], ax
+0000:0349     07             pop es
+0000:034a     1f             pop ds
+0000:034b     5d             pop bp
+0000:034c     5e             pop si
+0000:034d     5f             pop di
+0000:034e     5a             pop dx
+0000:034f     59             pop cx
+0000:0350     5b             pop bx
+0000:0351     2e8e16e202     mov ss, word cs:[0x2e2]
+0000:0356     2e8b26e402     mov sp, word cs:[0x2e4]
+0000:035b     58             pop ax
+0000:035c     cb             retf
+  ; CALL XREF from sub_dev_dispatch @ 0x33c(x)
+26: fcn.000002e6 ();
+0000:02e6     bb2161         mov bx, 0x6121                            ; '!a'
+0000:02e9     036103         add sp, word [bx + di + 3]
+0000:02ec     61             popaw
+0000:02ed     036103         add sp, word [bx + di + 3]
+0000:02f0     61             popaw
+0000:02f1     036103         add sp, word [bx + di + 3]
+0000:02f4     61             popaw
+0000:02f5     036103         add sp, word [bx + di + 3]
+0000:02f8     61             popaw
+0000:02f9     035d03         add bx, word [di + 3]
+0000:02fc     61             popaw
+0000:02fd     036103         add sp, word [bx + di + 3]
+  ; DATA XREF from case.0x1171.3 @ 0x1db3(r)
+72: ems_int67_handler (int16_t arg1, int16_t arg2);
+`- args(ax, bx) vars(1:sp[0x1..0x1])
+0000:03a2     fb             sti
+0000:03a3     fc             cld
+0000:03a4     50             push ax                                   ; arg1
+0000:03a5     53             push bx                                   ; arg3
+0000:03a6     55             push bp
+0000:03a7     1e             push ds
+0000:03a8     8bec           mov bp, sp
+0000:03aa     8ccb           mov bx, cs
+0000:03ac     8edb           mov ds, bx
+0000:03ae     8adc           mov bl, ah
+0000:03b0     8a26b300       mov ah, byte [0xb3]                       ; [0xb3:1]=0
+0000:03b4     0ae4           or ah, ah
+0000:03b6     752a           jne 0x3e2
+0000:03b8     8ae3           mov ah, bl
+0000:03ba     e84215         call 0x18ff
+0000:03bd     7414           je 0x3d3
+0000:03bf     b484           mov ah, 0x84
+0000:03c1     80eb40         sub bl, 0x40                              ; "ight 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:03c4     721c           jb 0x3e2
+0000:03c6     80fb1e         cmp bl, 0x1e                              ; "Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:03c9     7717           ja 0x3e2
+0000:03cb     b700           mov bh, 0
+0000:03cd     d1e3           shl bx, 1
+0000:03cf     ff976603       call word [bx + 0x366]
+0000:03d3     80fc80         cmp ah, 0x80
+0000:03d6     7405           je 0x3dd
+0000:03d8     80fc81         cmp ah, 0x81
+0000:03db     7505           jne 0x3e2
+0000:03dd     2e8826b300     mov byte cs:[0xb3], ah
+0000:03e2     886607         mov byte [var_7h], ah
+0000:03e5     1f             pop ds
+0000:03e6     5d             pop bp
+0000:03e7     5b             pop bx
+0000:03e8     58             pop ax
+0000:03e9     cf             iret
+268: sub_dev_init ();
+0000:21bb     b84000         mov ax, 0x40                              ; '@' ; "ight 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:21be     8ed8           mov ds, ax
+0000:21c0     8b1e7200       mov bx, word [0x72]                       ; [0x72:2]=0x6573
+0000:21c4     8cc8           mov ax, cs
+0000:21c6     8ed8           mov ds, ax
+0000:21c8     8ec0           mov es, ax
+0000:21ca     891ed120       mov word [0x20d1], bx                     ; [0x20d1:2]=0
+0000:21ce     b0ff           mov al, 0xff
+0000:21d0     e8b61f         call 0x4189
+0000:21d3     ba1200         mov dx, 0x12                              ; "\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:21d6     e8321e         call fcn.0000400b
+0000:21d9     e8b706         call 0x2893
+0000:21dc     751f           jne 0x21fd
+0000:21de     bf7142         mov di, 0x4271                            ; 'qB'
+0000:21e1     47             inc di
+0000:21e2     83e7fe         and di, 0xfffe
+0000:21e5     893ea600       mov word [0xa6], di
+0000:21e9     893ea400       mov word [0xa4], di
+0000:21ed     bfda1d         mov di, 0x1dda                            ; "EMS Window Address: $Contexts Available: $     Context Depth: $ Handles Available: $  Memory Available: $ Handles Allocated: $  Memory Allocated: $    Testing Memory: $ Invalid parameter specified\r\n\a$!Expected equal after parameter\r\n\a$\"Invalid number specified\r\n\a$#Context depth must be between 1 and 32\r\n\a$$Invalid page frame address specified\r\n\a$%Number of handles must at least 3\r\n\a$&Number of handles cannot exceed 255\r\n\a$'Number of contexts must be at least 3\r\n\a$(Number of contexts cannot exceed 255\r\n\a$)Invalid exclu"
+0000:21f0     47             inc di
+0000:21f1     83e7fe         and di, 0xfffe
+0000:21f4     893e301d       mov word [0x1d30], di                     ; [0x1d30:2]=0
+0000:21f8     e84a0d         call 0x2f45
+0000:21fb     7403           je 0x2200
+0000:21fd     e9d401         jmp 0x23d4                                ; case.0x1171.2+0x5e
+0000:2200     8cc8           mov ax, cs
+0000:2202     8ec0           mov es, ax
+0000:2204     e84bf6         call 0x1852
+0000:2207     891eac00       mov word [0xac], bx
+0000:220b     75f0           jne 0x21fd
+0000:220d     a1aa00         mov ax, word [0xaa]                       ; [0xaa:2]=0
+0000:2210     0bc0           or ax, ax
+0000:2212     7506           jne 0x221a
+0000:2214     a19200         mov ax, word [0x92]                       ; [0x92:2]=255
+0000:2217     a3aa00         mov word [0xaa], ax
+0000:221a     33d2           xor dx, dx
+0000:221c     b80040         mov ax, 0x4000                            ; "PR\x8a\u0434\x02\xcd!ZX\xc3PV\x8b\xf2\xac\n\xc0t\t<$t\x05\xe8\xe5\xff\xeb\xf2^X\xc3P\xb0\r\xe8\xda\xff\xb0\n\xe8\xd5\xffX\xc3R\xe8\x12"
+0000:221f     f7f3           div bx
+0000:2221     3b06aa00       cmp ax, word [0xaa]                       ; [0xaa:2]=0
+0000:2225     7303           jae 0x222a
+0000:2227     a3aa00         mov word [0xaa], ax
+0000:222a     8bc3           mov ax, bx
+0000:222c     050300         add ax, 3
+0000:222f     f726aa00       mul word [0xaa]
+0000:2233     8bd8           mov bx, ax
+0000:2235     b428           mov ah, 0x28                              ; '(' ; "ager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:2237     0bd2           or dx, dx
+0000:2239     75c2           jne 0x21fd
+0000:223b     f7c30080       test bx, 0x8000
+0000:223f     75bc           jne 0x21fd
+0000:2241     8b3ea400       mov di, word [0xa4]                       ; [0xa4:2]=0x1dda "EMS Window Address: $Contexts Available: $     Context Depth: $ Handles Available: $  Memory Available: $ Handles Allocated: $  Memory Allocated: $    Testing Memory: $ Invalid parameter specified...$!Expected equal after parameter...$"Invalid number specified...$#Context depth must be between 1 and 32...$$Invalid page frame address specified...$%Number of handles must at least 3...$&Number of handles cannot exceed 255...$'Number of contexts must be at least 3...$(Number of contexts cannot exceed 255...$)Invalid exclu"
+0000:2245     893ea800       mov word [0xa8], di
+0000:2249     03fb           add di, bx
+0000:224b     57             push di
+0000:224c     8b1eac00       mov bx, word [0xac]                       ; [0xac:2]=0
+0000:2250     83c303         add bx, 3
+0000:2253     8b0eaa00       mov cx, word [0xaa]                       ; [0xaa:2]=0
+0000:2257     b8ffff         mov ax, 0xffff
+0000:225a     8905           mov word [di], ax
+0000:225c     03fb           add di, bx
+0000:225e     33c0           xor ax, ax
+0000:2260     e2f8           loop 0x225a
+0000:2262     5f             pop di
+0000:2263     893ebe00       mov word [0xbe], di
+0000:2267     8bf7           mov si, di
+0000:2269     e83011         call 0x339c
+0000:226c     7572           jne 0x22e0                                ; case.0x1171.1-0x11
+0000:226e     e8e003         call 0x2651
+0000:2271     756d           jne 0x22e0                                ; case.0x1171.1-0x11
+0000:2273     8cc8           mov ax, cs
+0000:2275     8ec0           mov es, ax
+0000:2277     890eba00       mov word [0xba], cx
+0000:227b     8b04           mov ax, word [si]
+0000:227d     a39a00         mov word [0x9a], ax
+0000:2280     893ec000       mov word [0xc0], di
+0000:2284     51             push cx
+0000:2285     57             push di
+0000:2286     b94000         mov cx, 0x40                              ; '@' ; "ight 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:2289     b0ff           mov al, 0xff
+0000:228b     f3aa           rep stosb byte es:[di], al
+0000:228d     5f             pop di
+0000:228e     59             pop cx
+0000:228f     32d2           xor dl, dl
+0000:2291     ad             lodsw ax, word [si]
+0000:2292     d0ec           shr ah, 1
+0000:2294     d0ec           shr ah, 1
+0000:2296     8adc           mov bl, ah
+0000:2298     b700           mov bh, 0
+0000:229a     8811           mov byte [bx + di], dl
+0000:229c     fec2           inc dl
+0000:229e     e2f1           loop 0x2291
+0000:22a0     83c740         add di, 0x40                              ; "ight 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:22a3     e89ef5         call 0x1844
+0000:22a6     7538           jne 0x22e0                                ; case.0x1171.1-0x11
+0000:22a8     a3dc00         mov word [0xdc], ax
+0000:22ab     a3ae00         mov word [0xae], ax
+0000:22ae     891eac00       mov word [0xac], bx
+0000:22b2     880eb000       mov byte [0xb0], cl
+0000:22b6     e81911         call 0x33d2
+0000:22b9     7525           jne 0x22e0                                ; case.0x1171.1-0x11
+0000:22bb     a39400         mov word [0x94], ax
+0000:22be ~   8bd8           mov bx, ax
+; CODE XREF from ems52_handle_attr @ 0x1171(x)
+..
+0000:22c0     893e9c00       mov word [0x9c], di
+0000:22c4     a19400         mov ax, word [0x94]                       ; [0x94:2]=0
+4: sub_dev_done_stub ();
+0000:035d     b80001         mov ax, 0x100
+0000:0360     c3             ret
+4: sub_dev_ok_stub ();
+0000:0361     b80003         mov ax, sub_strategy                      ; 0x300 ; ".\x89\x1e\xc6"
+0000:0364     c3             ret
+5: ems40_get_status ();
+0000:03ed     8a26b300       mov ah, byte [0xb3]                       ; [0xb3:1]=0
+0000:03f1     c3             ret
+11: ems41_get_pageframe (int16_t arg_4h);
+`- args(sp[0x4..0x4])
+0000:03f2     fa             cli
+0000:03f3     a19a00         mov ax, word [0x9a]                       ; [0x9a:2]=0xffff
+0000:03f6     894604         mov word [arg_4h], ax
+0000:03f9     fb             sti
+0000:03fa     32e4           xor ah, ah
+0000:03fc     c3             ret
+  ; CODE XREF from ems59_hardware_config @ 0x1121(x)
+15: ems42_unalloc_count (int16_t arg_4h);
+`- args(sp[0x4..0x4])
+0000:03fd     fa             cli
+0000:03fe     8b169600       mov dx, word [0x96]                       ; [0x96:2]=0
+0000:0402     a19800         mov ax, word [0x98]                       ; [0x98:2]=0
+0000:0405     894604         mov word [arg_4h], ax
+0000:0408     fb             sti
+0000:0409     32e4           xor ah, ah
+0000:040b     c3             ret
+  ; CODE XREF from ems5A_alloc_raw @ 0x1145(x)
+129: ems43_alloc_pages (int16_t arg1, int16_t arg_4h, int16_t arg_7h);
+`- args(cx, sp[0x4..0x7])
+0000:040c     fa             cli
+0000:040d     51             push arg_4h                               ; arg4
+0000:040e     57             push di
+0000:040f     06             push es
+0000:0410     8b5e04         mov bx, word [arg_4h]
+0000:0413     b487           mov ah, 0x87
+0000:0415     3b1e9600       cmp bx, word [0x96]                       ; [0x96:2]=0
+0000:0419     776d           ja 0x488
+0000:041b     b488           mov ah, 0x88
+0000:041d     3b1e9800       cmp bx, word [0x98]                       ; [0x98:2]=0
+0000:0421     7765           ja 0x488
+0000:0423     ba0100         mov dx, 1
+0000:0426     e84310         call fcn.0000146c
+0000:0429     740b           je 0x436
+0000:042b     42             inc dx
+0000:042c     3b169200       cmp dx, word [0x92]                       ; [0x92:2]=255
+0000:0430     75f4           jne 0x426
+0000:0432     b485           mov ah, 0x85
+0000:0434     eb52           jmp 0x488
+0000:0436     57             push di
+0000:0437     8cc8           mov ax, cs
+0000:0439     8ec0           mov es, ax
+0000:043b     b90e00         mov cx, 0xe                               ; "XXX0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:043e     32c0           xor al, al
+0000:0440     f3aa           rep stosb byte es:[di], al
+0000:0442     5f             pop di
+0000:0443     a1a000         mov ax, word [0xa0]                       ; [0xa0:2]=0
+0000:0446     2b069e00       sub ax, word [0x9e]                       ; [0x9e:2]=0
+0000:044a     894502         mov word [di + 2], ax
+0000:044d     8b4e04         mov cx, word [arg_4h]
+0000:0450     890d           mov word [di], cx
+0000:0452     807e0743       cmp byte [arg_7h], 0x43                   ; 'C'
+0000:0456     7504           jne 0x45c
+0000:0458     b489           mov ah, 0x89
+0000:045a     e32c           jcxz 0x488
+0000:045c     c6450502       mov byte [di + 5], 2
+0000:0460     8b3ea000       mov di, word [0xa0]                       ; [0xa0:2]=0
+0000:0464     33db           xor bx, bx
+0000:0466     e317           jcxz 0x47f
+; CODE XREF from ems43_alloc_pages @ 0x47d(x)
+0000:0468     b480           mov ah, 0x80
+0000:046a     3b1e9400       cmp bx, word [0x94]                       ; [0x94:2]=0
+0000:046e     7418           je 0x488
+0000:0470     e8c50f         call fcn.00001438
+0000:0473     7507           jne 0x47c
+0000:0475     e8cd0f         call 0x1445
+0000:0478     e2ee           loop 0x468
+0000:047a     eb03           jmp 0x47f
+0000:047c     43             inc bx
+0000:047d     ebe9           jmp 0x468
+; CODE XREF from ems43_alloc_pages @ 0x47a(x)
+0000:047f     893ea000       mov word [0xa0], di
+0000:0483     e83610         call fcn.000014bc
+0000:0486     32e4           xor ah, ah
+; CODE XREF from ems43_alloc_pages @ 0x434(x)
+0000:0488     07             pop es
+0000:0489     5f             pop di
+0000:048a     59             pop cx
+0000:048b     fb             sti
+0000:048c     c3             ret
+50: ems44_map_page (int16_t arg_4h);
+`- args(sp[0x4..0x4])
+0000:048d     fa             cli
+0000:048e     57             push di
+0000:048f     b483           mov ah, 0x83
+0000:0491     e8d80f         call fcn.0000146c
+0000:0494     7426           je 0x4bc
+0000:0496     b48b           mov ah, 0x8b
+0000:0498     3a06ba00       cmp al, byte [0xba]                       ; [0xba:1]=0
+0000:049c     731e           jae 0x4bc
+0000:049e     b48a           mov ah, 0x8a
+0000:04a0     8b5e04         mov bx, word [arg_4h]
+0000:04a3     83fbff         cmp bx, 0xffff
+0000:04a6     740f           je 0x4b7
+0000:04a8     3b1d           cmp bx, word [di]
+0000:04aa     7310           jae 0x4bc
+0000:04ac     8b7d02         mov di, word [di + 2]
+0000:04af     033e9e00       add di, word [0x9e]                       ; [0x9e:2]=0
+0000:04b3     d1e3           shl bx, 1
+0000:04b5     8b19           mov bx, word [bx + di]
+0000:04b7     e83811         call fcn.000015f2
+0000:04ba     32e4           xor ah, ah
+0000:04bc     5f             pop di
+0000:04bd     fb             sti
+0000:04be     c3             ret
+  ; XREFS: CALL 0x00000426  CALL 0x00000491  CALL 0x000004c7  
+  ; XREFS: CALL 0x0000057a  CALL 0x000005cc  CALL 0x00000628  
+  ; XREFS: CALL 0x0000063e  CALL 0x0000065c  CALL 0x00000740  
+  ; XREFS: CALL 0x000007ce  CALL 0x00000908  CALL 0x00000924  
+  ; XREFS: CALL 0x000009f0  CALL 0x00000b70  CALL 0x00000ba9  
+  ; XREFS: CALL 0x0000149a  CALL 0x000018b9  
+33: fcn.0000146c ();
+0000:146c     50             push ax
+0000:146d     52             push dx
+0000:146e     2e3b169200     cmp dx, word cs:[0x92]
+0000:1473     7204           jb 0x1479
+0000:1475     3ac0           cmp al, al
+0000:1477     eb11           jmp 0x148a
+0000:1479     b80e00         mov ax, 0xe                               ; "XXX0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:147c     f7e2           mul dx
+0000:147e     2e03069000     add ax, word cs:[0x90]
+0000:1483     8bf8           mov di, ax
+0000:1485     2ef6450502     test byte cs:[di + 5], 2
+; CODE XREF from fcn.0000146c @ 0x1477(x)
+0000:148a     5a             pop dx
+0000:148b     58             pop ax
+0000:148c     c3             ret
+  ; CALL XREF from ems44_map_page @ 0x4b7(x)
+  ; CALL XREF from fcn.00000feb @ 0xffa(x)
+  ; CALL XREF from fcn.000014bc @ 0x14de(x)
+  ; CALL XREF from case.0x1171.3 @ 0x2395(x)
+195: fcn.000015f2 ();
+0000:15f2     9c             pushf
+0000:15f3     fa             cli
+0000:15f4     50             push ax
+0000:15f5     51             push cx
+0000:15f6     52             push dx
+0000:15f7     57             push di
+0000:15f8     55             push bp
+0000:15f9     b400           mov ah, 0
+0000:15fb     8be8           mov bp, ax
+0000:15fd     d1e5           shl bp, 1
+0000:15ff     2e032ebe00     add bp, word cs:[0xbe]
+0000:1604     2e8a6601       mov ah, byte cs:[bp + 1]
+0000:1608     d0ec           shr ah, 1
+0000:160a     d0ec           shr ah, 1
+0000:160c     50             push ax
+0000:160d     8bc3           mov ax, bx
+0000:160f     b109           mov cl, 9
+0000:1611     d3e8           shr ax, cl
+0000:1613     b40e           mov ah, 0xe                               ; "XXX0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:1615     f6e4           mul ah
+0000:1617     057a15         add ax, 0x157a
+0000:161a     8bf8           mov di, ax
+0000:161c     58             pop ax
+0000:161d     2ea0ec15       mov al, byte cs:[0x15ec]
+0000:1621     24c0           and al, 0xc0
+0000:1623     0ae0           or ah, al
+0000:1625     bd7a15         mov bp, 0x157a                            ; 'z\x15'
+0000:1628     2e8b0eea15     mov cx, word cs:[0x15ea]
+0000:162d     2e8b5600       mov dx, word cs:[bp]
+0000:1631     3bef           cmp bp, di
+0000:1633     7433           je 0x1668
+0000:1635     2ef6460c20     test byte cs:[bp + 0xc], 0x20
+0000:163a     741a           je 0x1656
+0000:163c     81ca00c0       or dx, 0xc000
+0000:1640     8ac4           mov al, ah
+0000:1642     d0e0           shl al, 1
+0000:1644     d0e0           shl al, 1
+0000:1646     ee             out dx, al
+0000:1647     42             inc dx
+0000:1648     2ea0ed15       mov al, byte cs:[0x15ed]
+0000:164c     ee             out dx, al
+0000:164d     2e8b5600       mov dx, word cs:[bp]
+0000:1651     32c0           xor al, al
+0000:1653     ee             out dx, al
+0000:1654     eb50           jmp 0x16a6
+0000:1656     42             inc dx
+0000:1657     8ac4           mov al, ah
+0000:1659     ee             out dx, al
+0000:165a     eb00           jmp 0x165c
+; CODE XREF from fcn.000015f2 @ 0x165a(x)
+0000:165c     4a             dec dx
+0000:165d     32c0           xor al, al
+0000:165f     ee             out dx, al
+0000:1660     42             inc dx
+0000:1661     2ea0ec15       mov al, byte cs:[0x15ec]
+0000:1665     ee             out dx, al
+0000:1666     eb3e           jmp 0x16a6
+0000:1668     2ef6460c20     test byte cs:[bp + 0xc], 0x20
+0000:166d     7425           je 0x1694
+0000:166f     81ca00c0       or dx, 0xc000
+0000:1673     8ac4           mov al, ah
+0000:1675     d0e0           shl al, 1
+0000:1677     d0e0           shl al, 1
+0000:1679     ee             out dx, al
+0000:167a     42             inc dx
+0000:167b     2ea0ed15       mov al, byte cs:[0x15ed]
+0000:167f     ee             out dx, al
+0000:1680     2e8b5600       mov dx, word cs:[bp]
+0000:1684     50             push ax
+0000:1685     8bc3           mov ax, bx
+0000:1687     d1e0           shl ax, 1
+0000:1689     d1e0           shl ax, 1
+0000:168b     0c02           or al, 2
+0000:168d     80e407         and ah, 7
+0000:1690     ef             out dx, ax
+0000:1691     58             pop ax
+0000:1692     eb12           jmp 0x16a6
+0000:1694     42             inc dx
+0000:1695     8ac4           mov al, ah
+0000:1697     ee             out dx, al
+0000:1698     eb00           jmp 0x169a
+; CODE XREF from fcn.000015f2 @ 0x1698(x)
+0000:169a     4a             dec dx
+0000:169b     8ac3           mov al, bl
+0000:169d     0c80           or al, 0x80
+0000:169f     ee             out dx, al
+0000:16a0     42             inc dx
+0000:16a1     2ea0ec15       mov al, byte cs:[0x15ec]
+0000:16a5     ee             out dx, al
+; CODE XREFS from fcn.000015f2 @ 0x1654(x), 0x1666(x), 0x1692(x)
+0000:16a6     83c50e         add bp, 0xe                               ; "XXX0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:16a9     e282           loop 0x162d
+0000:16ab     e80906         call 0x1cb7
+0000:16ae     5d             pop bp
+0000:16af     5f             pop di
+0000:16b0     5a             pop dx
+0000:16b1     59             pop cx
+0000:16b2     58             pop ax
+0000:16b3     9d             popf
+0000:16b4     c3             ret
+113: ems45_dealloc (int16_t arg1, int16_t arg2);
+`- args(dx, cx)
+0000:04bf     fa             cli
+0000:04c0     51             push cx                                   ; arg4
+0000:04c1     52             push dx                                   ; arg2
+0000:04c2     57             push di
+0000:04c3     56             push si
+0000:04c4     06             push es
+0000:04c5     b483           mov ah, 0x83
+0000:04c7     e8a20f         call fcn.0000146c
+0000:04ca     745d           je 0x529
+0000:04cc     b486           mov ah, 0x86
+0000:04ce     807d0400       cmp byte [di + 4], 0
+0000:04d2     7555           jne 0x529
+0000:04d4     57             push di
+0000:04d5     8cc8           mov ax, cs
+0000:04d7     8ec0           mov es, ax
+0000:04d9     8d7d06         lea di, [di + 6]
+0000:04dc     b90800         mov cx, 8
+0000:04df     32c0           xor al, al
+0000:04e1     f3aa           rep stosb byte es:[di], al
+0000:04e3     5f             pop di
+0000:04e4     8b0d           mov cx, word [di]
+0000:04e6     8b7502         mov si, word [di + 2]
+0000:04e9     03369e00       add si, word [0x9e]                       ; [0x9e:2]=0
+0000:04ed     e308           jcxz 0x4f7
+0000:04ef     ad             lodsw ax, word [si]
+0000:04f0     8bd8           mov bx, ax
+0000:04f2     e8640f         call 0x1459
+0000:04f5     e2f8           loop 0x4ef
+0000:04f7     33c9           xor cx, cx
+0000:04f9     33f6           xor si, si
+0000:04fb     870d           xchg word [di], cx
+0000:04fd     877502         xchg word [di + 2], si
+0000:0500     c6450500       mov byte [di + 5], 0
+0000:0504     8bfe           mov di, si
+0000:0506     8bde           mov bx, si
+0000:0508     d1e1           shl cx, 1
+0000:050a     03f1           add si, cx
+0000:050c     51             push cx
+0000:050d     a19e00         mov ax, word [0x9e]                       ; [0x9e:2]=0
+0000:0510     03f0           add si, ax
+0000:0512     03f8           add di, ax
+0000:0514     8b0ea000       mov cx, word [0xa0]                       ; [0xa0:2]=0
+0000:0518     2bce           sub cx, si
+0000:051a     f3a4           rep movsb byte es:[di], byte [si]
+0000:051c     893ea000       mov word [0xa0], di
+0000:0520     58             pop ax
+0000:0521     e80c00         call 0x530
+0000:0524     e8950f         call fcn.000014bc
+0000:0527     32e4           xor ah, ah
+0000:0529     07             pop es
+0000:052a     5e             pop si
+0000:052b     5f             pop di
+0000:052c     5a             pop dx
+0000:052d     59             pop cx
+0000:052e     fb             sti
+0000:052f     c3             ret
+40: ems46_get_version (int16_t arg1, int16_t arg2, int16_t arg_6h);
+`- args(dx, cx, sp[0x6..0x6])
+0000:054b     81f9aa55       cmp cx, 0x55aa                            ; arg4
+0000:054f     751b           jne 0x56c
+0000:0551     81fa55aa       cmp dx, 0xaa55                            ; arg2
+0000:0555     7515           jne 0x56c
+0000:0557     51             push cx                                   ; arg4
+0000:0558     56             push si
+0000:0559     be5115         mov si, 0x1551                            ; 'Q\x15' ; "AST Research Version 04.30.00            "
+0000:055c     b92800         mov cx, 0x28                              ; '(' ; "ager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:055f     f3a4           rep movsb byte es:[di], byte [si]
+0000:0561     a05015         mov al, byte [0x1550]                     ; [0x1550:1]=3
+0000:0564     884606         mov byte [arg_6h], al
+0000:0567     32e4           xor ah, ah
+0000:0569     5e             pop si
+0000:056a     59             pop cx
+0000:056b     c3             ret
+0000:056c     c6460640       mov byte [arg_6h], 0x40                   ; '@'
+                                                                       ; [0x40:1]=105 ; "ight 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:0570     32e4           xor ah, ah
+0000:0572     c3             ret
+83: ems47_save_pagemap (int16_t arg1);
+`- args(cx)
+0000:0573     fa             cli
+0000:0574     51             push cx                                   ; arg4
+0000:0575     57             push di
+0000:0576     56             push si
+0000:0577     06             push es
+0000:0578     b483           mov ah, 0x83
+0000:057a     e8ef0e         call fcn.0000146c
+0000:057d     7441           je 0x5c0
+0000:057f     8bf7           mov si, di
+0000:0581     b48d           mov ah, 0x8d
+0000:0583     8a4404         mov al, byte [si + 4]
+0000:0586     3a06b200       cmp al, byte [0xb2]                       ; [0xb2:1]=5
+0000:058a     7334           jae 0x5c0
+0000:058c     8b1eac00       mov bx, word [0xac]                       ; [0xac:2]=0
+0000:0590     83c303         add bx, 3
+0000:0593     8b0eaa00       mov cx, word [0xaa]                       ; [0xaa:2]=0
+0000:0597     8b3ea800       mov di, word [0xa8]                       ; [0xa8:2]=0
+0000:059b     b48c           mov ah, 0x8c
+0000:059d     803d00         cmp byte [di], 0
+0000:05a0     7406           je 0x5a8
+0000:05a2     03fb           add di, bx
+0000:05a4     e2f7           loop 0x59d
+0000:05a6     eb18           jmp 0x5c0
+0000:05a8     8cc8           mov ax, cs
+0000:05aa     8ec0           mov es, ax
+0000:05ac     fe4404         inc byte [si + 4]
+0000:05af     8a4404         mov al, byte [si + 4]
+0000:05b2     aa             stosb byte es:[di], al
+0000:05b3     8bc2           mov ax, dx
+0000:05b5     ab             stosw word es:[di], ax
+0000:05b6     b90400         mov cx, 4
+0000:05b9     b000           mov al, 0
+0000:05bb     e80311         call fcn.000016c1
+0000:05be     32e4           xor ah, ah
+; CODE XREF from ems47_save_pagemap @ 0x5a6(x)
+0000:05c0     07             pop es
+0000:05c1     5e             pop si
+0000:05c2     5f             pop di
+0000:05c3     59             pop cx
+0000:05c4     fb             sti
+0000:05c5     c3             ret
+76: ems48_restore_pagemap (int16_t arg1);
+`- args(cx)
+0000:05c6     fa             cli
+0000:05c7     51             push cx                                   ; arg4
+0000:05c8     57             push di
+0000:05c9     56             push si
+0000:05ca     b483           mov ah, 0x83
+0000:05cc     e89d0e         call fcn.0000146c
+0000:05cf     743c           je 0x60d
+0000:05d1     b48e           mov ah, 0x8e
+0000:05d3     8a4504         mov al, byte [di + 4]
+0000:05d6     0ac0           or al, al
+0000:05d8     7433           je 0x60d
+0000:05da     b480           mov ah, 0x80
+0000:05dc     8b1eac00       mov bx, word [0xac]                       ; [0xac:2]=0
+0000:05e0     83c303         add bx, 3
+0000:05e3     8b0eaa00       mov cx, word [0xaa]                       ; [0xaa:2]=0
+0000:05e7     8b36a800       mov si, word [0xa8]                       ; [0xa8:2]=0
+0000:05eb     395401         cmp word [si + 1], dx
+0000:05ee     7504           jne 0x5f4
+0000:05f0     3804           cmp byte [si], al
+0000:05f2     7406           je 0x5fa
+0000:05f4     03f3           add si, bx
+0000:05f6     e2f3           loop 0x5eb
+0000:05f8     eb13           jmp 0x60d
+0000:05fa     c60400         mov byte [si], 0
+0000:05fd     83c603         add si, 3
+0000:0600     b90400         mov cx, 4
+0000:0603     b000           mov al, 0
+0000:0605     e88411         call fcn.0000178c
+0000:0608     fe4d04         dec byte [di + 4]
+0000:060b     32e4           xor ah, ah
+; CODE XREF from ems48_restore_pagemap @ 0x5f8(x)
+0000:060d     5e             pop si
+0000:060e     5f             pop di
+0000:060f     59             pop cx
+0000:0610     fb             sti
+0000:0611     c3             ret
+38: ems49_reserved (int16_t arg1, int16_t arg_6h);
+`- args(cx, sp[0x6..0x6])
+0000:188b     51             push cx                                   ; arg4
+0000:188c     57             push di
+0000:188d     56             push si
+0000:188e     be7a15         mov si, 0x157a                            ; 'z\x15'
+0000:1891     8b0eea15       mov cx, word [0x15ea]                     ; [0x15ea:2]=0
+0000:1895     884e06         mov byte [arg_6h], cl
+0000:1898     e311           jcxz 0x18ab
+0000:189a     8b04           mov ax, word [si]
+0000:189c     b304           mov bl, 4
+0000:189e     ab             stosw word es:[di], ax
+0000:189f     050040         add ax, 0x4000                            ; "PR\x8a\u0434\x02\xcd!ZX\xc3PV\x8b\xf2\xac\n\xc0t\t<$t\x05\xe8\xe5\xff\xeb\xf2^X\xc3P\xb0\r\xe8\xda\xff\xb0\n\xe8\xd5\xffX\xc3R\xe8\x12"
+0000:18a2     fecb           dec bl
+0000:18a4     75f8           jne 0x189e
+0000:18a6     83c60e         add si, 0xe                               ; "XXX0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:18a9     e2ef           loop 0x189a
+0000:18ab     32e4           xor ah, ah
+0000:18ad     5e             pop si
+0000:18ae     5f             pop di
+0000:18af     59             pop cx
+0000:18b0     c3             ret
+56: ems4A_reserved (int16_t arg1, int16_t arg2, int16_t arg_4h);
+`- args(dx, cx, sp[0x4..0x4])
+0000:18b1     51             push arg_4h                               ; arg4
+0000:18b2     52             push dx                                   ; arg2
+0000:18b3     57             push di
+0000:18b4     56             push si
+0000:18b5     8bf7           mov si, di
+0000:18b7     b483           mov ah, 0x83
+0000:18b9     e8b0fb         call fcn.0000146c
+0000:18bc     7426           je 0x18e4
+0000:18be     b109           mov cl, 9
+0000:18c0     bb0100         mov bx, 1
+0000:18c3     d3e3           shl bx, cl
+0000:18c5     8b0d           mov cx, word [di]
+0000:18c7     894e04         mov word [arg_4h], cx
+0000:18ca     e318           jcxz 0x18e4
+0000:18cc     8b7d02         mov di, word [di + 2]
+0000:18cf     033e9e00       add di, word [0x9e]                       ; [0x9e:2]=0
+0000:18d3     87f7           xchg di, si
+0000:18d5     ad             lodsw ax, word [si]
+0000:18d6     33d2           xor dx, dx
+0000:18d8     f7f3           div bx
+0000:18da     8ae2           mov ah, dl
+0000:18dc     80cc80         or ah, 0x80
+0000:18df     ab             stosw word es:[di], ax
+0000:18e0     e2f3           loop 0x18d5
+0000:18e2     32e4           xor ah, ah
+0000:18e4     5e             pop si
+0000:18e5     5f             pop di
+0000:18e6     5a             pop dx
+0000:18e7     59             pop cx
+0000:18e8     c3             ret
+  ; CALL XREF from ems4D_all_handle_pages @ 0x651(x)
+11: ems4B_handle_count (int16_t arg_4h);
+`- args(sp[0x4..0x4])
+0000:0612     fa             cli
+0000:0613     e80700         call fcn.0000061d
+0000:0616     894604         mov word [arg_4h], ax
+0000:0619     32e4           xor ah, ah
+0000:061b     fb             sti
+0000:061c     c3             ret
+  ; CALL XREF from ems4B_handle_count @ 0x613(x)
+24: fcn.0000061d ();
+0000:061d     51             push cx
+0000:061e     52             push dx
+0000:061f     57             push di
+0000:0620     33c0           xor ax, ax
+0000:0622     33d2           xor dx, dx
+0000:0624     8b0e9200       mov cx, word [0x92]                       ; [0x92:2]=255
+0000:0628     e8410e         call fcn.0000146c
+0000:062b     7401           je 0x62e
+0000:062d     40             inc ax
+0000:062e     42             inc dx
+0000:062f     e2f7           loop 0x628
+0000:0631     5f             pop di
+0000:0632     5a             pop dx
+0000:0633     59             pop cx
+0000:0634     c3             ret
+24: ems4C_handle_pages (int16_t arg_4h);
+`- args(sp[0x4..0x4])
+0000:0635     fa             cli
+0000:0636     57             push di
+0000:0637     c746040000     mov word [arg_4h], 0
+0000:063c     b483           mov ah, 0x83
+0000:063e     e82b0e         call fcn.0000146c
+0000:0641     7407           je 0x64a
+0000:0643     8b05           mov ax, word [di]
+0000:0645     894604         mov word [arg_4h], ax
+0000:0648     32e4           xor ah, ah
+0000:064a     5f             pop di
+0000:064b     fb             sti
+0000:064c     c3             ret
+38: ems4D_all_handle_pages (int16_t arg1, int16_t arg2);
+`- args(dx, cx)
+0000:064d     fa             cli
+0000:064e     51             push cx                                   ; arg4
+0000:064f     52             push dx                                   ; arg2
+0000:0650     57             push di
+0000:0651     e8beff         call ems4B_handle_count
+0000:0654     33d2           xor dx, dx
+0000:0656     8b0e9200       mov cx, word [0x92]                       ; [0x92:2]=255
+0000:065a     8bdf           mov bx, di
+0000:065c     e80d0e         call fcn.0000146c
+0000:065f     740a           je 0x66b
+0000:0661     87df           xchg di, bx
+0000:0663     8bc2           mov ax, dx
+0000:0665     ab             stosw word es:[di], ax
+0000:0666     8b07           mov ax, word [bx]
+0000:0668     ab             stosw word es:[di], ax
+0000:0669     8bdf           mov bx, di
+0000:066b     42             inc dx
+0000:066c     e2ee           loop 0x65c
+0000:066e     5f             pop di
+0000:066f     5a             pop dx
+0000:0670     59             pop cx
+0000:0671     fb             sti
+0000:0672     c3             ret
+37: ems4E_pagemap_set (int16_t arg1, int16_t arg2);
+`- args(ax, cx)
+0000:067c     b48f           mov ah, 0x8f
+0000:067e     3c04           cmp al, 4
+0000:0680     731d           jae 0x69f
+0000:0682     fa             cli
+0000:0683     51             push cx                                   ; arg4
+0000:0684     57             push di
+0000:0685     56             push si
+0000:0686     b400           mov ah, 0
+0000:0688     8bd8           mov bx, ax                                ; arg1
+0000:068a     d1e3           shl bx, 1
+0000:068c     8b0eba00       mov cx, word [0xba]                       ; [0xba:2]=0
+0000:0690     8e5e00         mov ds, word [bp]
+0000:0693     b000           mov al, 0
+0000:0695     2eff977406     call word cs:[bx + fcn.00000674]          ; 0x674
+0000:069a     5e             pop si
+0000:069b     5f             pop di
+0000:069c     59             pop cx
+0000:069d     32e4           xor ah, ah
+0000:069f     fb             sti
+0000:06a0     c3             ret
+  ; CALL XREF from ems4E_pagemap_set @ 0x695(x)
+8: fcn.00000674 ();
+0000:0674     c1168c17a1     rcl word [fcn.0000178c], 0xa1             ; [0x178c:2]=0xfa9c
+0000:0679     06             push es
+0000:067a     a806           test al, 6
+622: ems4F_partial_pagemap (int16_t arg1, int16_t arg2, int16_t arg3, int16_t arg4, int16_t arg_7h);
+`- args(ax, dx, bx, cx, sp[0x7..0x7])
+0000:06b8     fa             cli
+0000:06b9     b48f           mov ah, 0x8f
+0000:06bb     3c03           cmp al, 3
+0000:06bd     730a           jae case.default.0x6c5
+0000:06bf     8ad8           mov bl, al
+0000:06c1     b700           mov bh, 0
+0000:06c3     d1e3           shl bx, 1                                 ; arg3
+;-- switch:
+0000:06c5     ffa7b006       jmp word [bx + 0x6b0]                     ; switch table (4 cases) at 0x6b0
+;-- default:                                                           ; from 0x6c5
+; CODE XREF from ems4F_partial_pagemap @ 0x6c5(x)
+0000:06c9     c3             ret
+..
+; CODE XREFS from ems50_map_multiple @ 0x74d(x), 0x752(x)
+; CALL XREF from ems50_map_multiple @ 0x74f(x)
+; CALL XREF from fcn.000009e3 @ 0xa08(x)
+; CALL XREF from ems50_map_multiple @ 0x754(x)
+; CALL XREF from fcn.000009e3 @ 0xa03(x)
+; DATA XREFS from ems4F_partial_pagemap @ 0xe25(r), 0xe3e(r), 0xee4(r), 0xf2c(r)
+; CODE XREF from ems51_realloc_pages @ 0x849(x)
+; CODE XREF from ems51_realloc_pages @ 0x846(x)
+; CODE XREF from ems51_realloc_pages @ 0x7f4(x)
+; DATA XREF from ems52_handle_attr @ 0x8a5(x)
+;-- switch:
+;-- default:                                                           ; from 0x8a5
+; CODE XREF from ems52_handle_attr @ 0x8a5(x)
+; DATA XREF from ems54_handle_dir @ 0x96d(x)
+;-- switch:
+;-- default:                                                           ; from 0x96d
+; CODE XREF from ems54_handle_dir @ 0x96d(x)
+  ; CALL XREF from ems55_alter_map_jump @ 0x9d1(x)
+  ; CALL XREF from ems56_alter_map_call @ 0xa4c(x)
+; CODE XREF from fcn.000009e3 @ 0xa06(x)
+; CODE XREFS from ems56_alter_map_call @ 0xa2b(x), 0xa59(x)
+; CALL XREF from ems56_alter_map_call @ 0xac8(x)
+; CODE XREF from ems57_move_exchange @ 0xba0(x)
+; CODE XREF from ems57_move_exchange @ 0xc5b(x)
+; CODE XREF from ems57_move_exchange @ 0xd4f(x)
+; CODE XREF from ems57_move_exchange @ 0xd0d(x)
+; CODE XREF from ems57_move_exchange @ 0xbfb(x)
+;-- case 0:                                                            ; from 0x000006c5
+; CODE XREF from ems4F_partial_pagemap @ 0x6c5(x)
+0000:0d7a     133b           adc di, word [bp + di]                    ; arg2
+0000:0d7c     c8774072       enter 0x4077, 0x72                        ; 'w@' ; "P\xe8z\xffX\xe8\x97"
+0000:0d80     0db497         or ax, 0x97b4                             ; arg1
+0000:0d83     807d1801       cmp byte [di + 0x18], 1
+0000:0d87     7402           je 0xd8b
+0000:0d89     32e4           xor ah, ah
+0000:0d8b     e93e02         jmp 0xfcc
+..
+;-- case 1:                                                            ; from 0x000006c5
+; CODE XREF from ems4F_partial_pagemap @ 0x6c5(x)
+0000:0d9d     034407         add ax, word [si + 7]                     ; arg1
+0000:0da0     83d200         adc dx, 0                                 ; arg2
+0000:0da3     3bd3           cmp dx, bx                                ; arg3
+0000:0da5     7712           ja 0xdb9
+0000:0da7     7204           jb 0xdad
+0000:0da9     3bc1           cmp ax, cx                                ; arg4
+0000:0dab     770c           ja 0xdb9
+0000:0dad     b497           mov ah, 0x97
+0000:0daf ~   807d1801       cmp byte [di + 0x18], 1
+;-- case 3:                                                            ; from 0x000006c5
+; CODE XREF from ems4F_partial_pagemap @ 0x6c5(x)
+0000:0db0     7d18           jge case.0x6c5.2
+0000:0db2     017407         add word [si + 7], si
+0000:0db5     c6460792       mov byte [arg_7h], 0x92                   ; [0x92:1]=255
+0000:0db9     e9de00         jmp 0xe9a
+0000:0dbc     e90d02         jmp 0xfcc
+..
+;-- case 2:                                                            ; from 0x000006c5
+; CODE XREF from ems4F_partial_pagemap @ 0x6c5(x)
+0000:0dca     f76410         mul word [si + 0x10]
+0000:0dcd     2603440e       add ax, word es:[si + 0xe]
+0000:0dd1     83d200         adc dx, 0
+0000:0dd4     3bd3           cmp dx, bx
+0000:0dd6     77e1           ja 0xdb9
+0000:0dd8     7204           jb 0xdde
+0000:0dda     3bc1           cmp ax, cx
+0000:0ddc     77db           ja 0xdb9
+0000:0dde     b497           mov ah, 0x97
+0000:0de0     807d1801       cmp byte [di + 0x18], 1
+0000:0de4     74d6           je 0xdbc
+0000:0de6     c6460792       mov byte [arg_7h], 0x92                   ; [0x92:1]=255
+0000:0dea     e81302         call fcn.00001000
+0000:0ded     b91000         mov cx, 0x10                              ; "X0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:0df0     f7f1           div cx
+0000:0df2     894502         mov word [di + 2], ax
+0000:0df5     8915           mov word [di], dx
+0000:0df7     e82702         call fcn.00001021
+0000:0dfa     b91000         mov cx, 0x10                              ; "X0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:0dfd     f7f1           div cx
+0000:0dff     89450c         mov word [di + 0xc], ax
+0000:0e02     89550a         mov word [di + 0xa], dx
+; CODE XREF from ems4F_partial_pagemap @ 0xe94(x)
+0000:0e05     b90040         mov cx, 0x4000                            ; "PR\x8a\u0434\x02\xcd!ZX\xc3PV\x8b\xf2\xac\n\xc0t\t<$t\x05\xe8\xe5\xff\xeb\xf2^X\xc3P\xb0\r\xe8\xda\xff\xb0\n\xe8\xd5\xffX\xc3R\xe8\x12"
+0000:0e08     837d1600       cmp word [di + 0x16], 0
+0000:0e0c     7508           jne 0xe16
+0000:0e0e     394d14         cmp word [di + 0x14], cx
+0000:0e11     7303           jae 0xe16
+0000:0e13     8b4d14         mov cx, word [di + 0x14]
+0000:0e16     8b4502         mov ax, word [di + 2]
+0000:0e19     8b1d           mov bx, word [di]
+0000:0e1b     81fb0080       cmp bx, 0x8000
+0000:0e1f     7707           ja 0xe28
+0000:0e21     81c30080       add bx, 0x8000
+0000:0e25     2d0008         sub ax, 0x800
+0000:0e28     895d04         mov word [di + 4], bx
+0000:0e2b     894506         mov word [di + 6], ax
+0000:0e2e     8b450c         mov ax, word [di + 0xc]
+0000:0e31     8b5d0a         mov bx, word [di + 0xa]
+0000:0e34     81fb0080       cmp bx, 0x8000
+0000:0e38     7707           ja 0xe41
+0000:0e3a     81c30080       add bx, 0x8000
+0000:0e3e     2d0008         sub ax, 0x800
+0000:0e41     895d0e         mov word [di + 0xe], bx
+0000:0e44     894510         mov word [di + 0x10], ax
+0000:0e47     8bdf           mov bx, di
+0000:0e49     51             push cx
+0000:0e4a     56             push si
+0000:0e4b     1e             push ds
+0000:0e4c     06             push es
+0000:0e4d     807f1800       cmp byte [bx + 0x18], 0
+0000:0e51     c47f0e         les di, [bx + 0xe]
+0000:0e54     c57704         lds si, [bx + 4]
+0000:0e57     7506           jne 0xe5f
+0000:0e59     fd             std
+0000:0e5a     f3a4           rep movsb byte es:[di], byte [si]
+0000:0e5c     fc             cld
+0000:0e5d     eb0d           jmp 0xe6c
+0000:0e5f     e30b           jcxz 0xe6c
+0000:0e61     268a05         mov al, byte es:[di]
+0000:0e64     8604           xchg byte [si], al
+0000:0e66     4e             dec si
+0000:0e67     aa             stosb byte es:[di], al
+0000:0e68     4f             dec di
+0000:0e69     4f             dec di
+0000:0e6a     e2f5           loop 0xe61
+; CODE XREF from ems4F_partial_pagemap @ 0xe5d(x)
+0000:0e6c     07             pop es
+0000:0e6d     1f             pop ds
+0000:0e6e     5e             pop si
+0000:0e6f     59             pop cx
+0000:0e70     8bfb           mov di, bx
+0000:0e72     294d14         sub word [di + 0x14], cx
+0000:0e75     835d1600       sbb word [di + 0x16], 0
+0000:0e79     8b4514         mov ax, word [di + 0x14]
+0000:0e7c     0b4516         or ax, word [di + 0x16]
+0000:0e7f     7416           je 0xe97
+0000:0e81     290d           sub word [di], cx
+0000:0e83     7305           jae 0xe8a
+0000:0e85     816d020010     sub word [di + 2], fcn.00001000           ; [0x1000:2]=0x10b8
+0000:0e8a     294d0a         sub word [di + 0xa], cx
+0000:0e8d     7305           jae 0xe94
+0000:0e8f     816d0c0010     sub word [di + 0xc], 0x1000               ; fcn.00001000
+                                                                       ; [0x1000:2]=0x10b8
+0000:0e94     e96eff         jmp 0xe05
+0000:0e97     e92f01         jmp 0xfc9
+; CODE XREF from ems57_move_exchange @ 0xc58(x)
+; CODE XREFS from ems4F_partial_pagemap @ 0xdb9(x), 0xfc6(x)
+0000:0e9a     b90040         mov cx, 0x4000                            ; "PR\x8a\u0434\x02\xcd!ZX\xc3PV\x8b\xf2\xac\n\xc0t\t<$t\x05\xe8\xe5\xff\xeb\xf2^X\xc3P\xb0\r\xe8\xda\xff\xb0\n\xe8\xd5\xffX\xc3R\xe8\x12"
+0000:0e9d     837d1600       cmp word [di + 0x16], 0
+0000:0ea1     7508           jne 0xeab
+0000:0ea3     394d14         cmp word [di + 0x14], cx
+0000:0ea6     7303           jae 0xeab
+0000:0ea8     8b4d14         mov cx, word [di + 0x14]
+0000:0eab     26807c0400     cmp byte es:[si + 4], 0
+0000:0eb0     7423           je 0xed5
+0000:0eb2     bb0040         mov bx, 0x4000                            ; "PR\x8a\u0434\x02\xcd!ZX\xc3PV\x8b\xf2\xac\n\xc0t\t<$t\x05\xe8\xe5\xff\xeb\xf2^X\xc3P\xb0\r\xe8\xda\xff\xb0\n\xe8\xd5\xffX\xc3R\xe8\x12"
+0000:0eb5     2b1d           sub bx, word [di]
+0000:0eb7     3bd9           cmp bx, cx
+0000:0eb9     7302           jae 0xebd
+0000:0ebb     8bcb           mov cx, bx
+0000:0ebd     b000           mov al, 0
+0000:0ebf     8b5508         mov dx, word [di + 8]
+0000:0ec2     8b5d02         mov bx, word [di + 2]
+0000:0ec5     e82301         call fcn.00000feb
+0000:0ec8     8b05           mov ax, word [di]
+0000:0eca     894504         mov word [di + 4], ax
+0000:0ecd     a19a00         mov ax, word [0x9a]                       ; [0x9a:2]=0xffff
+0000:0ed0     894506         mov word [di + 6], ax
+0000:0ed3     eb18           jmp 0xeed
+0000:0ed5     8b4502         mov ax, word [di + 2]
+0000:0ed8     8b1d           mov bx, word [di]
+0000:0eda     81fb0080       cmp bx, 0x8000
+0000:0ede     7207           jb 0xee7
+0000:0ee0     81eb0080       sub bx, 0x8000
+0000:0ee4     050008         add ax, 0x800
+0000:0ee7     895d04         mov word [di + 4], bx
+0000:0eea     894506         mov word [di + 6], ax
+; CODE XREF from ems4F_partial_pagemap @ 0xed3(x)
+0000:0eed     26807c0b00     cmp byte es:[si + 0xb], 0
+0000:0ef2     7428           je 0xf1c
+0000:0ef4     bb0040         mov bx, 0x4000                            ; "PR\x8a\u0434\x02\xcd!ZX\xc3PV\x8b\xf2\xac\n\xc0t\t<$t\x05\xe8\xe5\xff\xeb\xf2^X\xc3P\xb0\r\xe8\xda\xff\xb0\n\xe8\xd5\xffX\xc3R\xe8\x12"
+0000:0ef7     2b5d0a         sub bx, word [di + 0xa]
+0000:0efa     3bd9           cmp bx, cx
+0000:0efc     7302           jae 0xf00
+0000:0efe     8bcb           mov cx, bx
+0000:0f00     b001           mov al, 1
+0000:0f02     8b5512         mov dx, word [di + 0x12]
+0000:0f05     8b5d0c         mov bx, word [di + 0xc]
+0000:0f08     e8e000         call fcn.00000feb
+0000:0f0b     8b450a         mov ax, word [di + 0xa]
+0000:0f0e     89450e         mov word [di + 0xe], ax
+0000:0f11     a19a00         mov ax, word [0x9a]                       ; [0x9a:2]=0xffff
+0000:0f14     050004         add ax, 0x400
+0000:0f17     894510         mov word [di + 0x10], ax
+0000:0f1a     eb19           jmp 0xf35
+0000:0f1c     8b450c         mov ax, word [di + 0xc]
+0000:0f1f     8b5d0a         mov bx, word [di + 0xa]
+0000:0f22     81fb0080       cmp bx, 0x8000
+0000:0f26     7207           jb 0xf2f
+0000:0f28     81eb0080       sub bx, 0x8000
+0000:0f2c     050008         add ax, 0x800
+0000:0f2f     895d0e         mov word [di + 0xe], bx
+0000:0f32     894510         mov word [di + 0x10], ax
+; CODE XREF from ems4F_partial_pagemap @ 0xf1a(x)
+0000:0f35     8bdf           mov bx, di
+0000:0f37     51             push cx
+0000:0f38     56             push si
+0000:0f39     1e             push ds
+0000:0f3a     06             push es
+0000:0f3b     d1e9           shr cx, 1
+0000:0f3d     9c             pushf
+0000:0f3e     807f1800       cmp byte [bx + 0x18], 0
+0000:0f42     c47f0e         les di, [bx + 0xe]
+0000:0f45     c57704         lds si, [bx + 4]
+0000:0f48     7508           jne 0xf52
+0000:0f4a     f3a5           rep movsw word es:[di], word [si]
+0000:0f4c     9d             popf
+0000:0f4d     7319           jae 0xf68
+0000:0f4f     a4             movsb byte es:[di], byte [si]
+0000:0f50     eb16           jmp 0xf68
+0000:0f52     e30a           jcxz 0xf5e
+0000:0f54     268b05         mov ax, word es:[di]
+0000:0f57     8704           xchg word [si], ax
+0000:0f59     46             inc si
+0000:0f5a     46             inc si
+0000:0f5b     ab             stosw word es:[di], ax
+0000:0f5c     e2f6           loop 0xf54
+0000:0f5e     9d             popf
+0000:0f5f     7307           jae 0xf68
+0000:0f61     268a05         mov al, byte es:[di]
+0000:0f64     8604           xchg byte [si], al
+0000:0f66     46             inc si
+0000:0f67     aa             stosb byte es:[di], al
+; CODE XREF from ems4F_partial_pagemap @ 0xf50(x)
+0000:0f68     07             pop es
+0000:0f69     1f             pop ds
+0000:0f6a     5e             pop si
+0000:0f6b     59             pop cx
+0000:0f6c     8bfb           mov di, bx
+0000:0f6e     294d14         sub word [di + 0x14], cx
+0000:0f71     835d1600       sbb word [di + 0x16], 0
+0000:0f75     8b4514         mov ax, word [di + 0x14]
+0000:0f78     0b4516         or ax, word [di + 0x16]
+0000:0f7b     744c           je 0xfc9
+0000:0f7d     26807c0400     cmp byte es:[si + 4], 0
+0000:0f82     7413           je 0xf97
+0000:0f84     8b05           mov ax, word [di]
+0000:0f86     03c1           add ax, cx
+0000:0f88     a900c0         test ax, 0xc000
+0000:0f8b     7406           je 0xf93
+0000:0f8d     2d0040         sub ax, 0x4000                            ; "PR\x8a\u0434\x02\xcd!ZX\xc3PV\x8b\xf2\xac\n\xc0t\t<$t\x05\xe8\xe5\xff\xeb\xf2^X\xc3P\xb0\r\xe8\xda\xff\xb0\n\xe8\xd5\xffX\xc3R\xe8\x12"
+0000:0f90     ff4502         inc word [di + 2]
+0000:0f93     8905           mov word [di], ax
+0000:0f95     eb09           jmp 0xfa0
+0000:0f97     010d           add word [di], cx
+0000:0f99     7305           jae 0xfa0
+0000:0f9b     8145020010     add word [di + 2], fcn.00001000           ; [0x1000:2]=0x10b8
+; CODE XREF from ems4F_partial_pagemap @ 0xf95(x)
+0000:0fa0     26807c0b00     cmp byte es:[si + 0xb], 0
+0000:0fa5     7415           je 0xfbc
+0000:0fa7     8b450a         mov ax, word [di + 0xa]
+0000:0faa     03c1           add ax, cx
+0000:0fac     a900c0         test ax, 0xc000
+0000:0faf     7406           je 0xfb7
+0000:0fb1     2d0040         sub ax, 0x4000                            ; "PR\x8a\u0434\x02\xcd!ZX\xc3PV\x8b\xf2\xac\n\xc0t\t<$t\x05\xe8\xe5\xff\xeb\xf2^X\xc3P\xb0\r\xe8\xda\xff\xb0\n\xe8\xd5\xffX\xc3R\xe8\x12"
+0000:0fb4     ff450c         inc word [di + 0xc]
+0000:0fb7     89450a         mov word [di + 0xa], ax
+0000:0fba     eb0a           jmp 0xfc6
+0000:0fbc     014d0a         add word [di + 0xa], cx
+0000:0fbf     7305           jae 0xfc6
+0000:0fc1     81450c0010     add word [di + 0xc], 0x1000               ; fcn.00001000
+                                                                       ; [0x1000:2]=0x10b8
+; CODE XREF from ems4F_partial_pagemap @ 0xfba(x)
+0000:0fc6     e9d1fe         jmp 0xe9a
+; CODE XREF from ems57_move_exchange @ 0xd52(x)
+; CODE XREF from ems4F_partial_pagemap @ 0xe97(x)
+0000:0fc9     8a6607         mov ah, byte [arg_7h]
+; CODE XREFS from ems57_move_exchange @ 0xb66(x), 0xc2a(x)
+; CODE XREFS from ems4F_partial_pagemap @ 0xd8b(x), 0xdbc(x)
+0000:0fcc     50             push ax                                   ; arg1
+0000:0fcd     8d7519         lea si, [di + 0x19]
+0000:0fd0     b000           mov al, 0
+0000:0fd2     b90200         mov cx, 2
+0000:0fd5     e8b407         call fcn.0000178c
+0000:0fd8     a1b400         mov ax, word [0xb4]                       ; [0xb4:2]=0
+0000:0fdb     2906b600       sub word [0xb6], ax
+0000:0fdf     fe0eb800       dec byte [0xb8]
+0000:0fe3     58             pop ax
+; CODE XREF from ems57_move_exchange @ 0xb1b(x)
+0000:0fe4     07             pop es
+0000:0fe5     5e             pop si
+0000:0fe6     5f             pop di
+0000:0fe7     5a             pop dx
+0000:0fe8     59             pop cx
+0000:0fe9     5b             pop bx
+0000:0fea     c3             ret
+  ; XREFS: CALL 0x00000dbf  CALL 0x00000dea  DATA 0x00000e85  
+  ; XREFS: DATA 0x00000e8f  DATA 0x00000f9b  DATA 0x00000fc1  
+  ; XREFS: DATA 0x00001dc8  DATA 0x00002700  
+30: fcn.00001000 ();
+0000:1000     b81000         mov ax, 0x10                              ; "X0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:1003     eb03           jmp 0x1008
+; CALL XREFS from ems57_move_exchange @ 0xc5d(x), 0xc88(x)
+..
+; CODE XREF from fcn.00001000 @ 0x1003(x)
+0000:1008     26f76409       mul word es:[si + 9]
+0000:100c     26034407       add ax, word es:[si + 7]
+0000:1010     83d200         adc dx, 0
+0000:1013     260304         add ax, word es:[si]
+0000:1016     26135402       adc dx, word es:[si + 2]
+0000:101a     2d0100         sub ax, 1
+0000:101d     83da00         sbb dx, 0
+0000:1020     c3             ret
+  ; CALL XREF from ems57_move_exchange @ 0xd8e(x)
+  ; CALL XREF from ems4F_partial_pagemap @ 0xdf7(x)
+30: fcn.00001021 ();
+0000:1021     b81000         mov ax, 0x10                              ; "X0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:1024     eb03           jmp 0x1029
+; CALL XREFS from ems57_move_exchange @ 0xc2d(x), 0xc95(x)
+..
+; CODE XREF from fcn.00001021 @ 0x1024(x)
+0000:1029     26f76410       mul word es:[si + 0x10]
+0000:102d     2603440e       add ax, word es:[si + 0xe]
+0000:1031     83d200         adc dx, 0
+0000:1034     260304         add ax, word es:[si]
+0000:1037     26135402       adc dx, word es:[si + 2]
+0000:103b     2d0100         sub ax, 1
+0000:103e     83da00         sbb dx, 0
+0000:1041     c3             ret
+  ; CALL XREFS from ems57_move_exchange @ 0xcc5(x), 0xce5(x)
+  ; CALL XREFS from ems4F_partial_pagemap @ 0xec5(x), 0xf08(x)
+21: fcn.00000feb ();
+0000:0feb     53             push bx
+0000:0fec     57             push di
+0000:0fed     8bfa           mov di, dx
+0000:0fef     8b7d02         mov di, word [di + 2]
+0000:0ff2     033e9e00       add di, word [0x9e]                       ; [0x9e:2]=0
+0000:0ff6     d1e3           shl bx, 1
+0000:0ff8     8b19           mov bx, word [bx + di]
+0000:0ffa     e8f505         call fcn.000015f2
+0000:0ffd     5f             pop di
+0000:0ffe     5b             pop bx
+0000:0fff     c3             ret
+  ; CALL XREF from ems48_restore_pagemap @ 0x605(x)
+  ; DATA XREF from fcn.00000674 @ 0x674(x)
+  ; CALL XREF from ems56_alter_map_call @ 0xab9(x)
+  ; CALL XREF from ems4F_partial_pagemap @ 0xfd5(x)
+  ; CALL XREF from fcn.00001416 @ 0x141a(x)
+184: fcn.0000178c ();
+0000:178c     9c             pushf
+0000:178d     fa             cli
+0000:178e     50             push ax
+0000:178f     53             push bx
+0000:1790     51             push cx
+0000:1791     52             push dx
+0000:1792     57             push di
+0000:1793     55             push bp
+0000:1794     8af9           mov bh, cl
+0000:1796     8ad8           mov bl, al
+0000:1798     bd7a15         mov bp, 0x157a                            ; 'z\x15'
+0000:179b     33ff           xor di, di
+; CODE XREF from fcn.0000178c @ 0x1836(x)
+0000:179d     53             push bx
+0000:179e     56             push si
+0000:179f     2ef6460c20     test byte cs:[bp + 0xc], 0x20
+0000:17a4     743f           je 0x17e5
+0000:17a6     8acf           mov cl, bh
+0000:17a8     b500           mov ch, 0
+0000:17aa     b700           mov bh, 0
+0000:17ac     d1e3           shl bx, 1
+0000:17ae     2e031ebe00     add bx, word cs:[0xbe]
+0000:17b3     2e8b5600       mov dx, word cs:[bp]
+0000:17b7     81ca01c0       or dx, 0xc001
+0000:17bb     2ea0ed15       mov al, byte cs:[0x15ed]
+0000:17bf     ee             out dx, al
+0000:17c0     2e8a4701       mov al, byte cs:[bx + 1]
+0000:17c4     24fc           and al, 0xfc
+0000:17c6     4a             dec dx
+0000:17c7     ee             out dx, al
+0000:17c8     33c0           xor ax, ax
+0000:17ca     8bd7           mov dx, di
+0000:17cc     3a14           cmp dl, byte [si]
+0000:17ce     7503           jne 0x17d3
+0000:17d0     8b4401         mov ax, word [si + 1]
+0000:17d3     2e8b5600       mov dx, word cs:[bp]
+0000:17d7     ee             out dx, al
+0000:17d8     8ac4           mov al, ah
+0000:17da     42             inc dx
+0000:17db     ee             out dx, al
+0000:17dc     43             inc bx
+0000:17dd     43             inc bx
+0000:17de     83c603         add si, 3
+0000:17e1     e2d0           loop 0x17b3
+0000:17e3     eb44           jmp 0x1829
+0000:17e5     8acf           mov cl, bh
+0000:17e7     b500           mov ch, 0
+0000:17e9     b700           mov bh, 0
+0000:17eb     d1e3           shl bx, 1
+0000:17ed     2e031ebe00     add bx, word cs:[0xbe]
+0000:17f2     2e8b5600       mov dx, word cs:[bp]
+0000:17f6     2e8a6701       mov ah, byte cs:[bx + 1]
+0000:17fa     d0ec           shr ah, 1
+0000:17fc     d0ec           shr ah, 1
+0000:17fe     2ea0ec15       mov al, byte cs:[0x15ec]
+0000:1802     24c0           and al, 0xc0
+0000:1804     0ac4           or al, ah
+0000:1806     42             inc dx
+0000:1807     ee             out dx, al
+0000:1808     32c0           xor al, al
+0000:180a     8bd7           mov dx, di
+0000:180c     3a14           cmp dl, byte [si]
+0000:180e     7503           jne 0x1813
+0000:1810     8a4401         mov al, byte [si + 1]
+0000:1813     2e8b5600       mov dx, word cs:[bp]
+0000:1817     ee             out dx, al
+0000:1818     43             inc bx
+0000:1819     43             inc bx
+0000:181a     83c603         add si, 3
+0000:181d     e2d3           loop 0x17f2
+0000:181f     2ea0ec15       mov al, byte cs:[0x15ec]
+0000:1823     2e8b5600       mov dx, word cs:[bp]
+0000:1827     42             inc dx
+0000:1828     ee             out dx, al
+; CODE XREF from fcn.0000178c @ 0x17e3(x)
+0000:1829     5e             pop si
+0000:182a     5b             pop bx
+0000:182b     83c50e         add bp, 0xe                               ; "XXX0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:182e     47             inc di
+0000:182f     2e3b3eea15     cmp di, word cs:[0x15ea]
+0000:1834     7403           je 0x1839
+0000:1836     e964ff         jmp 0x179d
+0000:1839     e87b04         call 0x1cb7
+0000:183c     5d             pop bp
+0000:183d     5f             pop di
+0000:183e     5a             pop dx
+0000:183f     59             pop cx
+0000:1840     5b             pop bx
+0000:1841     58             pop ax
+0000:1842     9d             popf
+0000:1843     c3             ret
+41: ems50_map_multiple (int16_t arg1, int16_t arg2);
+`- args(dx, cx)
+0000:0735     fa             cli
+0000:0736     51             push cx                                   ; arg4
+0000:0737     52             push dx                                   ; arg2
+0000:0738     57             push di
+0000:0739     56             push si
+0000:073a     06             push es
+0000:073b     8e4600         mov es, word [bp]
+0000:073e     b483           mov ah, 0x83
+0000:0740     e8290d         call fcn.0000146c
+0000:0743     7412           je 0x757
+0000:0745     3c01           cmp al, 1
+0000:0747     7206           jb 0x74f
+0000:0749     7409           je 0x754
+0000:074b     b48f           mov ah, 0x8f
+0000:074d     eb08           jmp 0x757
+0000:074f     e80c00         call 0x75e
+0000:0752     eb03           jmp 0x757
+0000:0754     e83b00         call 0x792
+; CODE XREFS from ems50_map_multiple @ 0x74d(x), 0x752(x)
+0000:0757     07             pop es
+0000:0758     5e             pop si
+0000:0759     5f             pop di
+0000:075a     5a             pop dx
+0000:075b     59             pop cx
+0000:075c     fb             sti
+0000:075d     c3             ret
+203: ems51_realloc_pages (int16_t arg1, int16_t arg_4h);
+`- args(cx, sp[0x4..0x4])
+0000:07c7     fa             cli
+0000:07c8     51             push arg_4h                               ; arg4
+0000:07c9     57             push di
+0000:07ca     56             push si
+0000:07cb     06             push es
+0000:07cc     b483           mov ah, 0x83
+0000:07ce     e89b0c         call fcn.0000146c
+0000:07d1     7421           je 0x7f4
+0000:07d3     8b5e04         mov bx, word [arg_4h]
+0000:07d6     b487           mov ah, 0x87
+0000:07d8     3b1e9600       cmp bx, word [0x96]                       ; [0x96:2]=0
+0000:07dc     7716           ja 0x7f4
+0000:07de     b400           mov ah, 0
+0000:07e0     8b0d           mov cx, word [di]
+0000:07e2     2bcb           sub cx, bx
+0000:07e4     740e           je 0x7f4
+0000:07e6     7763           ja 0x84b
+0000:07e8     f7d9           neg cx
+0000:07ea     8bd9           mov bx, cx
+0000:07ec     b488           mov ah, 0x88
+0000:07ee     3b0e9800       cmp cx, word [0x98]                       ; [0x98:2]=0
+0000:07f2     7603           jbe 0x7f7
+0000:07f4     e99600         jmp 0x88d
+0000:07f7     8b35           mov si, word [di]
+0000:07f9     011d           add word [di], bx
+0000:07fb     d1e6           shl si, 1
+0000:07fd     8b4502         mov ax, word [di + 2]
+; DATA XREFS from ems4F_partial_pagemap @ 0xe25(r), 0xe3e(r), 0xee4(r), 0xf2c(r)
+0000:0800     03f0           add si, ax
+0000:0802     03369e00       add si, word [0x9e]                       ; [0x9e:2]=0
+0000:0806     50             push ax
+0000:0807     56             push si
+0000:0808     8b0ea000       mov cx, word [0xa0]                       ; [0xa0:2]=0
+0000:080c     2bce           sub cx, si
+0000:080e     8bfb           mov di, bx
+0000:0810     d1e7           shl di, 1
+0000:0812     8b36a000       mov si, word [0xa0]                       ; [0xa0:2]=0
+0000:0816     4e             dec si
+0000:0817     03fe           add di, si
+0000:0819     fd             std
+0000:081a     8cd8           mov ax, ds
+0000:081c     8ec0           mov es, ax
+0000:081e     f3a4           rep movsb byte es:[di], byte [si]
+0000:0820     fc             cld
+0000:0821     8bcb           mov cx, bx
+0000:0823     d1e3           shl bx, 1
+0000:0825     011ea000       add word [0xa0], bx
+0000:0829     8bc3           mov ax, bx
+0000:082b     f7d8           neg ax
+0000:082d     5f             pop di
+0000:082e     5b             pop bx
+0000:082f     e8fefc         call 0x530
+0000:0832     33db           xor bx, bx
+; CODE XREF from ems51_realloc_pages @ 0x849(x)
+0000:0834     b480           mov ah, 0x80
+0000:0836     3b1e9400       cmp bx, word [0x94]                       ; [0x94:2]=0
+0000:083a     7451           je 0x88d
+0000:083c     e8f90b         call fcn.00001438
+0000:083f     7507           jne 0x848
+0000:0841     e8010c         call 0x1445
+0000:0844     e2ee           loop 0x834
+0000:0846     eb40           jmp 0x888
+0000:0848     43             inc bx
+0000:0849     ebe9           jmp 0x834
+0000:084b     51             push cx
+0000:084c     8bd9           mov bx, cx
+0000:084e     8b35           mov si, word [di]
+0000:0850     291d           sub word [di], bx
+0000:0852     d1e6           shl si, 1
+0000:0854     8b4502         mov ax, word [di + 2]
+0000:0857     03f0           add si, ax
+0000:0859     03369e00       add si, word [0x9e]                       ; [0x9e:2]=0
+0000:085d     50             push ax
+0000:085e     8bfb           mov di, bx
+0000:0860     d1e7           shl di, 1
+0000:0862     f7df           neg di
+0000:0864     03fe           add di, si
+0000:0866     57             push di
+0000:0867     8b1d           mov bx, word [di]
+0000:0869     47             inc di
+0000:086a     47             inc di
+0000:086b     e8eb0b         call 0x1459
+0000:086e     e2f7           loop 0x867
+0000:0870     5f             pop di
+0000:0871     8b0ea000       mov cx, word [0xa0]                       ; [0xa0:2]=0
+0000:0875     2bce           sub cx, si
+0000:0877     8cd8           mov ax, ds
+0000:0879     8ec0           mov es, ax
+0000:087b     f3a4           rep movsb byte es:[di], byte [si]
+0000:087d     893ea000       mov word [0xa0], di
+0000:0881     5b             pop bx
+0000:0882     58             pop ax
+0000:0883     d1e0           shl ax, 1
+0000:0885     e8a8fc         call 0x530
+; CODE XREF from ems51_realloc_pages @ 0x846(x)
+0000:0888     e8310c         call fcn.000014bc
+0000:088b     32e4           xor ah, ah
+; CODE XREF from ems51_realloc_pages @ 0x7f4(x)
+0000:088d     07             pop es
+0000:088e     5e             pop si
+0000:088f     5f             pop di
+0000:0890     59             pop cx
+0000:0891     c3             ret
+; CODE XREF from ems52_handle_attr @ 0x1171(x)
+├ 50: case.0x1171.0 ();
+0000:22bf     d8893e9c       fmul dword [bx + di - 0x63c2]
+0000:22c3     00a19400       add byte [bx + di + 0x94], ah             ; arg2
+0000:22c7     b103           mov cl, 3
+0000:22c9     d3e8           shr ax, cl                                ; arg1
+0000:22cb     40             inc ax                                    ; arg1
+0000:22cc     03f8           add di, ax                                ; arg1
+0000:22ce     47             inc di
+0000:22cf     83e7fe         and di, 0xfffe
+0000:22d2     893e9e00       mov word [0x9e], di
+0000:22d6     893ea000       mov word [0xa0], di
+0000:22da     d1e3           shl bx, 1                                 ; arg2
+0000:22dc     03fb           add di, bx                                ; arg2
+0000:22de     eb03           jmp 0x22e3
+..
+; CODE XREF from case.0x1171.0 @ 0x22de(x)
+0000:22e3     893e9000       mov word [0x90], di
+0000:22e7     b80e00         mov ax, 0xe                               ; "XXX0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:22ea     f7269200       mul word [0x92]
+0000:22ee     8bc8           mov cx, ax
+0000:22f0 ~   32c0           xor al, al
+; CODE XREF from ems52_handle_attr @ 0x1171(x)
+..
+0000:22f2     f3aa           rep stosb byte es:[di], al
+; CODE XREF from ems52_handle_attr @ 0x1171(x)
+├ 136: case.0x1171.1 ();
+0000:22f1     c0f3aa         sal bl, 0xaa
+0000:22f4     57             push di
+0000:22f5     8b3e9000       mov di, word [0x90]                       ; [0x90:2]=0
+0000:22f9     c6450502       mov byte [di + 5], 2
+0000:22fd     8d7d06         lea di, [di + 6]
+0000:2300     beb321         mov si, 0x21b3
+0000:2303     b90800         mov cx, 8
+0000:2306     f3a4           rep movsb byte es:[di], byte [si]
+0000:2308     5f             pop di
+0000:2309     893eb600       mov word [0xb6], di
+0000:230d     b81900         mov ax, 0x19                              ; "nded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:2310     0306ac00       add ax, word [0xac]                       ; [0xac:2]=0
+0000:2314     a3b400         mov word [0xb4], ax
+0000:2317     f626b900       mul byte [0xb9]
+0000:231b     8bc8           mov cx, ax
+0000:231d     32c0           xor al, al
+0000:231f     f3aa           rep stosb byte es:[di], al
+0000:2321     893ea400       mov word [0xa4], di
+0000:2325     8b3e9c00       mov di, word [0x9c]                       ; [0x9c:2]=0
+0000:2329     e8b210         call 0x33de
+0000:232c     a39600         mov word [0x96], ax
+0000:232f     891e9800       mov word [0x98], bx
+0000:2333     75ab           jne 0x22e0
+0000:2335     0bc0           or ax, ax
+0000:2337     b42a           mov ah, 0x2a                              ; '*' ; "er Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:2339     74a5           je 0x22e0
+0000:233b     8b3ea400       mov di, word [0xa4]                       ; [0xa4:2]=0x1dda "EMS Window Address: $Contexts Available: $     Context Depth: $ Handles Available: $  Memory Available: $ Handles Allocated: $  Memory Allocated: $    Testing Memory: $ Invalid parameter specified...$!Expected equal after parameter...$"Invalid number specified...$#Context depth must be between 1 and 32...$$Invalid page frame address specified...$%Number of handles must at least 3...$&Number of handles "
+0000:233f     8b0eda00       mov cx, word [0xda]                       ; [0xda:2]=0
+0000:2343     893ece00       mov word [0xce], di
+0000:2347     b001           mov al, 1
+0000:2349     aa             stosb byte es:[di], al
+0000:234a     e304           jcxz 0x2350
+0000:234c     32c0           xor al, al
+0000:234e     f3aa           rep stosb byte es:[di], al
+0000:2350     8b0ede00       mov cx, word [0xde]                       ; [0xde:2]=0
+0000:2354     893ed000       mov word [0xd0], di
+0000:2358     b001           mov al, 1
+0000:235a     aa             stosb byte es:[di], al
+0000:235b     e304           jcxz 0x2361
+0000:235d     32c0           xor al, al
+0000:235f     f3aa           rep stosb byte es:[di], al
+0000:2361     83c710         add di, 0x10                              ; "X0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:2364     893ea400       mov word [0xa4], di
+0000:2368     a0cd20         mov al, byte [0x20cd]                     ; [0x20cd:1]=255
+0000:236b     e8ae0f         call 0x331c
+0000:236e     7564           jne 0x23d4                                ; case.0x1171.2+0x5e
+0000:2370     a3a200         mov word [0xa2], ax
+0000:2373     e8bb01         call 0x2531
+  ; CODE XREF from ems52_handle_attr @ 0x1171(x)
+..
+  ; CODE XREF from ems52_handle_attr @ 0x1171(x)
+  ; CODE XREF from ems52_handle_attr @ 0x1171(x)
+├ 39: case.0x1171.2 ();
+0000:2376     755c           jne 0x23d4
+0000:2378     8cc8           mov ax, cs
+0000:237a     8ed8           mov ds, ax
+0000:237c     8ec0           mov es, ax
+  ; CODE XREF from ems52_handle_attr @ 0x1171(x)
+..
+; CODE XREF from sub_dev_init @ 0x21fd(x)
+; CODE XREF from case.0x1171.1 @ 0x22e0(x)
+0000:23d4     e83514         call 0x380c
+0000:23d7     e82a00         call 0x2404
+0000:23da     b081           mov al, 0x81
+0000:23dc     80fc20         cmp ah, 0x20                              ; "mory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:23df     7207           jb 0x23e8
+0000:23e1 ~   80fc50         cmp ah, 0x50                              ; 'P' ; "search Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+;-- case 5:                                                            ; from 0x00001171
+; CODE XREF from ems52_handle_attr @ 0x1171(x)
+..
+0000:23e4     7302           jae 0x23e8                                ; arg1
+0000:23e6     b080           mov al, 0x80
+0000:23e8     a2b300         mov byte [0xb3], al
+0000:23eb     b000           mov al, 0
+0000:23ed     e8991d         call 0x4189
+0000:23f0     e9b3f9         jmp 0x1da6                                ; case.0x1171.3-0x5d8
+  ; CODE XREF from ems52_handle_attr @ 0x1171(x)
+├ 188: case.0x1171.3 ();
+0000:237e     e85207         call 0x2ad3
+0000:2381     e86f00         call 0x23f3
+0000:2384     e8b1f0         call fcn.00001438
+0000:2387     7535           jne 0x23be
+0000:2389     a1cf20         mov ax, word [0x20cf]                     ; [0x20cf:2]=0
+0000:238c     e88c01         call 0x251b
+0000:238f     ff06cf20       inc word [0x20cf]                         ; [0x20cf:2]=0
+0000:2393     32c0           xor al, al
+0000:2395     e85af2         call fcn.000015f2
+0000:2398     8e069a00       mov es, word [0x9a]                       ; [0x9a:2]=0xffff
+0000:239c     e89700         call 0x2436
+0000:239f     7414           je 0x23b5
+0000:23a1     53             push bx
+0000:23a2     e85f00         call 0x2404
+0000:23a5     e84b00         call 0x23f3
+0000:23a8     a19c00         mov ax, word [0x9c]                       ; [0x9c:2]=0
+0000:23ab ~   e876f0         call fcn.00001424
+;-- case 4:                                                            ; from 0x00001171
+; CODE XREF from ems52_handle_attr @ 0x1171(x)
+..
+0000:23ae     0807           or byte [bx], al                          ; arg2
+0000:23b0     ff0e9800       dec word [0x98]
+0000:23b4     5b             pop bx
+0000:23b5     33c0           xor ax, ax
+0000:23b7     33ff           xor di, di
+0000:23b9     b90020         mov cx, 0x2000                            ; "ded memory available\r\n\a$+Invalid inclusion specified\r\n\a$PRAM parity error detected\r\n\a$QRAM data error detected\r\n\a$RRAM address error detected\r\n\a$SNo 64k page frame available\r\n\a$"
+0000:23bc     f3ab           rep stosw word es:[di], ax
+0000:23be     43             inc bx
+0000:23bf     3b1e9400       cmp bx, word [0x94]                       ; [0x94:2]=0
+0000:23c3     75bf           jne 0x2384
+0000:23c5     a1cf20         mov ax, word [0x20cf]                     ; [0x20cf:2]=0
+0000:23c8     e85001         call 0x251b
+0000:23cb     e8521c         call 0x4020
+0000:23ce     e84f1c         call 0x4020
+0000:23d1     e9a0f9         jmp 0x1d74
+; CODE XREF from sub_dev_init @ 0x21fd(x)
+; CODE XREF from case.0x1171.1 @ 0x22e0(x)
+..
+; CALL XREFS from case.0x1171.3 @ 0x2381(x), 0x23a5(x)
+; CALL XREF from case.0x1171.3 @ 0x23a2(x)
+; CALL XREF from case.0x1171.2 @ 0x23d7(x)
+;-- case 6:                                                            ; from 0x00001171
+; CODE XREF from ems52_handle_attr @ 0x1171(x)
+  ; CALL XREF from ems52_handle_attr @ 0x2415(x)
+  ; CODE XREF from fcn.00002425 @ 0x2433(x)
+; CALL XREF from case.0x1171.3 @ 0x239c(x)
+; CODE XREF from ems52_handle_attr @ 0x24aa(x)
+; CODE XREF from ems52_handle_attr @ 0x24f6(x)
+  ; CALL XREFS from ems52_handle_attr @ 0x24cf(x), 0x24d6(x), 0x24dd(x), 0x24e4(x)
+; CALL XREFS from case.0x1171.3 @ 0x238c(x), 0x23c8(x)
+; CALL XREF from case.0x1171.1 @ 0x2373(x)
+; CALL XREF from sub_dev_init @ 0x226e(x)
+; CODE XREF from ems5D_os_functions @ 0x2733(x)
+; CODE XREFS from ems5D_os_functions @ 0x26c8(x), 0x26d8(x)
+;-- case 0:                                                            ; from 0x00001398
+; CODE XREF from ems5D_os_functions @ 0x1398(x)
+; CODE XREF from ems5D_os_functions @ 0x26b7(x)
+;-- case 2:                                                            ; from 0x00001398
+; CODE XREF from ems5D_os_functions @ 0x1398(x)
+; CODE XREF from ems5D_os_functions @ 0x2798(x)
+; CALL XREF from ems5D_os_functions @ 0x2707(x)
+; CALL XREF from ems5D_os_functions @ 0x271f(x)
+; CALL XREF from ems5D_os_functions @ 0x26ab(x)
+; CALL XREFS from ems5D_os_functions @ 0x2757(x), 0x2768(x)
+; CALL XREF from ems5D_os_functions @ 0x271a(x)
+; CALL XREF from sub_dev_init @ 0x21d9(x)
+  ; CALL XREF from ems47_save_pagemap @ 0x5bb(x)
+  ; CALL XREF from ems56_alter_map_call @ 0xa44(x)
+  ; CALL XREF from ems57_move_exchange @ 0xb3e(x)
+  ; CALL XREF from ems52_handle_attr @ 0x11a0(x)
+  ; CALL XREF from fcn.00001408 @ 0x140c(x)
+203: fcn.000016c1 ();
+0000:16c1     9c             pushf
+0000:16c2     fa             cli
+0000:16c3     50             push ax
+0000:16c4     53             push bx
+0000:16c5     51             push cx
+0000:16c6     52             push dx
+0000:16c7     56             push si
+0000:16c8     55             push bp
+0000:16c9     8af9           mov bh, cl
+0000:16cb     8ad8           mov bl, al
+0000:16cd     57             push di
+0000:16ce     b003           mov al, 3
+0000:16d0     f6e1           mul cl
+0000:16d2     8bc8           mov cx, ax
+0000:16d4     32c0           xor al, al
+0000:16d6     f3aa           rep stosb byte es:[di], al
+0000:16d8     5f             pop di
+0000:16d9     bd7a15         mov bp, 0x157a                            ; 'z\x15'
+0000:16dc     33f6           xor si, si
+; CODE XREF from fcn.000016c1 @ 0x177e(x)
+0000:16de     53             push bx
+0000:16df     57             push di
+0000:16e0     2ef6460c20     test byte cs:[bp + 0xc], 0x20
+0000:16e5     7443           je 0x172a
+0000:16e7     8acf           mov cl, bh
+0000:16e9     b500           mov ch, 0
+0000:16eb     b700           mov bh, 0
+0000:16ed     d1e3           shl bx, 1
+0000:16ef     2e031ebe00     add bx, word cs:[0xbe]
+0000:16f4     2e8b5600       mov dx, word cs:[bp]
+0000:16f8     81ca01c0       or dx, 0xc001
+0000:16fc     2ea0ed15       mov al, byte cs:[0x15ed]
+0000:1700     ee             out dx, al
+0000:1701     2e8a4701       mov al, byte cs:[bx + 1]
+0000:1705     24fc           and al, 0xfc
+0000:1707     4a             dec dx
+0000:1708     ee             out dx, al
+0000:1709     2e8b5600       mov dx, word cs:[bp]
+0000:170d     ec             in al, dx
+0000:170e     a802           test al, 2
+0000:1710     740f           je 0x1721
+0000:1712     42             inc dx
+0000:1713     8ae0           mov ah, al
+0000:1715     ec             in al, dx
+0000:1716     86c4           xchg ah, al
+0000:1718     26894501       mov word es:[di + 1], ax
+0000:171c     8bc6           mov ax, si
+0000:171e     268805         mov byte es:[di], al
+0000:1721     43             inc bx
+0000:1722     43             inc bx
+0000:1723     83c703         add di, 3
+0000:1726     e2cc           loop 0x16f4
+0000:1728     eb47           jmp 0x1771
+0000:172a     8acf           mov cl, bh
+0000:172c     b500           mov ch, 0
+0000:172e     b700           mov bh, 0
+0000:1730     d1e3           shl bx, 1
+0000:1732     2e031ebe00     add bx, word cs:[0xbe]
+0000:1737     2e8b5600       mov dx, word cs:[bp]
+0000:173b     2e8a6701       mov ah, byte cs:[bx + 1]
+0000:173f     d0ec           shr ah, 1
+0000:1741     d0ec           shr ah, 1
+0000:1743     2ea0ec15       mov al, byte cs:[0x15ec]
+0000:1747     24c0           and al, 0xc0
+0000:1749     0ac4           or al, ah
+0000:174b     42             inc dx
+0000:174c     ee             out dx, al
+0000:174d     eb00           jmp 0x174f
+; CODE XREF from fcn.000016c1 @ 0x174d(x)
+0000:174f     4a             dec dx
+0000:1750     ec             in al, dx
+0000:1751     a880           test al, 0x80
+0000:1753     740b           je 0x1760
+0000:1755     32e4           xor ah, ah
+0000:1757     26894501       mov word es:[di + 1], ax
+0000:175b     8bc6           mov ax, si
+0000:175d     268805         mov byte es:[di], al
+0000:1760     43             inc bx
+0000:1761     43             inc bx
+0000:1762     83c703         add di, 3
+0000:1765     e2d0           loop 0x1737
+0000:1767     2ea0ec15       mov al, byte cs:[0x15ec]
+0000:176b     2e8b5600       mov dx, word cs:[bp]
+0000:176f     42             inc dx
+0000:1770     ee             out dx, al
+; CODE XREF from fcn.000016c1 @ 0x1728(x)
+0000:1771     5f             pop di
+0000:1772     5b             pop bx
+0000:1773     83c50e         add bp, 0xe                               ; "XXX0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:1776     46             inc si
+0000:1777     2e3b36ea15     cmp si, word cs:[0x15ea]
+0000:177c     7403           je 0x1781
+0000:177e     e95dff         jmp 0x16de
+0000:1781     e83305         call 0x1cb7
+0000:1784     5d             pop bp
+0000:1785     5e             pop si
+0000:1786     5a             pop dx
+0000:1787     59             pop cx
+0000:1788     5b             pop bx
+0000:1789     58             pop ax
+0000:178a     9d             popf
+0000:178b     c3             ret
+  ; CALL XREF from ems52_handle_attr @ 0x2415(x)
+  ; CODE XREF from fcn.00002425 @ 0x2433(x)
+17: fcn.00002425 ();
+0000:2425     ac             lodsb al, byte [si]
+0000:2426     3c01           cmp al, 1
+0000:2428     720b           jb 0x2435
+0000:242a     3ac4           cmp al, ah
+0000:242c     7407           je 0x2435
+0000:242e     ac             lodsb al, byte [si]
+0000:242f     3c24           cmp al, 0x24                              ; '$' ; " Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:2431     75fb           jne 0x242e
+0000:2433     ebf0           jmp fcn.00002425
+0000:2435     c3             ret
+  ; CALL XREF from sub_dev_init @ 0x21d6(x)
+  ; CALL XREF from ems52_handle_attr @ 0x241f(x)
+21: fcn.0000400b ();
+0000:400b     50             push ax
+0000:400c     56             push si
+0000:400d     8bf2           mov si, dx
+; CODE XREF from fcn.0000400b @ 0x401b(x)
+0000:400f     ac             lodsb al, byte [si]
+0000:4010     0ac0           or al, al
+0000:4012     7409           je 0x401d
+0000:4014     3c24           cmp al, 0x24                              ; '$' ; " Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:4016     7405           je 0x401d
+0000:4018     e8e5ff         call 0x4000
+0000:401b     ebf2           jmp 0x400f
+0000:401d     5e             pop si
+0000:401e     58             pop ax
+0000:401f     c3             ret
+  ; CALL XREF from ems52_handle_attr @ 0x2446(x)
+27: fcn.000041e5 ();
+0000:41e5     50             push ax
+0000:41e6     e84a00         call fcn.00004233
+0000:41e9     7208           jb 0x41f3
+0000:41eb     7406           je 0x41f3
+0000:41ed     b000           mov al, 0
+0000:41ef     e6a0           out 0xa0, al
+0000:41f1     58             pop ax
+0000:41f2     c3             ret
+0000:41f3     9c             pushf
+0000:41f4     fa             cli
+0000:41f5     b08d           mov al, 0x8d
+0000:41f7     e670           out 0x70, al
+0000:41f9     eb00           jmp 0x41fb
+; CODE XREF from fcn.000041e5 @ 0x41f9(x)
+0000:41fb     e471           in al, 0x71
+0000:41fd     9d             popf
+0000:41fe     58             pop ax
+0000:41ff     c3             ret
+  ; CALL XREF from ems5D_os_functions @ 0x26e6(x)
+  ; CALL XREF from fcn.000041bd @ 0x41be(x)
+  ; CALL XREF from fcn.000041e5 @ 0x41e6(x)
+  ; CALL XREF from fcn.00004200 @ 0x4201(x)
+62: fcn.00004233 ();
+0000:4233     50             push ax
+0000:4234     53             push bx
+0000:4235     1e             push ds
+0000:4236     06             push es
+0000:4237     b4c0           mov ah, 0xc0
+0000:4239     cd15           int 0x15
+0000:423b     7224           jb 0x4261
+0000:423d     26807f02f8     cmp byte es:[bx + 2], 0xf8
+0000:4242     7505           jne 0x4249
+0000:4244     0cff           or al, 0xff
+0000:4246     f9             stc
+0000:4247     eb23           jmp 0x426c
+0000:4249     26807f02fc     cmp byte es:[bx + 2], 0xfc
+0000:424e     f8             clc
+0000:424f     751b           jne 0x426c
+0000:4251     26807f0304     cmp byte es:[bx + 3], 4
+0000:4256     7205           jb 0x425d
+0000:4258     3ac0           cmp al, al
+0000:425a     f9             stc
+0000:425b     eb0f           jmp 0x426c
+0000:425d     3ac0           cmp al, al
+0000:425f     eb0b           jmp 0x426c
+0000:4261     b800f0         mov ax, 0xf000
+0000:4264     8ed8           mov ds, ax
+0000:4266     803efefffc     cmp byte [0xfffe], 0xfc
+0000:426b     f8             clc
+; CODE XREFS from fcn.00004233 @ 0x4247(x), 0x425b(x), 0x425f(x)
+0000:426c     07             pop es
+0000:426d     1f             pop ds
+0000:426e     5b             pop bx
+0000:426f     58             pop ax
+0000:4270     c3             ret
+  ; CALL XREFS from ems52_handle_attr @ 0x24cf(x), 0x24d6(x), 0x24dd(x), 0x24e4(x)
+24: fcn.00002503 ();
+0000:2503     50             push ax
+0000:2504     8ae0           mov ah, al
+0000:2506     f6d4           not ah
+0000:2508     268804         mov byte es:[si], al
+0000:250b     268825         mov byte es:[di], ah
+0000:250e     263804         cmp byte es:[si], al
+0000:2511     7506           jne 0x2519
+0000:2513     268804         mov byte es:[si], al
+0000:2516     263825         cmp byte es:[di], ah
+0000:2519     58             pop ax
+0000:251a     c3             ret
+  ; CALL XREFS from ems52_handle_attr @ 0x24ef(x), 0x24fa(x)
+  ; CALL XREF from ems5D_os_functions @ 0x2736(x)
+51: fcn.00004200 ();
+0000:4200     50             push ax
+0000:4201     e82f00         call fcn.00004233
+0000:4204     7213           jb 0x4219
+0000:4206     7411           je 0x4219
+0000:4208     e462           in al, 0x62
+0000:420a     24c0           and al, 0xc0
+0000:420c     7405           je 0x4213
+0000:420e     e8acff         call fcn.000041bd
+0000:4211     0ac0           or al, al
+0000:4213     b080           mov al, 0x80
+0000:4215     e6a0           out 0xa0, al
+0000:4217     58             pop ax
+0000:4218     c3             ret
+0000:4219     9c             pushf
+0000:421a     fa             cli
+0000:421b     e461           in al, 0x61
+0000:421d     24c0           and al, 0xc0
+0000:421f     7405           je 0x4226
+0000:4221     8ae0           mov ah, al
+0000:4223     e897ff         call fcn.000041bd
+0000:4226     b00d           mov al, 0xd                               ; "XXXX0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:4228     e670           out 0x70, al
+0000:422a     eb00           jmp 0x422c
+; CODE XREF from fcn.00004200 @ 0x422a(x)
+0000:422c     e471           in al, 0x71
+0000:422e     9d             popf
+0000:422f     0ae4           or ah, ah
+0000:4231     58             pop ax
+0000:4232     c3             ret
+  ; CALL XREFS from fcn.00004200 @ 0x420e(x), 0x4223(x)
+40: fcn.000041bd ();
+0000:41bd     50             push ax
+0000:41be     e87200         call fcn.00004233
+0000:41c1     7212           jb 0x41d5
+0000:41c3     7410           je 0x41d5
+0000:41c5     e461           in al, 0x61
+0000:41c7     0c30           or al, 0x30                               ; "sion 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:41c9     eb00           jmp 0x41cb
+; CODE XREF from fcn.000041bd @ 0x41c9(x)
+0000:41cb     e661           out 0x61, al
+0000:41cd     24cf           and al, 0xcf
+0000:41cf     eb00           jmp 0x41d1
+; CODE XREF from fcn.000041bd @ 0x41cf(x)
+0000:41d1     e661           out 0x61, al
+0000:41d3     58             pop ax
+0000:41d4     c3             ret
+0000:41d5     e461           in al, 0x61
+0000:41d7     eb00           jmp 0x41d9
+; CODE XREF from fcn.000041bd @ 0x41d7(x)
+0000:41d9     0c0c           or al, 0xc                                ; "MXXXX0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:41db     e661           out 0x61, al
+0000:41dd     eb00           jmp 0x41df
+; CODE XREF from fcn.000041bd @ 0x41dd(x)
+0000:41df     24f3           and al, 0xf3
+0000:41e1     e661           out 0x61, al
+0000:41e3     58             pop ax
+0000:41e4     c3             ret
+99: ems53_handle_name (int16_t arg1, int16_t arg2);
+`- args(dx, cx)
+0000:08f7     fa             cli
+0000:08f8     3c01           cmp al, 1
+0000:08fa     7205           jb 0x901
+0000:08fc     741f           je 0x91d
+0000:08fe     b48f           mov ah, 0x8f
+0000:0900     c3             ret
+0000:0901     51             push cx                                   ; arg4
+0000:0902     57             push di
+0000:0903     56             push si
+0000:0904     8bf7           mov si, di
+0000:0906     b483           mov ah, 0x83
+0000:0908     e8610b         call fcn.0000146c
+0000:090b     740c           je 0x919
+0000:090d     8d7d06         lea di, [di + 6]
+0000:0910     87fe           xchg si, di
+0000:0912     b90800         mov cx, 8
+0000:0915     f3a4           rep movsb byte es:[di], byte [si]
+0000:0917     32e4           xor ah, ah
+0000:0919     5e             pop si
+0000:091a     5f             pop di
+0000:091b     59             pop cx
+0000:091c     c3             ret
+0000:091d     51             push cx                                   ; arg4
+0000:091e     52             push dx                                   ; arg2
+0000:091f     57             push di
+0000:0920     56             push si
+0000:0921     06             push es
+0000:0922     b483           mov ah, 0x83
+0000:0924     e8450b         call fcn.0000146c
+0000:0927     742b           je 0x954
+0000:0929     57             push di
+0000:092a     8e4600         mov es, word [bp]
+0000:092d     8bfe           mov di, si
+0000:092f     32c0           xor al, al
+0000:0931     b90800         mov cx, 8
+0000:0934     f3ae           repe scasb al, byte es:[di]
+0000:0936     5f             pop di
+0000:0937     8cd8           mov ax, ds
+0000:0939     8ec0           mov es, ax
+0000:093b     8e5e00         mov ds, word [bp]
+0000:093e     7407           je 0x947
+0000:0940     b4a1           mov ah, 0xa1
+0000:0942     e8480b         call fcn.0000148d
+0000:0945     740d           je 0x954
+0000:0947     8d7d06         lea di, [di + 6]
+0000:094a     b90800         mov cx, 8
+0000:094d     f3a4           rep movsb byte es:[di], byte [si]
+0000:094f     e86a0b         call fcn.000014bc
+0000:0952     32e4           xor ah, ah
+0000:0954     07             pop es
+0000:0955     5e             pop si
+0000:0956     5f             pop di
+0000:0957     5a             pop dx
+0000:0958     59             pop cx
+0000:0959     c3             ret
+  ; CALL XREF from ems53_handle_name @ 0x942(x)
+47: fcn.0000148d ();
+0000:148d     53             push bx
+0000:148e     51             push cx
+0000:148f     57             push di
+0000:1490     56             push si
+0000:1491     06             push es
+0000:1492     8cc9           mov cx, cs
+0000:1494     8ec1           mov es, cx
+0000:1496     33d2           xor dx, dx
+0000:1498     8bde           mov bx, si
+0000:149a     e8cfff         call fcn.0000146c
+0000:149d     740c           je 0x14ab
+0000:149f     8d7d06         lea di, [di + 6]
+0000:14a2     8bf3           mov si, bx
+0000:14a4     b90800         mov cx, 8
+0000:14a7     f3a6           repe cmpsb byte [si], byte es:[di]
+0000:14a9     740b           je 0x14b6
+0000:14ab     42             inc dx
+0000:14ac     2e3b169200     cmp dx, word cs:[0x92]
+0000:14b1     75e7           jne 0x149a
+0000:14b3     83caff         or dx, 0xffff
+0000:14b6     07             pop es
+0000:14b7     5e             pop si
+0000:14b8     5f             pop di
+0000:14b9     59             pop cx
+0000:14ba     5b             pop bx
+0000:14bb     c3             ret
+  ; CALL XREF from ems43_alloc_pages @ 0x483(x)
+  ; CALL XREF from ems45_dealloc @ 0x524(x)
+  ; CALL XREF from ems51_realloc_pages @ 0x888(x)
+  ; CALL XREF from ems53_handle_name @ 0x94f(x)
+125: fcn.000014bc ();
+0000:14bc     53             push bx
+0000:14bd     51             push cx
+0000:14be     52             push dx
+0000:14bf     57             push di
+0000:14c0     56             push si
+0000:14c1     1e             push ds
+0000:14c2     06             push es
+0000:14c3     8cc8           mov ax, cs
+0000:14c5     8ec0           mov es, ax
+0000:14c7     8ed8           mov ds, ax
+0000:14c9     8b1ea200       mov bx, word [0xa2]                       ; [0xa2:2]=0xffff
+0000:14cd     83fbff         cmp bx, 0xffff
+0000:14d0     745f           je 0x1531
+0000:14d2     8b3ea800       mov di, word [0xa8]                       ; [0xa8:2]=0
+0000:14d6     83c702         add di, 2
+0000:14d9     b000           mov al, 0
+0000:14db     e82aff         call fcn.00001408
+0000:14de     e81101         call fcn.000015f2
+0000:14e1     8e069a00       mov es, word [0x9a]                       ; [0x9a:2]=0xffff
+0000:14e5     26c7060000..   mov word es:[0], 0x55aa                   ; [0x55aa:2]=0xffff
+0000:14ec     a19200         mov ax, word [0x92]                       ; [0x92:2]=255
+0000:14ef     26a30200       mov word es:[2], ax
+0000:14f3     b90e00         mov cx, 0xe                               ; "XXX0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:14f6     f7e1           mul cx
+0000:14f8     8bc8           mov cx, ax
+0000:14fa     8b369000       mov si, word [0x90]                       ; [0x90:2]=0
+0000:14fe     bf0400         mov di, 4
+0000:1501     f3a4           rep movsb byte es:[di], byte [si]
+0000:1503     8b369e00       mov si, word [0x9e]                       ; [0x9e:2]=0
+0000:1507     bff60d         mov di, 0xdf6
+0000:150a     8b0ea000       mov cx, word [0xa0]                       ; [0xa0:2]=0
+0000:150e     2bce           sub cx, si
+0000:1510     d1e9           shr cx, 1
+0000:1512     f3a5           rep movsw word es:[di], word [si]
+0000:1514     b9f62d         mov cx, 0x2df6
+0000:1517     be0000         mov si, 0
+0000:151a     32db           xor bl, bl
+0000:151c     26ac           lodsb al, byte es:[si]
+0000:151e     02d8           add bl, al
+0000:1520     e2fa           loop 0x151c
+0000:1522     26881c         mov byte es:[si], bl
+0000:1525     8b36a800       mov si, word [0xa8]                       ; [0xa8:2]=0
+0000:1529     83c602         add si, 2
+0000:152c     32c0           xor al, al
+0000:152e     e8e5fe         call fcn.00001416
+0000:1531     07             pop es
+0000:1532     1f             pop ds
+0000:1533     5e             pop si
+0000:1534     5f             pop di
+0000:1535     5a             pop dx
+0000:1536     59             pop cx
+0000:1537     5b             pop bx
+0000:1538     c3             ret
+  ; CALL XREF from fcn.000014bc @ 0x14db(x)
+14: fcn.00001408 ();
+0000:1408     51             push cx
+0000:1409     b90100         mov cx, 1
+0000:140c     e8b202         call fcn.000016c1
+0000:140f     2e033eb000     add di, word cs:[0xb0]
+0000:1414     59             pop cx
+0000:1415     c3             ret
+  ; CALL XREF from fcn.000014bc @ 0x152e(x)
+14: fcn.00001416 ();
+0000:1416     51             push cx
+0000:1417     b90100         mov cx, 1
+0000:141a     e86f03         call fcn.0000178c
+0000:141d     2e0336b000     add si, word cs:[0xb0]
+0000:1422     59             pop cx
+0000:1423     c3             ret
+119: ems54_handle_dir (int16_t arg1, int16_t arg_4h);
+`- args(bx, sp[0x4..0x4])
+0000:0960     fa             cli
+0000:0961     b48f           mov ah, 0x8f
+0000:0963     3c03           cmp al, 3
+0000:0965     730a           jae case.default.0x96d
+0000:0967     8ad8           mov bl, al
+0000:0969     b700           mov bh, 0
+0000:096b     d1e3           shl bx, 1                                 ; arg3
+;-- switch:
+0000:096d     ffa75a09       jmp word [bx + 0x95a]                     ; switch table (3 cases) at 0x95a
+;-- default:                                                           ; from 0x96d
+; CODE XREF from ems54_handle_dir @ 0x96d(x)
+0000:0971     c3             ret
+..
+  ; CALL XREF from ems55_alter_map_jump @ 0x9d1(x)
+  ; CALL XREF from ems56_alter_map_call @ 0xa4c(x)
+; CODE XREF from fcn.000009e3 @ 0xa06(x)
+; CODE XREFS from ems56_alter_map_call @ 0xa2b(x), 0xa59(x)
+; CALL XREF from ems56_alter_map_call @ 0xac8(x)
+; CODE XREF from ems57_move_exchange @ 0xba0(x)
+; CODE XREF from ems57_move_exchange @ 0xc5b(x)
+; CODE XREF from ems57_move_exchange @ 0xd4f(x)
+; CODE XREF from ems57_move_exchange @ 0xd0d(x)
+; CODE XREF from ems57_move_exchange @ 0xbfb(x)
+; CODE XREF from ems4F_partial_pagemap @ 0xe94(x)
+; CODE XREF from ems4F_partial_pagemap @ 0xe5d(x)
+; CODE XREF from ems57_move_exchange @ 0xc58(x)
+; CODE XREFS from ems4F_partial_pagemap @ 0xdb9(x), 0xfc6(x)
+; CODE XREF from ems4F_partial_pagemap @ 0xed3(x)
+; CODE XREF from ems4F_partial_pagemap @ 0xf1a(x)
+; CODE XREF from ems4F_partial_pagemap @ 0xf50(x)
+; CODE XREF from ems4F_partial_pagemap @ 0xf95(x)
+; CODE XREF from ems4F_partial_pagemap @ 0xfba(x)
+; CODE XREF from ems57_move_exchange @ 0xd52(x)
+; CODE XREF from ems4F_partial_pagemap @ 0xe97(x)
+; CODE XREFS from ems57_move_exchange @ 0xb66(x), 0xc2a(x)
+; CODE XREFS from ems4F_partial_pagemap @ 0xd8b(x), 0xdbc(x)
+; CODE XREF from ems57_move_exchange @ 0xb1b(x)
+  ; CALL XREFS from ems57_move_exchange @ 0xcc5(x), 0xce5(x)
+  ; CALL XREFS from ems4F_partial_pagemap @ 0xec5(x), 0xf08(x)
+  ; XREFS: CALL 0x00000dbf  CALL 0x00000dea  DATA 0x00000e85  
+  ; XREFS: DATA 0x00000e8f  DATA 0x00000f9b  DATA 0x00000fc1  
+  ; XREFS: DATA 0x00001dc8  DATA 0x00002700  
+; CALL XREFS from ems57_move_exchange @ 0xc5d(x), 0xc88(x)
+; CODE XREF from fcn.00001000 @ 0x1003(x)
+  ; CALL XREF from ems57_move_exchange @ 0xd8e(x)
+  ; CALL XREF from ems4F_partial_pagemap @ 0xdf7(x)
+; CALL XREFS from ems57_move_exchange @ 0xc2d(x), 0xc95(x)
+; CODE XREF from fcn.00001021 @ 0x1024(x)
+; CALL XREFS from ems57_move_exchange @ 0xb61(x), 0xb9b(x)
+; CALL XREFS from ems57_move_exchange @ 0xb83(x), 0xbbc(x)
+;-- case 0:                                                            ; from 0x000008a5
+; CODE XREF from ems52_handle_attr @ 0x8a5(x)
+; DATA XREF from ems52_handle_attr @ 0x1171(x)
+;-- case 1:                                                            ; from 0x000008a5
+; CODE XREF from ems52_handle_attr @ 0x8a5(x)
+;-- switch:
+;-- default:                                                           ; from 0x1171
+; CODE XREF from ems52_handle_attr @ 0x1171(x)
+;-- case 0:                                                            ; from 0x0000096d
+; CODE XREF from ems54_handle_dir @ 0x96d(x)
+0000:12cc     3ede00         fiadd word ds:[bx + si]                   ; arg4
+0000:12cf     007428         add byte [si + 0x28], dh
+0000:12d2     b49a           mov ah, 0x9a
+0000:12d4     8a4604         mov al, byte [arg_4h]
+0000:12d7     a880           test al, 0x80
+0000:12d9     741f           je 0x12fa
+0000:12db     247f           and al, 0x7f
+0000:12dd     3a06de00       cmp al, byte [0xde]                       ; [0xde:1]=0
+0000:12e1     7717           ja 0x12fa
+0000:12e3     b49d           mov ah, 0x9d
+0000:12e5     8ad8           mov bl, al
+0000:12e7     b700           mov bh, 0
+0000:12e9     031ed000       add bx, word [0xd0]                       ; [0xd0:2]=0 ; arg3
+0000:12ed     803f00         cmp byte [bx], 0                          ; arg3
+0000:12f0     7408           je 0x12fa
+0000:12f2     8a4604         mov al, byte [arg_4h]
+0000:12f5     e86a08         call fcn.00001b62
+0000:12f8     32e4           xor ah, ah
+0000:12fa     c3             ret
+;-- case 1:                                                            ; from 0x0000096d
+; CODE XREF from ems54_handle_dir @ 0x96d(x)
+0000:12fb     b49c           mov ah, 0x9c
+0000:12fd     833ede0000     cmp word [0xde], 0                        ; [0xde:2]=0
+0000:1302     7428           je 0x132c
+0000:1304     b49a           mov ah, 0x9a
+0000:1306     8a4604         mov al, byte [arg_4h]
+0000:1309     a880           test al, 0x80
+0000:130b     741f           je 0x132c
+0000:130d     247f           and al, 0x7f
+0000:130f     3a06de00       cmp al, byte [0xde]                       ; [0xde:1]=0
+0000:1313     7717           ja 0x132c
+0000:1315     b49d           mov ah, 0x9d
+0000:1317     8ad8           mov bl, al
+0000:1319     b700           mov bh, 0
+0000:131b ~   031ed000       add bx, word [0xd0]                       ; [0xd0:2]=0 ; arg3
+;-- case 2:                                                            ; from 0x0000096d
+; CODE XREF from ems54_handle_dir @ 0x96d(x)
+0000:131e     00803f00       add byte [bx + si + 0x3f], al             ; arg3
+0000:1322     7408           je 0x132c
+0000:1324     8a4604         mov al, byte [arg_4h]
+0000:1327     e87308         call fcn.00001b9d
+0000:132a     32e4           xor ah, ah
+0000:132c     c3             ret
+  ; CALL XREF from ems54_handle_dir @ 0x12f5(x)
+59: fcn.00001b62 ();
+0000:1b62     9c             pushf
+0000:1b63     50             push ax
+0000:1b64     53             push bx
+0000:1b65     51             push cx
+0000:1b66     52             push dx
+0000:1b67     56             push si
+0000:1b68     e85bff         call 0x1ac6
+0000:1b6b     be7a15         mov si, 0x157a                            ; 'z\x15'
+0000:1b6e     8b0eea15       mov cx, word [0x15ea]                     ; [0x15ea:2]=0
+0000:1b72     fa             cli
+0000:1b73     8ad8           mov bl, al
+0000:1b75     8afa           mov bh, dl
+0000:1b77     80cf30         or bh, 0x30                               ; "sion 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:1b7a     f6440c20       test byte [si + 0xc], 0x20
+0000:1b7e     7411           je 0x1b91
+0000:1b80     8b14           mov dx, word [si]
+0000:1b82     81ca0080       or dx, 0x8000
+0000:1b86     8ac7           mov al, bh
+0000:1b88     ee             out dx, al
+0000:1b89     42             inc dx
+0000:1b8a     8ac3           mov al, bl
+0000:1b8c     ee             out dx, al
+0000:1b8d     4a             dec dx
+0000:1b8e     32c0           xor al, al
+0000:1b90     ee             out dx, al
+0000:1b91     83c60e         add si, 0xe                               ; "XXX0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:1b94     e2e4           loop 0x1b7a
+0000:1b96     5e             pop si
+0000:1b97     5a             pop dx
+0000:1b98     59             pop cx
+0000:1b99     5b             pop bx
+0000:1b9a     58             pop ax
+0000:1b9b     9d             popf
+0000:1b9c     c3             ret
+  ; CALL XREF from ems54_handle_dir @ 0x1327(x)
+77: fcn.00001b9d ();
+0000:1b9d     9c             pushf
+0000:1b9e     50             push ax
+0000:1b9f     53             push bx
+0000:1ba0     51             push cx
+0000:1ba1     52             push dx
+0000:1ba2     57             push di
+0000:1ba3     56             push si
+0000:1ba4     e81fff         call 0x1ac6
+0000:1ba7     be7a15         mov si, 0x157a                            ; 'z\x15'
+0000:1baa     8b3eea15       mov di, word [0x15ea]                     ; [0x15ea:2]=0
+0000:1bae     fa             cli
+0000:1baf     f6440c20       test byte [si + 0xc], 0x20
+0000:1bb3     7427           je 0x1bdc
+0000:1bb5     b91000         mov cx, 0x10                              ; "X0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:1bb8     b730           mov bh, 0x30                              ; '0' ; "sion 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:1bba     8ad8           mov bl, al
+0000:1bbc     8b14           mov dx, word [si]
+0000:1bbe     81ca0080       or dx, 0x8000
+0000:1bc2     8ac7           mov al, bh
+0000:1bc4     ee             out dx, al
+0000:1bc5     42             inc dx
+0000:1bc6     ec             in al, dx
+0000:1bc7     a880           test al, 0x80
+0000:1bc9     750d           jne 0x1bd8
+0000:1bcb     241f           and al, 0x1f                              ; "emory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:1bcd     3ac3           cmp al, bl
+0000:1bcf     7507           jne 0x1bd8
+0000:1bd1     0c80           or al, 0x80
+0000:1bd3     ee             out dx, al
+0000:1bd4     4a             dec dx
+0000:1bd5     32c0           xor al, al
+0000:1bd7     ee             out dx, al
+0000:1bd8     fec7           inc bh
+0000:1bda     e2e0           loop 0x1bbc
+0000:1bdc     83c60e         add si, 0xe                               ; "XXX0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:1bdf     4f             dec di
+0000:1be0     75cd           jne 0x1baf
+0000:1be2     5e             pop si
+0000:1be3     5f             pop di
+0000:1be4     5a             pop dx
+0000:1be5     59             pop cx
+0000:1be6     5b             pop bx
+0000:1be7     58             pop ax
+0000:1be8     9d             popf
+0000:1be9     c3             ret
+22: ems55_alter_map_jump (int16_t arg_8h, int16_t arg_ah);
+`- args(sp[0x8..0xa])
+0000:09cd     06             push es
+0000:09ce     8e4600         mov es, word [bp]
+0000:09d1     e80f00         call fcn.000009e3
+0000:09d4     750b           jne 0x9e1
+0000:09d6     26c404         les ax, es:[si]
+0000:09d9     894608         mov word [arg_8h], ax
+0000:09dc     8c460a         mov word [arg_ah], es
+0000:09df     32e4           xor ah, ah
+0000:09e1     07             pop es
+0000:09e2     c3             ret
+  ; CALL XREF from ems55_alter_map_jump @ 0x9d1(x)
+  ; CALL XREF from ems56_alter_map_call @ 0xa4c(x)
+48: fcn.000009e3 ();
+0000:09e3     53             push bx
+0000:09e4     51             push cx
+0000:09e5     52             push dx
+0000:09e6     56             push si
+0000:09e7     06             push es
+0000:09e8     b48f           mov ah, 0x8f
+0000:09ea     3c01           cmp al, 1
+0000:09ec     771d           ja 0xa0b
+0000:09ee     b483           mov ah, 0x83
+0000:09f0     e8790a         call fcn.0000146c
+0000:09f3     7416           je 0xa0b
+0000:09f5     268a4c04       mov cl, byte es:[si + 4]
+0000:09f9     b500           mov ch, 0
+0000:09fb     26c47405       les si, es:[si + 5]
+0000:09ff     0ac0           or al, al
+0000:0a01     7405           je 0xa08
+0000:0a03     e88cfd         call 0x792
+0000:0a06     eb03           jmp 0xa0b
+0000:0a08     e853fd         call 0x75e
+; CODE XREF from fcn.000009e3 @ 0xa06(x)
+0000:0a0b     0ae4           or ah, ah
+0000:0a0d     07             pop es
+0000:0a0e     5e             pop si
+0000:0a0f     5a             pop dx
+0000:0a10     59             pop cx
+0000:0a11     5b             pop bx
+0000:0a12     c3             ret
+191: ems56_alter_map_call (int16_t arg1, int16_t arg2, int16_t arg3);
+`- args(ax, dx, cx)
+0000:0a13     51             push cx                                   ; arg4
+0000:0a14     52             push dx                                   ; arg2
+0000:0a15     57             push di
+0000:0a16     56             push si
+0000:0a17     06             push es
+0000:0a18     b48f           mov ah, 0x8f
+0000:0a1a     3c02           cmp al, 2
+0000:0a1c     770d           ja 0xa2b
+0000:0a1e     720e           jb 0xa2e
+0000:0a20     a1ae00         mov ax, word [0xae]                       ; [0xae:2]=0
+0000:0a23     052600         add ax, 0x26                              ; "anager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:0a26     894604         mov word [bp + 4], ax
+0000:0a29     32e4           xor ah, ah
+0000:0a2b     e99e00         jmp 0xacc
+0000:0a2e     55             push bp
+0000:0a2f     8bec           mov bp, sp
+0000:0a31     8b0eae00       mov cx, word [0xae]                       ; [0xae:2]=0
+0000:0a35     2be1           sub sp, cx
+0000:0a37     8bfc           mov di, sp
+0000:0a39     8cd1           mov cx, ss
+0000:0a3b     8ec1           mov es, cx
+0000:0a3d     8b0eba00       mov cx, word [0xba]                       ; [0xba:2]=0
+0000:0a41     50             push ax                                   ; arg1
+0000:0a42     b000           mov al, 0
+0000:0a44     e87a0c         call fcn.000016c1
+0000:0a47     8e460e         mov es, word [bp + 0xe]
+0000:0a4a     58             pop ax
+0000:0a4b     50             push ax
+0000:0a4c     e894ff         call fcn.000009e3
+0000:0a4f     740a           je 0xa5b
+0000:0a51     59             pop cx
+0000:0a52     8b0eae00       mov cx, word [0xae]                       ; [0xae:2]=0
+0000:0a56     03e1           add sp, cx
+0000:0a58     5d             pop bp
+0000:0a59     eb71           jmp 0xacc
+0000:0a5b     1e             push ds
+0000:0a5c     55             push bp
+0000:0a5d     8e4602         mov es, word [bp + 2]
+0000:0a60     8b7604         mov si, word [bp + 4]
+0000:0a63     8b7e06         mov di, word [bp + 6]
+0000:0a66     8b5608         mov dx, word [bp + 8]
+0000:0a69     8b4e0a         mov cx, word [bp + 0xa]
+0000:0a6c     8e5e0e         mov ds, word [bp + 0xe]
+0000:0a6f     8b5e12         mov bx, word [bp + 0x12]
+0000:0a72     8b4614         mov ax, word [bp + 0x14]
+0000:0a75     8b6e10         mov bp, word [bp + 0x10]
+0000:0a78     fb             sti
+0000:0a79     ff1c           lcall [si]
+0000:0a7b     fa             cli
+0000:0a7c     55             push bp
+0000:0a7d     8bec           mov bp, sp
+0000:0a7f     874600         xchg word [bp], ax
+0000:0a82     8b6e02         mov bp, word [bp + 2]
+0000:0a85     894610         mov word [bp + 0x10], ax
+0000:0a88     58             pop ax
+0000:0a89     5d             pop bp
+0000:0a8a     897e06         mov word [bp + 6], di
+0000:0a8d     895e12         mov word [bp + 0x12], bx
+0000:0a90     8b5e0e         mov bx, word [bp + 0xe]
+0000:0a93     8b7e04         mov di, word [bp + 4]
+0000:0a96     8c4602         mov word [bp + 2], es
+0000:0a99     897604         mov word [bp + 4], si
+0000:0a9c     875608         xchg word [bp + 8], dx
+0000:0a9f     894e0a         mov word [bp + 0xa], cx
+0000:0aa2     8c5e0e         mov word [bp + 0xe], ds
+0000:0aa5     894614         mov word [bp + 0x14], ax
+0000:0aa8     1f             pop ds
+0000:0aa9     1e             push ds
+0000:0aaa     8b0eba00       mov cx, word [0xba]                       ; [0xba:2]=0
+0000:0aae     8cd6           mov si, ss
+0000:0ab0     8ede           mov ds, si
+0000:0ab2     8bf4           mov si, sp
+0000:0ab4     83c604         add si, 4
+0000:0ab7     b000           mov al, 0
+0000:0ab9     e8d00c         call fcn.0000178c
+0000:0abc     1f             pop ds
+0000:0abd     58             pop ax
+0000:0abe     8b0eae00       mov cx, word [0xae]                       ; [0xae:2]=0
+0000:0ac2     03e1           add sp, cx
+0000:0ac4     8bf7           mov si, di
+0000:0ac6     8ec3           mov es, bx
+0000:0ac8     e80700         call 0xad2
+0000:0acb     5d             pop bp
+; CODE XREFS from ems56_alter_map_call @ 0xa2b(x), 0xa59(x)
+0000:0acc     07             pop es
+0000:0acd     5e             pop si
+0000:0ace     5f             pop di
+0000:0acf     5a             pop dx
+0000:0ad0     59             pop cx
+0000:0ad1     c3             ret
+673: ems57_move_exchange (int16_t arg1, int16_t arg2, int16_t arg3, int16_t arg_7h);
+`- args(dx, bx, cx, sp[0x7..0x7])
+0000:0b02     fa             cli
+0000:0b03     53             push bx                                   ; arg3
+0000:0b04     51             push cx                                   ; arg4
+0000:0b05     52             push arg_7h                               ; arg2
+0000:0b06     57             push di
+0000:0b07     56             push si
+0000:0b08     06             push es
+0000:0b09     b48f           mov ah, 0x8f
+0000:0b0b     3c01           cmp al, 1
+0000:0b0d     770c           ja 0xb1b
+0000:0b0f     b482           mov ah, 0x82
+0000:0b11     8a1eb800       mov bl, byte [0xb8]                       ; [0xb8:1]=0
+0000:0b15     3a1eb900       cmp bl, byte [0xb9]                       ; [0xb9:1]=5
+0000:0b19     7503           jne 0xb1e
+0000:0b1b     e9c604         jmp 0xfe4                                 ; ems4F_partial_pagemap+0x92c
+0000:0b1e     8b3eb600       mov di, word [0xb6]                       ; [0xb6:2]=0
+0000:0b22     884518         mov byte [di + 0x18], al
+0000:0b25     a1b400         mov ax, word [0xb4]                       ; [0xb4:2]=0
+0000:0b28     0106b600       add word [0xb6], ax
+0000:0b2c     fe06b800       inc byte [0xb8]
+0000:0b30     fb             sti
+0000:0b31     57             push di
+0000:0b32     8cd8           mov ax, ds
+0000:0b34     8ec0           mov es, ax
+0000:0b36     8d7d19         lea di, [di + 0x19]
+0000:0b39     b000           mov al, 0
+0000:0b3b     b90200         mov cx, 2
+0000:0b3e     e8800b         call fcn.000016c1
+0000:0b41     5f             pop di
+0000:0b42     8e4600         mov es, word [bp]
+0000:0b45     268b04         mov ax, word es:[si]
+0000:0b48     260b4402       or ax, word es:[si + 2]
+0000:0b4c     7418           je 0xb66
+0000:0b4e     b498           mov ah, 0x98
+0000:0b50     26807c0401     cmp byte es:[si + 4], 1
+0000:0b55     770f           ja 0xb66
+0000:0b57     7410           je 0xb69
+0000:0b59     268b5c07       mov bx, word es:[si + 7]
+0000:0b5d     268b4c09       mov cx, word es:[si + 9]
+0000:0b61     e8de04         call 0x1042
+0000:0b64     7422           je 0xb88
+0000:0b66     e96304         jmp 0xfcc                                 ; ems4F_partial_pagemap+0x914
+0000:0b69     57             push di
+0000:0b6a     268b5405       mov dx, word es:[si + 5]
+0000:0b6e     b483           mov ah, 0x83
+0000:0b70     e8f908         call fcn.0000146c
+0000:0b73     8bd7           mov dx, di
+0000:0b75     5f             pop di
+0000:0b76     74ee           je 0xb66
+0000:0b78     895508         mov word [di + 8], dx
+0000:0b7b     268b4c07       mov cx, word es:[si + 7]
+0000:0b7f     268b5c09       mov bx, word es:[si + 9]
+0000:0b83     e81805         call 0x109e
+0000:0b86     75de           jne 0xb66
+0000:0b88     b498           mov ah, 0x98
+0000:0b8a     26807c0b01     cmp byte es:[si + 0xb], 1
+0000:0b8f     77d5           ja 0xb66
+0000:0b91     740f           je 0xba2
+0000:0b93     268b5c0e       mov bx, word es:[si + 0xe]
+0000:0b97     268b4c10       mov cx, word es:[si + 0x10]
+0000:0b9b     e8a404         call 0x1042
+0000:0b9e     75c6           jne 0xb66
+0000:0ba0     eb1f           jmp 0xbc1
+0000:0ba2     57             push di
+0000:0ba3     268b540c       mov dx, word es:[si + 0xc]
+0000:0ba7     b483           mov ah, 0x83
+0000:0ba9     e8c008         call fcn.0000146c
+0000:0bac     8bd7           mov dx, di
+0000:0bae     5f             pop di
+0000:0baf     74b5           je 0xb66
+0000:0bb1     895512         mov word [di + 0x12], dx
+0000:0bb4     268b4c0e       mov cx, word es:[si + 0xe]
+0000:0bb8     268b5c10       mov bx, word es:[si + 0x10]
+0000:0bbc     e8df04         call 0x109e
+0000:0bbf     75a5           jne 0xb66
+; CODE XREF from ems57_move_exchange @ 0xba0(x)
+0000:0bc1     268b4409       mov ax, word es:[si + 9]
+0000:0bc5     894502         mov word [di + 2], ax
+0000:0bc8     268b4407       mov ax, word es:[si + 7]
+0000:0bcc     8905           mov word [di], ax
+0000:0bce     268b4410       mov ax, word es:[si + 0x10]
+0000:0bd2     89450c         mov word [di + 0xc], ax
+0000:0bd5     268b440e       mov ax, word es:[si + 0xe]
+0000:0bd9     89450a         mov word [di + 0xa], ax
+0000:0bdc     268b04         mov ax, word es:[si]
+0000:0bdf     894514         mov word [di + 0x14], ax
+0000:0be2     268b4402       mov ax, word es:[si + 2]
+0000:0be6     894516         mov word [di + 0x16], ax
+0000:0be9     c6460700       mov byte [arg_7h], 0
+0000:0bed     268a440b       mov al, byte es:[si + 0xb]
+0000:0bf1     263a4404       cmp al, byte es:[si + 4]
+0000:0bf5     7561           jne 0xc58
+0000:0bf7     3c01           cmp al, 1
+0000:0bf9     7403           je 0xbfe
+0000:0bfb     e95701         jmp 0xd55
+0000:0bfe     268b440c       mov ax, word es:[si + 0xc]
+0000:0c02     263b4405       cmp ax, word es:[si + 5]
+0000:0c06     7550           jne 0xc58
+0000:0c08     268b4410       mov ax, word es:[si + 0x10]
+0000:0c0c     263b4409       cmp ax, word es:[si + 9]
+0000:0c10     774b           ja 0xc5d
+0000:0c12     7219           jb 0xc2d
+0000:0c14     268b440e       mov ax, word es:[si + 0xe]
+0000:0c18     263b4407       cmp ax, word es:[si + 7]
+0000:0c1c     773f           ja 0xc5d
+0000:0c1e     720d           jb 0xc2d
+0000:0c20     b497           mov ah, 0x97
+0000:0c22     807d1801       cmp byte [di + 0x18], 1
+0000:0c26     7402           je 0xc2a
+0000:0c28     32e4           xor ah, ah
+0000:0c2a     e99f03         jmp 0xfcc                                 ; ems4F_partial_pagemap+0x914
+0000:0c2d     e8f603         call 0x1026
+0000:0c30     8bda           mov bx, dx
+0000:0c32     8bc8           mov cx, ax
+0000:0c34     b80040         mov ax, 0x4000                            ; "PR\x8a\u0434\x02\xcd!ZX\xc3PV\x8b\xf2\xac\n\xc0t\t<$t\x05\xe8\xe5\xff\xeb\xf2^X\xc3P\xb0\r\xe8\xda\xff\xb0\n\xe8\xd5\xffX\xc3R\xe8\x12"
+0000:0c37     26f76409       mul word es:[si + 9]
+0000:0c3b     26034407       add ax, word es:[si + 7]
+0000:0c3f     83d200         adc dx, 0
+0000:0c42     3bd3           cmp dx, bx
+0000:0c44     7712           ja 0xc58
+0000:0c46     7213           jb 0xc5b
+0000:0c48     3bc1           cmp ax, cx
+0000:0c4a     770c           ja 0xc58
+; CODE XREF from ems57_move_exchange @ 0xc5b(x)
+0000:0c4c     b497           mov ah, 0x97
+0000:0c4e     807d1801       cmp byte [di + 0x18], 1
+0000:0c52     74d6           je 0xc2a
+0000:0c54     c6460792       mov byte [arg_7h], 0x92                   ; [0x92:1]=255
+0000:0c58     e93f02         jmp 0xe9a                                 ; ems4F_partial_pagemap+0x7e2
+0000:0c5b     ebef           jmp 0xc4c
+0000:0c5d     e8a503         call 0x1005
+0000:0c60     8bda           mov bx, dx
+0000:0c62     8bc8           mov cx, ax
+0000:0c64     b80040         mov ax, 0x4000                            ; "PR\x8a\u0434\x02\xcd!ZX\xc3PV\x8b\xf2\xac\n\xc0t\t<$t\x05\xe8\xe5\xff\xeb\xf2^X\xc3P\xb0\r\xe8\xda\xff\xb0\n\xe8\xd5\xffX\xc3R\xe8\x12"
+0000:0c67     26f76410       mul word es:[si + 0x10]
+0000:0c6b     2603440e       add ax, word es:[si + 0xe]
+0000:0c6f     83d200         adc dx, 0
+0000:0c72     3bd3           cmp dx, bx
+0000:0c74     77e2           ja 0xc58
+0000:0c76     7204           jb 0xc7c
+0000:0c78     3bc1           cmp ax, cx
+0000:0c7a     77dc           ja 0xc58
+0000:0c7c     b497           mov ah, 0x97
+0000:0c7e     807d1801       cmp byte [di + 0x18], 1
+0000:0c82     74a6           je 0xc2a
+0000:0c84     c6460792       mov byte [arg_7h], 0x92                   ; [0x92:1]=255
+0000:0c88     e87a03         call 0x1005
+0000:0c8b     b90040         mov cx, 0x4000                            ; "PR\x8a\u0434\x02\xcd!ZX\xc3PV\x8b\xf2\xac\n\xc0t\t<$t\x05\xe8\xe5\xff\xeb\xf2^X\xc3P\xb0\r\xe8\xda\xff\xb0\n\xe8\xd5\xffX\xc3R\xe8\x12"
+0000:0c8e     f7f1           div cx
+0000:0c90     894502         mov word [di + 2], ax
+0000:0c93     8915           mov word [di], dx
+0000:0c95     e88e03         call 0x1026
+0000:0c98     b90040         mov cx, 0x4000                            ; "PR\x8a\u0434\x02\xcd!ZX\xc3PV\x8b\xf2\xac\n\xc0t\t<$t\x05\xe8\xe5\xff\xeb\xf2^X\xc3P\xb0\r\xe8\xda\xff\xb0\n\xe8\xd5\xffX\xc3R\xe8\x12"
+0000:0c9b     f7f1           div cx
+0000:0c9d     89450c         mov word [di + 0xc], ax
+0000:0ca0     89550a         mov word [di + 0xa], dx
+; CODE XREF from ems57_move_exchange @ 0xd4f(x)
+0000:0ca3     b90040         mov cx, 0x4000                            ; "PR\x8a\u0434\x02\xcd!ZX\xc3PV\x8b\xf2\xac\n\xc0t\t<$t\x05\xe8\xe5\xff\xeb\xf2^X\xc3P\xb0\r\xe8\xda\xff\xb0\n\xe8\xd5\xffX\xc3R\xe8\x12"
+0000:0ca6     837d1600       cmp word [di + 0x16], 0
+0000:0caa     7508           jne 0xcb4
+0000:0cac     394d14         cmp word [di + 0x14], cx
+0000:0caf     7303           jae 0xcb4
+0000:0cb1     8b4d14         mov cx, word [di + 0x14]
+0000:0cb4     8b1d           mov bx, word [di]
+0000:0cb6     43             inc bx
+0000:0cb7     3bd9           cmp bx, cx
+0000:0cb9     7302           jae 0xcbd
+0000:0cbb     8bcb           mov cx, bx
+0000:0cbd     b000           mov al, 0
+0000:0cbf     8b5508         mov dx, word [di + 8]
+0000:0cc2     8b5d02         mov bx, word [di + 2]
+0000:0cc5     e82303         call fcn.00000feb
+0000:0cc8     8b05           mov ax, word [di]
+0000:0cca     894504         mov word [di + 4], ax
+0000:0ccd     a19a00         mov ax, word [0x9a]                       ; [0x9a:2]=0xffff
+0000:0cd0     894506         mov word [di + 6], ax
+0000:0cd3     8b5d0a         mov bx, word [di + 0xa]
+0000:0cd6     43             inc bx
+0000:0cd7     3bd9           cmp bx, cx
+0000:0cd9     7302           jae 0xcdd
+0000:0cdb     8bcb           mov cx, bx
+0000:0cdd     b001           mov al, 1
+0000:0cdf     8b5512         mov dx, word [di + 0x12]
+0000:0ce2     8b5d0c         mov bx, word [di + 0xc]
+0000:0ce5     e80303         call fcn.00000feb
+0000:0ce8     8b450a         mov ax, word [di + 0xa]
+0000:0ceb     89450e         mov word [di + 0xe], ax
+0000:0cee     a19a00         mov ax, word [0x9a]                       ; [0x9a:2]=0xffff
+0000:0cf1     050004         add ax, 0x400
+0000:0cf4     894510         mov word [di + 0x10], ax
+0000:0cf7     8bdf           mov bx, di
+0000:0cf9     51             push cx
+0000:0cfa     56             push si
+0000:0cfb     1e             push ds
+0000:0cfc     06             push es
+0000:0cfd     807f1800       cmp byte [bx + 0x18], 0
+0000:0d01     c47f0e         les di, [bx + 0xe]
+0000:0d04     c57704         lds si, [bx + 4]
+0000:0d07     7506           jne 0xd0f
+0000:0d09     fd             std
+0000:0d0a     f3a4           rep movsb byte es:[di], byte [si]
+0000:0d0c     fc             cld
+0000:0d0d     eb0d           jmp 0xd1c
+0000:0d0f     e30b           jcxz 0xd1c
+0000:0d11     268a05         mov al, byte es:[di]
+0000:0d14     8604           xchg byte [si], al
+0000:0d16     4e             dec si
+0000:0d17     aa             stosb byte es:[di], al
+0000:0d18     4f             dec di
+0000:0d19     4f             dec di
+0000:0d1a     e2f5           loop 0xd11
+; CODE XREF from ems57_move_exchange @ 0xd0d(x)
+0000:0d1c     07             pop es
+0000:0d1d     1f             pop ds
+0000:0d1e     5e             pop si
+0000:0d1f     59             pop cx
+0000:0d20     8bfb           mov di, bx
+0000:0d22     294d14         sub word [di + 0x14], cx
+0000:0d25     835d1600       sbb word [di + 0x16], 0
+0000:0d29     8b4514         mov ax, word [di + 0x14]
+0000:0d2c     0b4516         or ax, word [di + 0x16]
+0000:0d2f     7421           je 0xd52
+0000:0d31     8b05           mov ax, word [di]
+0000:0d33     2bc1           sub ax, cx
+0000:0d35     7306           jae 0xd3d
+0000:0d37     050040         add ax, 0x4000                            ; "PR\x8a\u0434\x02\xcd!ZX\xc3PV\x8b\xf2\xac\n\xc0t\t<$t\x05\xe8\xe5\xff\xeb\xf2^X\xc3P\xb0\r\xe8\xda\xff\xb0\n\xe8\xd5\xffX\xc3R\xe8\x12"
+0000:0d3a     ff4d02         dec word [di + 2]
+0000:0d3d     8905           mov word [di], ax
+0000:0d3f     8b450a         mov ax, word [di + 0xa]
+0000:0d42     2bc1           sub ax, cx
+0000:0d44     7306           jae 0xd4c
+0000:0d46     050040         add ax, 0x4000                            ; "PR\x8a\u0434\x02\xcd!ZX\xc3PV\x8b\xf2\xac\n\xc0t\t<$t\x05\xe8\xe5\xff\xeb\xf2^X\xc3P\xb0\r\xe8\xda\xff\xb0\n\xe8\xd5\xffX\xc3R\xe8\x12"
+0000:0d49     ff4d0c         dec word [di + 0xc]
+0000:0d4c     89450a         mov word [di + 0xa], ax
+0000:0d4f     e951ff         jmp 0xca3
+0000:0d52     e97402         jmp 0xfc9                                 ; ems4F_partial_pagemap+0x911
+; CODE XREF from ems57_move_exchange @ 0xbfb(x)
+0000:0d55     b81000         mov ax, 0x10                              ; "X0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:0d58     26f76410       mul word es:[si + 0x10]
+0000:0d5c     2603440e       add ax, word es:[si + 0xe]
+0000:0d60     83d200         adc dx, 0
+0000:0d63     8bda           mov bx, dx
+0000:0d65     8bc8           mov cx, ax
+0000:0d67     b81000         mov ax, 0x10                              ; "X0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:0d6a     26f76409       mul word es:[si + 9]
+0000:0d6e     26034407       add ax, word es:[si + 7]
+0000:0d72     83d200         adc dx, 0
+0000:0d75     3bda           cmp bx, dx
+0000:0d77     7746           ja 0xdbf
+0000:0d79 ~   7213           jb 0xd8e
+;-- case 0:                                                            ; from 0x000006c5
+; CODE XREF from ems4F_partial_pagemap @ 0x6c5(x)
+..
+0000:0d7b     3bc8           cmp cx, ax
+0000:0d7d     7740           ja 0xdbf
+0000:0d7f     720d           jb 0xd8e
+0000:0d81     b497           mov ah, 0x97
+..
+0000:0d8e     e89002         call fcn.00001021
+0000:0d91     8bda           mov bx, dx
+0000:0d93     8bc8           mov cx, ax
+0000:0d95     b81000         mov ax, 0x10                              ; "X0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:0d98     26f76409       mul word es:[si + 9]
+0000:0d9c ~   26034407       add ax, word es:[si + 7]
+;-- case 1:                                                            ; from 0x000006c5
+; CODE XREF from ems4F_partial_pagemap @ 0x6c5(x)
+..
+0000:0dbf     e83e02         call fcn.00001000                         ; arg4
+0000:0dc2     8bda           mov bx, dx
+0000:0dc4     8bc8           mov cx, ax
+0000:0dc6     b81000         mov ax, 0x10                              ; "X0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:0dc9 ~   26f76410       mul word es:[si + 0x10]
+;-- case 2:                                                            ; from 0x000006c5
+; CODE XREF from ems4F_partial_pagemap @ 0x6c5(x)
+..
+47: ems58_mappable_addrs (int16_t arg1, int16_t arg2);
+`- args(ax, bx)
+0000:10ea     53             push bx                                   ; arg3
+0000:10eb     57             push di
+0000:10ec     56             push si
+0000:10ed     b48f           mov ah, 0x8f
+0000:10ef     3c01           cmp al, 1
+0000:10f1     7722           ja 0x1115
+0000:10f3     741a           je 0x110f
+0000:10f5     8b36c000       mov si, word [0xc0]                       ; [0xc0:2]=0
+0000:10f9     b94000         mov cx, 0x40                              ; '@' ; "ight 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:10fc     33db           xor bx, bx
+0000:10fe     b400           mov ah, 0
+0000:1100     ac             lodsb al, byte [si]
+0000:1101     3cff           cmp al, 0xff
+0000:1103     7404           je 0x1109
+0000:1105     93             xchg bx, ax                               ; arg1
+0000:1106     ab             stosw word es:[di], ax
+0000:1107     93             xchg bx, ax                               ; arg1
+0000:1108     ab             stosw word es:[di], ax
+0000:1109     81c30004       add bx, 0x400
+0000:110d     e2f1           loop 0x1100
+0000:110f     8b0eba00       mov cx, word [0xba]                       ; [0xba:2]=0
+0000:1113     32e4           xor ah, ah
+0000:1115     5e             pop si
+0000:1116     5f             pop di
+0000:1117     5b             pop bx
+0000:1118     c3             ret
+35: ems59_hardware_config (int16_t arg1);
+`- args(cx)
+0000:1119     b48f           mov ah, 0x8f
+0000:111b     3c01           cmp al, 1
+0000:111d     771f           ja 0x113e                                 ; ems52_handle_attr+0x8a6
+0000:111f     7203           jb 0x1124
+0000:1121     e9d9f2         jmp ems42_unalloc_count
+0000:1124     b4a4           mov ah, 0xa4
+0000:1126     f606d30002     test byte [0xd3], 2                       ; [0xd3:1]=0
+0000:112b     90             nop
+0000:112c     7510           jne 0x113e                                ; ems52_handle_attr+0x8a6
+0000:112e     51             push cx                                   ; arg4
+0000:112f     57             push di
+0000:1130     56             push si
+0000:1131     bed800         mov si, 0xd8
+0000:1134     b90a00         mov cx, 0xa
+0000:1137     f3a4           rep movsb byte es:[di], byte [si]
+0000:1139     5e             pop si
+0000:113a     5f             pop di
+0000:113b     59             pop cx
+10: ems5A_alloc_raw (int16_t arg1);
+`- args(cx)
+0000:113f     b48f           mov ah, 0x8f
+0000:1141     3c01           cmp al, 1
+0000:1143     7703           ja 0x1148
+0000:1145     e9c4f2         jmp ems43_alloc_pages
+0000:1148     c3             ret
+6: ems5C_warmboot_prep ();
+0000:1368     32e4           xor ah, ah
+0000:136a     e8eb04         call fcn.00001858
+0000:136d     c3             ret
+  ; CALL XREF from ems5C_warmboot_prep @ 0x136a(x)
+6: fcn.00001858 ();
+0000:1858     e80300         call fcn.0000185e
+0000:185b     32e4           xor ah, ah
+0000:185d     c3             ret
+  ; CALL XREF from fcn.00001858 @ 0x1858(x)
+45: fcn.0000185e ();
+0000:185e     50             push ax
+0000:185f     53             push bx
+0000:1860     51             push cx
+0000:1861     52             push dx
+0000:1862     bb7a15         mov bx, 0x157a                            ; 'z\x15'
+0000:1865     8b0eea15       mov cx, word [0x15ea]                     ; [0x15ea:2]=0
+0000:1869     e318           jcxz 0x1883
+0000:186b     8b17           mov dx, word [bx]
+0000:186d     f6470c20       test byte [bx + 0xc], 0x20
+0000:1871     7407           je 0x187a
+0000:1873     81ca0080       or dx, 0x8000
+0000:1877     b040           mov al, 0x40                              ; '@' ; "ight 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:1879     ee             out dx, al
+0000:187a     42             inc dx
+0000:187b     32c0           xor al, al
+0000:187d     ee             out dx, al
+0000:187e     83c30e         add bx, 0xe                               ; "XXX0\r\n\rExpanded Memory Manager Version 4.31\r\nCopyright 1988 AST Research Incorporated  All Rights Reserved.\r\n\r\n$\r \r\x1a"
+0000:1881     e2e8           loop 0x186b
+0000:1883     e83104         call 0x1cb7
+0000:1886     5a             pop dx
+0000:1887     59             pop cx
+0000:1888     5b             pop bx
+0000:1889     58             pop ax
+0000:188a     c3             ret
+  ; CALL XREF from ems43_alloc_pages @ 0x470(x)
+  ; CALL XREF from ems51_realloc_pages @ 0x83c(x)
+  ; CALL XREF from case.0x1171.3 @ 0x2384(x)
+13: fcn.00001438 (int16_t arg1, int16_t arg2);
+`- args(ax, bx)
+0000:1438     50             push ax                                   ; arg1
+0000:1439     53             push bx                                   ; arg3
+0000:143a     a19c00         mov ax, word [0x9c]                       ; [0x9c:2]=0
+0000:143d     e8e4ff         call fcn.00001424
+0000:1440     8407           test byte [bx], al
+0000:1442     5b             pop bx
+0000:1443     58             pop ax
+0000:1444     c3             ret
+  ; CALL XREF from fcn.00001438 @ 0x143d(x)
+  ; CALL XREF from case.0x1171.3 @ 0x23ab(x)
+20: fcn.00001424 ();
+0000:1424     51             push cx
+0000:1425     8acb           mov cl, bl
+0000:1427     80e107         and cl, 7
+0000:142a     b501           mov ch, 1
+0000:142c     d2e5           shl ch, cl
+0000:142e     b103           mov cl, 3
+0000:1430     d3eb           shr bx, cl
+0000:1432     03d8           add bx, ax
+0000:1434     8ac5           mov al, ch
+0000:1436     59             pop cx
+0000:1437     c3             ret

@@ -1,0 +1,231 @@
+"===CALLGRAPH==="
+sub_dev_dispatch:
+    fcn.000002e6
+
+ems_int67_handler:
+    0x000018ff
+    0x00000366
+
+sub_dev_init:
+    0x00004189
+    fcn.0000400b
+    0x00002893
+    0x00002f45
+    0x00001852
+    0x0000339c
+    0x00002651
+    0x00001844
+    0x000033d2
+
+ems43_alloc_pages:
+    fcn.0000146c
+    fcn.00001438
+    0x00001445
+    fcn.000014bc
+
+ems44_map_page:
+    fcn.0000146c
+    fcn.000015f2
+
+fcn.000015f2:
+    0x00001cb7
+
+ems45_dealloc:
+    fcn.0000146c
+    0x00001459
+    0x00000530
+    fcn.000014bc
+
+ems47_save_pagemap:
+    fcn.0000146c
+    fcn.000016c1
+
+ems48_restore_pagemap:
+    fcn.0000146c
+    fcn.0000178c
+
+ems4A_reserved:
+    fcn.0000146c
+
+ems4B_handle_count:
+    fcn.0000061d
+
+fcn.0000061d:
+    fcn.0000146c
+
+ems4C_handle_pages:
+    fcn.0000146c
+
+ems4D_all_handle_pages:
+    ems4B_handle_count
+    fcn.0000146c
+
+ems4E_pagemap_set:
+    fcn.00000674
+
+ems4F_partial_pagemap:
+    fcn.00001000
+    fcn.00001021
+    fcn.00000feb
+    fcn.00000feb
+    fcn.0000178c
+
+fcn.00000feb:
+    fcn.000015f2
+
+fcn.0000178c:
+    0x00001cb7
+
+ems50_map_multiple:
+    fcn.0000146c
+    0x0000075e
+    0x00000792
+
+ems51_realloc_pages:
+    fcn.0000146c
+    0x00000530
+    fcn.00001438
+    0x00001445
+    0x00001459
+    0x00000530
+    fcn.000014bc
+
+ems52_handle_attr:
+    fcn.000016c1
+    fcn.00002425
+    fcn.0000400b
+    fcn.000041e5
+    fcn.00002503
+    fcn.00002503
+    fcn.00002503
+    fcn.00002503
+    fcn.00004200
+    fcn.00004200
+
+case.0x1171.1:
+    0x000033de
+    0x0000331c
+    0x00002531
+
+case.0x1171.2:
+    0x0000380c
+    0x00002404
+    0x00004189
+
+case.0x1171.3:
+    0x00004189
+    0x000015ef
+    0x00002ad3
+    0x000023f3
+    fcn.00001438
+    0x0000251b
+    fcn.000015f2
+    0x00002436
+    0x00002404
+    0x000023f3
+    fcn.00001424
+    0x0000251b
+    0x00004020
+    0x00004020
+
+fcn.000016c1:
+    0x00001cb7
+
+fcn.0000400b:
+    0x00004000
+
+fcn.000041e5:
+    fcn.00004233
+
+fcn.00004200:
+    fcn.00004233
+    fcn.000041bd
+    fcn.000041bd
+
+fcn.000041bd:
+    fcn.00004233
+
+ems53_handle_name:
+    fcn.0000146c
+    fcn.0000146c
+    fcn.0000148d
+    fcn.000014bc
+
+fcn.0000148d:
+    fcn.0000146c
+
+fcn.000014bc:
+    fcn.00001408
+    fcn.000015f2
+    fcn.00001416
+
+fcn.00001408:
+    fcn.000016c1
+
+fcn.00001416:
+    fcn.0000178c
+
+ems54_handle_dir:
+    fcn.00001b62
+    fcn.00001b9d
+
+fcn.00001b62:
+    0x00001ac6
+
+fcn.00001b9d:
+    0x00001ac6
+
+ems55_alter_map_jump:
+    fcn.000009e3
+
+fcn.000009e3:
+    fcn.0000146c
+    0x00000792
+    0x0000075e
+
+ems56_alter_map_call:
+    fcn.000016c1
+    fcn.000009e3
+    0x00000000
+    fcn.0000178c
+    0x00000ad2
+
+ems57_move_exchange:
+    fcn.000016c1
+    0x00001042
+    fcn.0000146c
+    0x0000109e
+    0x00001042
+    fcn.0000146c
+    0x0000109e
+    0x00001026
+    0x00001005
+    0x00001005
+    0x00001026
+    fcn.00000feb
+    fcn.00000feb
+    fcn.00001021
+    fcn.00001000
+
+ems5C_warmboot_prep:
+    fcn.00001858
+
+fcn.00001858:
+    fcn.0000185e
+
+fcn.0000185e:
+    0x00001cb7
+
+ems5D_os_functions:
+    0x00002821
+    fcn.00004233
+    0x000027ff
+    0x00002873
+    0x00002810
+    fcn.00004200
+    0x00002832
+    0x00002832
+
+fcn.00001438:
+    fcn.00001424
+

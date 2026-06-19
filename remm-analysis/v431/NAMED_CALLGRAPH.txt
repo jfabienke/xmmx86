@@ -1,0 +1,273 @@
+===NAMED CALLGRAPH===
+L0_dev_dispatch:
+    fcn.000002e6
+
+L0_int67_handler:
+    ast_ext_validate
+    0x00000366
+
+INIT_main:
+    status_color_out
+    con_puts
+    cmdline_parser
+    0x00002f45
+    mem_size_probe
+    0x0000339c
+    0x00002651
+    0x00001844
+    0x000033d2
+
+ems43_alloc_pages:
+    leaf_handle_lookup
+    bitmap_test
+    page_alloc_mark
+    fcn.000014bc
+
+ems44_map_page:
+    leaf_handle_lookup
+    map_one_page
+
+map_one_page:
+    leaf_board_commit
+
+ems45_dealloc:
+    leaf_handle_lookup
+    page_free_mark
+    dealloc_adjust_handles
+    fcn.000014bc
+
+ems47_save_pagemap:
+    leaf_handle_lookup
+    save_page_map
+
+ems48_restore_pagemap:
+    leaf_handle_lookup
+    restore_page_map
+
+ems4B_handle_count:
+    count_active_handles
+
+count_active_handles:
+    leaf_handle_lookup
+
+ems4C_handle_pages:
+    leaf_handle_lookup
+
+ems4D_all_handle_pages:
+    ems4B_handle_count
+    leaf_handle_lookup
+
+ems4E_pagemap_set:
+    pagemap_set_thunk
+
+ems4F_partial_pagemap:
+    lin_addr_conv
+    lin_addr_conv2
+    map_from_saved
+    map_from_saved
+    restore_page_map
+
+map_from_saved:
+    map_one_page
+
+restore_page_map:
+    leaf_board_commit
+
+ems50_map_multiple:
+    leaf_handle_lookup
+    map_page_list_seg
+    map_page_list_phys
+
+ems51_realloc_pages:
+    leaf_handle_lookup
+    dealloc_adjust_handles
+    bitmap_test
+    page_alloc_mark
+    page_free_mark
+    dealloc_adjust_handles
+    fcn.000014bc
+
+ems52_handle_attr:
+    save_page_map
+    leaf_msg_skip
+    con_puts
+    fcn.000041e5
+    leaf_memtest_cell
+    leaf_memtest_cell
+    leaf_memtest_cell
+    leaf_memtest_cell
+    fcn.00004200
+    fcn.00004200
+
+case.0x1171.1:
+    0x000033de
+    0x0000331c
+    0x00002531
+
+case.0x1171.2:
+    0x0000380c
+    0x00002404
+    status_color_out
+
+case.0x1171.3:
+    status_color_out
+    0x000015ef
+    0x00002ad3
+    0x000023f3
+    bitmap_test
+    0x0000251b
+    map_one_page
+    0x00002436
+    0x00002404
+    0x000023f3
+    leaf_bitmap_ptrmask
+    0x0000251b
+    0x00004020
+    0x00004020
+
+save_page_map:
+    leaf_board_commit
+
+con_puts:
+    leaf_con_putc
+
+fcn.000041e5:
+    leaf_bios_machine
+
+fcn.00004200:
+    leaf_bios_machine
+    fcn.000041bd
+    fcn.000041bd
+
+fcn.000041bd:
+    leaf_bios_machine
+
+ems53_handle_name:
+    leaf_handle_lookup
+    leaf_handle_lookup
+    handle_page_iter
+    fcn.000014bc
+
+handle_page_iter:
+    leaf_handle_lookup
+
+fcn.000014bc:
+    save_one_window
+    map_one_page
+    restore_one_window
+
+save_one_window:
+    save_page_map
+
+restore_one_window:
+    restore_page_map
+
+ems54_handle_dir:
+    fcn.00001b62
+    fcn.00001b9d
+
+fcn.00001b62:
+    leaf_hname_xlate
+
+fcn.00001b9d:
+    leaf_hname_xlate
+
+ems55_alter_map_jump:
+    alter_map_worker
+
+alter_map_worker:
+    leaf_handle_lookup
+    map_page_list_phys
+    map_page_list_seg
+
+ems56_alter_map_call:
+    save_page_map
+    alter_map_worker
+    0x00000000
+    restore_page_map
+    0x00000ad2
+
+ems57_move_exchange:
+    save_page_map
+    0x00001042
+    leaf_handle_lookup
+    0x0000109e
+    0x00001042
+    leaf_handle_lookup
+    0x0000109e
+    lin_addr_ems2
+    lin_addr_ems
+    lin_addr_ems
+    lin_addr_ems2
+    map_from_saved
+    map_from_saved
+    lin_addr_conv2
+    lin_addr_conv
+
+ems5C_warmboot_prep:
+    unmap_all_wrap
+
+unmap_all_wrap:
+    unmap_all_windows
+
+unmap_all_windows:
+    leaf_board_commit
+
+ems5D_os_functions:
+    0x00002821
+    leaf_bios_machine
+    0x000027ff
+    0x00002873
+    0x00002810
+    fcn.00004200
+    0x00002832
+    0x00002832
+
+ems4A_pagemap_jump_v3:
+    leaf_handle_lookup
+
+ast_ext_validate:
+    fcn.000018e9
+
+leaf_board_commit:
+    0x00001bf8
+
+bitmap_test:
+    leaf_bitmap_ptrmask
+
+page_alloc_mark:
+    leaf_bitmap_ptrmask
+
+page_free_mark:
+    leaf_bitmap_ptrmask
+
+dealloc_adjust_handles:
+    leaf_handle_lookup
+
+map_page_list_phys:
+    0x000013eb
+    map_one_page
+
+map_page_list_seg:
+    map_one_page
+
+cmdline_parser:
+    0x00003ff5
+    0x00002e94
+    0x00003ffc
+    0x00002ac0
+    0x00003ff5
+    0x0000402d
+    0x00004057
+    0x00003ff5
+    0x00004057
+    0x00004057
+    0x00003ff5
+    0x00004057
+    0x00004057
+    0x00003ff5
+    0x00004057
+    0x00004057
+    0x00004043
+    0x00004043
+
