@@ -15,7 +15,13 @@ LINK   = wlink
 # -ms small model, -0 8086 codegen, -s no stack checks, -zq quiet
 CFLAGS = -ms -0 -s -zq
 
-all : test.exe bench.exe provtest.exe ckdetect.exe mmprobe.exe umascan.exe umafill.exe shadtest.exe mmtsr.com .SYMBOLIC
+all : test.exe bench.exe provtest.exe ckdetect.exe mmprobe.exe umascan.exe umafill.exe shadtest.exe boardmap.exe mmtsr.com .SYMBOLIC
+
+boardmap.exe : boardmap.obj board.obj jit.obj driver.obj
+	$(LINK) name boardmap.exe system dos file boardmap.obj file board.obj file jit.obj file driver.obj
+
+boardmap.obj : boardmap.c board.h rampage.h
+	$(CC) $(CFLAGS) -fo=boardmap.obj boardmap.c
 
 mmtsr.com : mmtsr.asm
 	$(AS) -f bin mmtsr.asm -o mmtsr.com
