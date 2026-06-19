@@ -1,0 +1,144 @@
+/*============================================================================
+ * xms_a20.c - XMS A20 line manager: reference-counted, method-abstracted
+ *
+ * Local enable/disable (fn 05h/06h) maintain a nesting count; global (03h/04h)
+ * a separate flag. The physical A20 line is driven on iff (global||count>0).
+ * Query (07h) tests the PHYSICAL line via the 1 MB address-wrap probe -- never
+ * the reference count, which is the classic XMS conformance trap.
+ *
+ * Raw line control is pluggable (xms_a20_select): the 8042 keyboard controller
+ * (universal), fast A20 (port 92h), or a chipset-direct method registered in
+ * the mm_provider A20 registry (e.g. C&T NEAT). All three look identical to the
+ * manager above them.
+ *============================================================================*/
+
+#include "xms.h"
+#include "mm_provider.h"
+#include "ck_hal.h"
+
+#if defined(__WATCOMC__)
+#include <dos.h>          /* MK_FP */
+#endif
+
+/*--- selected raw method ---------------------------------------------------*/
+static int (*g_raw_set)(int)  = 0;
+static int (*g_raw_get)(void) = 0;
+
+/*--- reference state -------------------------------------------------------*/
+static unsigned int g_local  = 0;   /* outstanding Local Enable count */
+static int          g_global = 0;   /* Global Enable flag             */
+
+/*--- chipset-registry shims (route through mm_a20_*) -----------------------*/
+static int a20_chipset_set(int enable) { int r = mm_a20_set(enable); return (r == MM_UNSUP) ? HAL_ERR_UNSUP : HAL_OK; }
+static int a20_chipset_get(void)       { int r = mm_a20_get();       return (r == MM_UNSUP) ? 0 : r; }
+
+int xms_a20_select(int method)
+{
+    switch (method) {
+    case XMS_A20_FAST:
+        g_raw_set = generic_port92_a20_set; g_raw_get = generic_port92_a20_get; break;
+    case XMS_A20_KBC:
+        g_raw_set = generic_kbc_a20_set;    g_raw_get = generic_kbc_a20_get;    break;
+    case XMS_A20_CHIPSET:
+        g_raw_set = a20_chipset_set;        g_raw_get = a20_chipset_get;        break;
+    case XMS_A20_AUTO:
+    default:
+        if (mm_a20_get() != MM_UNSUP) {      /* a chipset/machine adapter registered one */
+            g_raw_set = a20_chipset_set;     g_raw_get = a20_chipset_get;
+        } else {                             /* universal fallback */
+            g_raw_set = generic_kbc_a20_set; g_raw_get = generic_kbc_a20_get;
+        }
+        break;
+    }
+    return 0;
+}
+
+void xms_a20_init(void)
+{
+    g_local  = 0;
+    g_global = 0;
+    xms_a20_select(XMS_A20_AUTO);
+}
+
+/*--- apply the desired line state ------------------------------------------*/
+static int a20_desired(void) { return (g_global || g_local > 0) ? 1 : 0; }
+
+static int a20_apply(int on)
+{
+    if (!g_raw_set) xms_a20_select(XMS_A20_AUTO);
+    return g_raw_set ? g_raw_set(on) : HAL_ERR_UNSUP;
+}
+
+/*--- physical line query: 1 MB address-wrap probe --------------------------
+ * With A20 disabled, FFFF:0010 (linear 0x100000) aliases 0000:0000. Write two
+ * distinct markers and see whether they collide. The host build has no memory
+ * wrap, so it reports the selected method's raw read-back instead. */
+#if defined(__WATCOMC__)
+static int a20_phys_test(void)
+{
+    unsigned char volatile __far *lo = (unsigned char volatile __far *) MK_FP(0x0000u, 0x0000u);
+    unsigned char volatile __far *hi = (unsigned char volatile __far *) MK_FP(0xFFFFu, 0x0010u);
+    unsigned char save_lo = *lo;
+    unsigned char save_hi = *hi;
+    int enabled;
+
+    *lo = 0x00u;
+    *hi = 0xFFu;
+    enabled = (*lo == 0xFFu) ? 0 : 1;    /* collided => wrapped => A20 disabled */
+
+    *lo = save_lo;
+    *hi = save_hi;
+    return enabled;
+}
+#else
+static int a20_phys_test(void)
+{
+    if (!g_raw_get) xms_a20_select(XMS_A20_AUTO);
+    return g_raw_get ? g_raw_get() : 0;
+}
+#endif
+
+/*--- XMS functions ---------------------------------------------------------*/
+int xms_a20_global_enable(unsigned char *err)
+{
+    g_global = 1;
+    if (a20_apply(1) != HAL_OK) { if (err) *err = XMS_ERR_A20; return 0; }
+    if (err) *err = 0;
+    return 1;
+}
+
+int xms_a20_global_disable(unsigned char *err)
+{
+    g_global = 0;
+    if (g_local > 0) {                       /* locals keep the line up: 0x94 */
+        if (err) *err = XMS_ERR_A20_STILL_ENABLED;
+        return 0;
+    }
+    if (a20_apply(0) != HAL_OK) { if (err) *err = XMS_ERR_A20; return 0; }
+    if (err) *err = 0;
+    return 1;
+}
+
+int xms_a20_local_enable(unsigned char *err)
+{
+    if (g_local == 0xFFFFu) { if (err) *err = XMS_ERR_A20; return 0; }  /* count overflow */
+    g_local++;
+    if (a20_apply(a20_desired()) != HAL_OK) { if (err) *err = XMS_ERR_A20; return 0; }
+    if (err) *err = 0;
+    return 1;
+}
+
+int xms_a20_local_disable(unsigned char *err)
+{
+    if (g_local > 0) g_local--;
+    if (a20_apply(a20_desired()) != HAL_OK) { if (err) *err = XMS_ERR_A20; return 0; }
+    if (err) *err = 0;
+    return 1;
+}
+
+int xms_a20_query(void) { return a20_phys_test(); }
+
+/*--- introspection (conformance harness) -----------------------------------*/
+unsigned int xms_a20_local_count(void) { return g_local; }
+int          xms_a20_global_state(void) { return g_global; }
+void         xms_a20_reset(void) { g_local = 0; g_global = 0; }

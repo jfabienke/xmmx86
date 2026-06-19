@@ -106,6 +106,8 @@ int           legacy_port_valid(unsigned int index_port, unsigned int data_port)
 int generic_invd_flush(void);            /* no-op on 286 (no cache opcode) */
 int generic_port92_a20_get(void);
 int generic_port92_a20_set(int enable);
+int generic_kbc_a20_get(void);           /* 8042 keyboard-controller A20 (port 64h/60h) */
+int generic_kbc_a20_set(int enable);
 
 int hal_stub_unsupported_i(int x);
 int hal_stub_unsupported_ii(int x, int y);
@@ -122,6 +124,9 @@ unsigned char cksim_get_p92(void);
 /* Restrict the readable data-port window to [lo,hi] (real NEAT decodes only
  * index 0x60-0x6E; out-of-window reads float to 0xFF). Default is 0x00-0xFF. */
 void          cksim_set_reg_window(int lo, int hi);
+/* 8042 output-port simulation (bit1 = A20) for the KBC A20 method. */
+void          cksim_set_kbc_out(unsigned char v);
+unsigned char cksim_get_kbc_out(void);
 #endif
 
 #endif /* CK_HAL_H */
