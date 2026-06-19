@@ -50,3 +50,11 @@ trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6"' EXIT
 "$CC" -Wall -Wextra -std=c89 -o "$T6" \
     xms_a20.c xms_hma.c mm_provider.c ck_io.c test_xms.c
 "$T6"
+
+echo
+echo "### extended-memory sizing + provider test ###"
+T7="$(mktemp -t rampage_extmem_test.XXXXXX)"
+trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7"' EXIT
+"$CC" -Wall -Wextra -std=c89 -o "$T7" \
+    ext_mem.c mm_provider.c test_extmem.c
+"$T7"
