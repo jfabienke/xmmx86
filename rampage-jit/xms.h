@@ -1,0 +1,142 @@
+/*============================================================================
+ * xms.h - eXtended Memory Specification (XMS) contract for 80286 machines
+ *
+ * The public surface of the XMM286 extended-memory manager: the XMS 3.0
+ * function codes, the full error-code set, version/HMA constants, the driver
+ * configuration, and the manager-layer C APIs (A20, HMA; EMB/UMB to come).
+ *
+ * Layering: these managers are pure, host-testable C. The INT 2Fh / far-call
+ * entry point (xms_core.c) marshals CPU registers onto these calls; the A20
+ * line, HMA, and UMBs reuse the rampage-jit provider seam (mm_provider.h:
+ * mm_a20_*, uma_scan/mm_claim_umb) and the extended-memory pool is published
+ * through mm_extended() (MM_CAP_EXTENDED).
+ *
+ * Targets Open Watcom C (16-bit real mode, C89); host-buildable for the
+ * conformance harness (see host_test.sh / test_xms.c).
+ *============================================================================*/
+
+#ifndef XMS_H
+#define XMS_H
+
+/*============================================================================
+ * XMS function codes (AH on entry to the XMS control function)
+ *============================================================================*/
+#define XMS_FN_VERSION          0x00u  /* Get XMS Version Number              */
+#define XMS_FN_REQUEST_HMA      0x01u  /* Request High Memory Area            */
+#define XMS_FN_RELEASE_HMA      0x02u  /* Release High Memory Area            */
+#define XMS_FN_GLOBAL_ENABLE    0x03u  /* Global Enable A20                   */
+#define XMS_FN_GLOBAL_DISABLE   0x04u  /* Global Disable A20                  */
+#define XMS_FN_LOCAL_ENABLE     0x05u  /* Local Enable A20                    */
+#define XMS_FN_LOCAL_DISABLE    0x06u  /* Local Disable A20                   */
+#define XMS_FN_QUERY_A20        0x07u  /* Query A20 (physical line state)     */
+#define XMS_FN_QUERY_FREE       0x08u  /* Query Free Extended Memory          */
+#define XMS_FN_ALLOC            0x09u  /* Allocate Extended Memory Block      */
+#define XMS_FN_FREE             0x0Au  /* Free Extended Memory Block          */
+#define XMS_FN_MOVE             0x0Bu  /* Move Extended Memory Block          */
+#define XMS_FN_LOCK             0x0Cu  /* Lock Extended Memory Block          */
+#define XMS_FN_UNLOCK           0x0Du  /* Unlock Extended Memory Block        */
+#define XMS_FN_GET_INFO         0x0Eu  /* Get EMB Handle Information           */
+#define XMS_FN_REALLOC          0x0Fu  /* Reallocate Extended Memory Block    */
+#define XMS_FN_REQUEST_UMB      0x10u  /* Request Upper Memory Block          */
+#define XMS_FN_RELEASE_UMB      0x11u  /* Release Upper Memory Block          */
+#define XMS_FN_REALLOC_UMB      0x12u  /* Reallocate UMB           (XMS 3.0)  */
+/* XMS 3.0 "super" functions: 32-bit sizes for >64 MB (academic on a 286,
+ * but probed for by some callers, so advertised). */
+#define XMS_FN_QUERY_FREE_ANY   0x88u  /* Query Any Free Extended Memory      */
+#define XMS_FN_ALLOC_ANY        0x89u  /* Allocate Any Extended Memory        */
+#define XMS_FN_GET_INFO_ANY     0x8Eu  /* Get Extended EMB Handle Information  */
+#define XMS_FN_REALLOC_ANY      0x8Fu  /* Reallocate Any Extended Memory      */
+
+/*============================================================================
+ * XMS error codes (returned in BL when AX=0)
+ *============================================================================*/
+#define XMS_ERR_NOT_IMPL          0x80u  /* function not implemented           */
+#define XMS_ERR_VDISK             0x81u  /* a VDISK device was detected         */
+#define XMS_ERR_A20               0x82u  /* A20 error                           */
+#define XMS_ERR_GENERAL           0x8Eu  /* general driver error                */
+#define XMS_ERR_FATAL             0x8Fu  /* unrecoverable driver error          */
+#define XMS_ERR_HMA_NOT_EXIST     0x90u  /* HMA does not exist                  */
+#define XMS_ERR_HMA_IN_USE        0x91u  /* HMA already in use                  */
+#define XMS_ERR_HMAMIN            0x92u  /* DX < /HMAMIN parameter              */
+#define XMS_ERR_HMA_NOT_ALLOC     0x93u  /* HMA not allocated                   */
+#define XMS_ERR_A20_STILL_ENABLED 0x94u  /* A20 still enabled (outstanding refs)*/
+#define XMS_ERR_NO_EXT_MEM        0xA0u  /* all extended memory allocated       */
+#define XMS_ERR_NO_HANDLES        0xA1u  /* all handles in use                  */
+#define XMS_ERR_INVALID_HANDLE    0xA2u  /* invalid handle                      */
+#define XMS_ERR_SRC_HANDLE        0xA3u  /* invalid source handle (move)        */
+#define XMS_ERR_SRC_OFFSET        0xA4u  /* invalid source offset (move)        */
+#define XMS_ERR_DST_HANDLE        0xA5u  /* invalid destination handle (move)   */
+#define XMS_ERR_DST_OFFSET        0xA6u  /* invalid destination offset (move)   */
+#define XMS_ERR_LENGTH            0xA7u  /* invalid length (move)               */
+#define XMS_ERR_OVERLAP           0xA8u  /* invalid overlap (move)              */
+#define XMS_ERR_PARITY            0xA9u  /* parity error during move            */
+#define XMS_ERR_NOT_LOCKED        0xAAu  /* block is not locked                 */
+#define XMS_ERR_LOCKED            0xABu  /* block is locked                     */
+#define XMS_ERR_LOCK_OVERFLOW     0xACu  /* lock count overflowed               */
+#define XMS_ERR_LOCK_FAIL         0xADu  /* lock failed                         */
+#define XMS_ERR_UMB_SMALLER       0xB0u  /* only a smaller UMB is available     */
+#define XMS_ERR_NO_UMB            0xB1u  /* no UMBs available                   */
+#define XMS_ERR_UMB_SEG           0xB2u  /* invalid UMB segment number          */
+
+/*============================================================================
+ * Version + HMA geometry
+ *============================================================================*/
+#define XMS_VERSION_BCD     0x0300u  /* XMS 3.00, BCD, returned in AX (fn 00h)  */
+#define XMS_INTERNAL_REV    0x0301u  /* internal driver revision, returned in BX */
+
+#define XMS_HMA_SEGMENT     0xFFFFu  /* HMA real-mode segment                    */
+#define XMS_HMA_OFFSET      0x0010u  /* HMA start offset within that segment     */
+#define XMS_HMA_SIZE        0xFFF0u  /* 65520 bytes (FFFF:0010 .. FFFF:FFFF)     */
+#define XMS_HMA_REQUEST_ALL 0xFFFFu  /* DX value: TSR/driver wants the whole HMA */
+
+/*============================================================================
+ * Driver configuration (parsed from the DEVICE= line: /HMAMIN, /NUMHANDLES)
+ *============================================================================*/
+#define XMS_DEFAULT_HMAMIN_KB    0u    /* min HMA size an app may request (KB)   */
+#define XMS_DEFAULT_NUMHANDLES   32u   /* EMB handle-table size                  */
+#define XMS_MAX_HANDLES          128u
+
+/*============================================================================
+ * A20 control method (xms_a20_select)
+ *============================================================================*/
+#define XMS_A20_AUTO     0   /* chipset method if registered, else KBC          */
+#define XMS_A20_KBC      1   /* 8042 keyboard controller (port 64h/60h)         */
+#define XMS_A20_FAST     2   /* fast A20 / port 92h                             */
+#define XMS_A20_CHIPSET  3   /* chipset-direct via the mm_a20 registry (NEAT..) */
+
+/*============================================================================
+ * A20 manager (xms_a20.c) - reference-counted, method-abstracted.
+ *
+ * Local enable/disable (05h/06h) maintain a nesting count; global (03h/04h) a
+ * separate flag. The physical line is enabled iff (global || local_count>0).
+ * Query (07h) tests the PHYSICAL line (address wrap), never the count.
+ * Each manager call returns 1 on success, 0 on failure (and sets *err).
+ *============================================================================*/
+void         xms_a20_init(void);            /* reset counts + select AUTO method */
+int          xms_a20_select(int method);    /* XMS_A20_* ; returns 0 on success  */
+
+int          xms_a20_global_enable(unsigned char *err);   /* fn 03h */
+int          xms_a20_global_disable(unsigned char *err);  /* fn 04h */
+int          xms_a20_local_enable(unsigned char *err);    /* fn 05h */
+int          xms_a20_local_disable(unsigned char *err);   /* fn 06h */
+int          xms_a20_query(void);                          /* fn 07h: 1=on 0=off */
+
+/* introspection (used by the conformance harness) */
+unsigned int xms_a20_local_count(void);
+int          xms_a20_global_state(void);
+void         xms_a20_reset(void);
+
+/*============================================================================
+ * HMA manager (xms_hma.c)
+ *============================================================================*/
+void         xms_hma_init(unsigned int hmamin_kb, int hma_exists);
+int          xms_hma_request(unsigned int bytes, unsigned char *err);  /* fn 01h */
+int          xms_hma_release(unsigned char *err);                      /* fn 02h */
+int          xms_hma_exists(void);
+int          xms_hma_in_use(void);
+unsigned int xms_hma_size(void);
+
+/* Get XMS Version (fn 00h): *ver and *rev BCD, *hma = 1 if the HMA exists. */
+void         xms_get_version(unsigned int *ver, unsigned int *rev, int *hma);
+
+#endif /* XMS_H */

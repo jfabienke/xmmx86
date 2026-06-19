@@ -42,3 +42,11 @@ trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5"' EXIT
 "$CC" -Wall -Wextra -std=c89 -o "$T5" \
     umamap.c uma_io.c mm_provider.c mm_adapt_chipset.c ck286.c ck_io.c test_umamap.c
 "$T5"
+
+echo
+echo "### XMS A20 + HMA conformance test ###"
+T6="$(mktemp -t rampage_xms_test.XXXXXX)"
+trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6"' EXIT
+"$CC" -Wall -Wextra -std=c89 -o "$T6" \
+    xms_a20.c xms_hma.c mm_provider.c ck_io.c test_xms.c
+"$T6"

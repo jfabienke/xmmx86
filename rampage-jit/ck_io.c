@@ -22,6 +22,9 @@ static unsigned char sim_idx;         /* last index written to 0x22         */
 static unsigned char sim_p92;         /* port 0x92                          */
 static int           sim_win_lo = 0x00; /* readable data-port window low     */
 static int           sim_win_hi = 0xFF; /* readable data-port window high    */
+static unsigned char sim_kbc_out = 0x01; /* 8042 output port: bit1=A20, bit0=!reset */
+static unsigned char sim_kbc_cmd;        /* last command byte written to 0x64       */
+static int           sim_kbc_rdpend;     /* 1 => next 0x60 read returns output port */
 
 unsigned char io_read_byte(unsigned int port)
 {
@@ -32,6 +35,11 @@ unsigned char io_read_byte(unsigned int port)
         return 0xFF;                    /* index outside decoded window -> float */
     }
     if (port == 0x92) return sim_p92;
+    if (port == 0x64) return (unsigned char)(sim_kbc_rdpend ? 0x01 : 0x00); /* 8042 status: OBF */
+    if (port == 0x60) {                 /* 8042 data: output-port readback after cmd 0xD0 */
+        if (sim_kbc_rdpend) { sim_kbc_rdpend = 0; return sim_kbc_out; }
+        return 0xFF;
+    }
     return 0xFF;                        /* unmapped -> floating bus */
 }
 
@@ -40,14 +48,18 @@ void io_write_byte(unsigned int port, unsigned char val)
     if (port == 0x22)      sim_idx = val;
     else if (port == 0x23) sim_regs[sim_idx] = val;
     else if (port == 0x92) sim_p92 = val;
+    else if (port == 0x64) { sim_kbc_cmd = val; if (val == 0xD0) sim_kbc_rdpend = 1; }
+    else if (port == 0x60) { if (sim_kbc_cmd == 0xD1) { sim_kbc_out = val; sim_kbc_cmd = 0; } }
 }
 
-void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; }
+void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; }
 void          cksim_set_reg(unsigned char reg, unsigned char val) { sim_regs[reg] = val; }
 unsigned char cksim_get_reg(unsigned char reg)              { return sim_regs[reg]; }
 void          cksim_set_p92(unsigned char val)              { sim_p92 = val; }
 unsigned char cksim_get_p92(void)                           { return sim_p92; }
 void          cksim_set_reg_window(int lo, int hi)          { sim_win_lo = lo; sim_win_hi = hi; }
+void          cksim_set_kbc_out(unsigned char v)            { sim_kbc_out = v; }
+unsigned char cksim_get_kbc_out(void)                       { return sim_kbc_out; }
 
 #endif
 
@@ -106,6 +118,52 @@ int generic_port92_a20_set(int enable)
     if (enable) val |= PORT_92_A20;
     else        val &= ~PORT_92_A20;
     io_write_byte(PORT_92, val);
+    return HAL_OK;
+}
+
+/*--- keyboard-controller (8042) A20: the universal AT method ---
+ * Read-modify-write the 8042 output port (cmd 0xD0 = read, 0xD1 = write). Bit 1
+ * is the A20 gate; bit 0 is the (active-low) CPU reset line, always written
+ * high so toggling A20 never resets the machine. The status-poll loops are
+ * iteration-bounded so an absent/wedged 8042 cannot hang the caller. */
+#define KBC_DATA     0x60
+#define KBC_STA      0x64
+#define KBC_CMD      0x64
+#define KBC_OBF      0x01   /* status bit0: output buffer full */
+#define KBC_IBF      0x02   /* status bit1: input buffer full  */
+#define KBC_RD_OUT   0xD0   /* command: read 8042 output port  */
+#define KBC_WR_OUT   0xD1   /* command: write 8042 output port */
+#define KBC_OUT_A20  0x02   /* output-port bit1: A20 gate       */
+#define KBC_OUT_NRST 0x01   /* output-port bit0: !system reset  */
+
+static void kbc_wait_ibf(void) { unsigned int g = 0; while ((io_read_byte(KBC_STA) & KBC_IBF) && ++g) { /* spin */ } }
+static void kbc_wait_obf(void) { unsigned int g = 0; while (!(io_read_byte(KBC_STA) & KBC_OBF) && ++g) { /* spin */ } }
+
+int generic_kbc_a20_get(void)
+{
+    unsigned char v;
+    kbc_wait_ibf();
+    io_write_byte(KBC_CMD, KBC_RD_OUT);
+    kbc_wait_obf();
+    v = io_read_byte(KBC_DATA);
+    return (v & KBC_OUT_A20) ? 1 : 0;
+}
+
+int generic_kbc_a20_set(int enable)
+{
+    unsigned char v;
+    kbc_wait_ibf();
+    io_write_byte(KBC_CMD, KBC_RD_OUT);
+    kbc_wait_obf();
+    v = io_read_byte(KBC_DATA);
+    if (enable) v = (unsigned char)(v | KBC_OUT_A20);
+    else        v = (unsigned char)(v & ~KBC_OUT_A20);
+    v = (unsigned char)(v | KBC_OUT_NRST);   /* keep reset deasserted */
+    kbc_wait_ibf();
+    io_write_byte(KBC_CMD, KBC_WR_OUT);
+    kbc_wait_ibf();
+    io_write_byte(KBC_DATA, v);
+    kbc_wait_ibf();
     return HAL_OK;
 }
 
