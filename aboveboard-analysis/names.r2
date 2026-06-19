@@ -3,6 +3,10 @@
 aaa
 # --- device lifecycle / root ---
 afn device_init 0x6e58
+# --- INT 67h EMS API dispatcher (seg 0x6E5:0x00CC); 32-entry jump table @ 0xFD ---
+af @ 0x6f1c
+afn ems_int67_dispatch 0x6f1c
+CCu "sub ah,0x40; test ah,0xe0; jmp cs:[bx+0xfd] (32 LIM-4.0 fns); err ah=84h" @ 0x6f20
 # --- INT 67h EMS API handler is installed via vector write @0x6eeb (offset/seg
 #     from [0x50ae]/[0x50b0]); annotate the install site
 CCu "installs INT 67h vector (0x19C) = [0x50ae]:[0x50b0]" @ 0x6eeb

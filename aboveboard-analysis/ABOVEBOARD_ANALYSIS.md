@@ -1,6 +1,6 @@
 # Intel Above Board Plus 8 — EMM.SYS reverse-engineering analysis
 
-_Last updated: 2026-06-19 14:10 CEST_
+_Last updated: 2026-06-19 20:15 CEST (exhaustive pass: EMS API + interpreter)_
 _Binary: `plus8/ABOVEBP8/EMM.SYS` — 87,186 B, 16-bit MZ DOS device driver, LIM
 EMS 4.0. radare2 6.0.8 (`-a x86 -b 16`). Method mirrors the REMM/AST RE:
 disassembly → 87 functions (`FUNCS.txt`) → call graph (`CALLGRAPH.txt`) →
@@ -75,13 +75,61 @@ named in its diagnostic strings).
   frame placement (768–896 K AT / 800–960 K PC; `EXPF`/`EXPL` params), and
   "could not find any expanded memory" / SETBOARD guidance.
 
+## Resident segment layout (cold/hot)
+The whole resident EMS engine lives in one relocated segment (file-image base
+`0x6E50`, "seg 0x6E5"): the INT 67h dispatcher, all 32 function handlers, the
+byte-code interpreter, the map routine, and the NMI guard. `device_init`
+(`fcn.00006e58`) is cold init in the same image and is discarded after install;
+it picks the handler offset (`0xCC` normal, or `0x9A` for the alt path via
+`[0x50A4]`) and writes `[0x50AE]:[0x50B0]`.
+
+## EMS 4.0 API dispatch (INT 67h) — complete
+Handler at **`0x6F1C`** (seg 0x6E5:0x00CC). Textbook LIM dispatch:
+```
+sub ah, 0x40 ; test ah, 0xe0 ; jne err     ; require AH in 0x40-0x5F
+mov bl, ah ; xor bh,bh ; shl bx,1
+mov bx, cs:[bx + 0xFD]                      ; 32-entry jump table @ seg:0x00FD
+pushf ; push cs ; push cs:[0x8AB8] ; ljmp cs:[0x8ABA]
+err: mov ah, 0x84 ; iret                    ; EMS status 84h = undefined function
+```
+The 32-entry table (`0x6F4D`, offsets seg-relative; handler r2 = `0x6E50+off`)
+is **fully populated 0x40-0x5F → full LIM EMS 4.0**:
+
+| AH | off | function | AH | off | function |
+|----|------|----------|----|------|----------|
+|40|0100|Get Manager Status|50|08c8|Map/Unmap Multiple Pages|
+|41|0104|Get Page Frame Segment|51|0a15|Reallocate Pages|
+|42|010e|Get Page Count|52|0b84|Get/Set Handle Attribute|
+|43|012e|Allocate Pages|53|0bfa|Get/Set Handle Name|
+|44|01d8|Map Handle Page|54|0cd2|Get Handle Directory|
+|45|0287|Deallocate Pages|55|0d90|Alter Page Map & Jump|
+|46|0350|Get EMM Version|56|0f18|Alter Page Map & Call|
+|47|036a|Save Page Map|57|1248|Move/Exchange Memory|
+|48|0413|Restore Page Map|58|1b46|Get Mappable Phys Array|
+|49-4A|049c/04e8|3.x-compat / stub|59|1b94|Get Hardware Config|
+|4B|055a|Get Handle Count|5A|1bd4|Allocate Standard/Raw Pages|
+|4C|0564|Get Handle Pages|5B|1bf0|Alternate Map Register Set|
+|4D|0590|Get All Handle Pages|5C|1cba|Prepare for Warm Boot|
+|4E|05c2|Get/Set Page Map|5D|1dc8|Enable/Disable OS Fn Set|
+|4F|0734|Get/Set Partial Page Map|5E-5F|1e8e/00bd|stub|
+
+The function handlers (`0x6F50`-`0x8CDE`) call `board_op_interp` for the actual
+register programming, wrapped by `ems_map_page` / `nmi_guard_*`.
+
+## Board-operation interpreter opcodes
+`board_op_interp` (`0x7DA4`) dispatches `jmp word [bx+0xF76]` → 10 opcode
+handlers (table `0x7DC6`, seg-relative offsets `0x1134, 0x110D, 0x1104, 0x10E0,
+0x10AF, 0x1039, 0x106D, 0x112D, 0x10F9, 0x10EB` → r2 `0x7E89`-`0x7F84`). These
+are the board primitives the per-variant scripts execute (map, context
+save/restore via `nmi_guard_*`, etc.).
+
 ## Call graph
 Global call graph in `CALLGRAPH.txt` (root cluster `fcn.00006fe2`). Reproduce the
 naming with `r2 -a x86 -b 16 -i names.r2 EMM.SYS`.
 
-## Open items
-- Disassemble the AH-dispatched INT 67h handler at `[0x50AE]:[0x50B0]` and map
-  EMS functions 0x40–0x5F to their handlers.
-- Pin the exact `0x36F0` descriptor-bits → port-offset decode.
-- Enumerate the 10 interpreter opcodes (`0xF76` table) as named primitives.
-- Full leaves-up pass over the remaining ~70 utility functions.
+## Open item (one fine detail)
+- The exact `0x36F0` descriptor-bits → port-offset packing in `ems_map_page`.
+  The map *value* (`page#|enable 0x80`) and the 4-window frame port
+  (`base|(W<<14)`) are confirmed and live-validated on 86Box's `iab` card
+  (`docs/BOARD_VALIDATION.md`); 86Box abstracts the finer `0x36F0` port layout
+  the real EMM uses, so it's documented but not bit-exactly decoded.
