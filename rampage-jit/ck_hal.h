@@ -1,0 +1,127 @@
+/*============================================================================
+ * ck_hal.h - 286 chipset HAL (lifted from cache-kit)
+ *
+ * The chipset_ops_t interface and the 286-era legacy chipset implementations,
+ * lifted verbatim from the cache-kit project (CK_HAL.H / CK_LEGAC.C / CK_IO.C /
+ * CK_HAL.C) and trimmed to only the chipsets that run on an 80286. The struct
+ * layout is kept identical to cache-kit so these ops wrap unchanged into the
+ * memory manager's mm_from_chipset() adapter.
+ *
+ * Dropped vs cache-kit: 386SX-only (NEAT-386/CS8230, HT18, VL82C320), 386+
+ * (PEAK, VIA VT82C310, ALi Finis/M1217), all PCI/EISA/MCA, and the WBINVD /
+ * CPU-tier cache-flush machinery (the 286 has no cache opcode -> flush no-op).
+ *
+ * Targets Open Watcom C (16-bit real mode). Host-buildable for the lift test:
+ * port I/O routes to a simulated index/data register file (see ck_io.c).
+ *============================================================================*/
+
+#ifndef CK_HAL_H
+#define CK_HAL_H
+
+/*--- result codes (identical to cache-kit HAL_*; == mm_provider MM_*) ---*/
+#define HAL_OK          0
+#define HAL_ERR_UNSUP  -1
+#define HAL_ERR_PARAM  -2
+#define HAL_ERR_HW     -3
+
+/*--- cache state flags ---*/
+#define CACHE_DISABLED      0x00
+#define CACHE_ENABLED       0x01
+#define CACHE_WRITEBACK     0x02
+#define CACHE_WRITETHROUGH  0x04
+
+/*--- shadow RAM modes ---*/
+#define SHADOW_DISABLED 0   /* ROM visible, not cached       */
+#define SHADOW_RO       1   /* RAM shadowed, read-only       */
+#define SHADOW_RW       2   /* RAM visible, read-write (UMB) */
+
+typedef struct {
+    unsigned long base_kb;
+    unsigned long size_kb;
+    unsigned char active;
+} nc_region_t;
+
+/*--- chipset operations table (layout identical to cache-kit chipset_ops_t) ---*/
+typedef struct chipset_ops {
+    const char   *name;
+    const char   *vendor;
+    const char   *tier;
+    unsigned char score_x10;
+
+    int (*probe)(void);
+
+    int (*cache_get)(void);
+    int (*cache_set)(int enable);
+    int (*cache_flush)(void);
+    unsigned char is_writeback;
+
+    unsigned char nc_count;
+    unsigned char nc_granularity;
+    unsigned long nc_max_kb;
+    int (*nc_read)(int idx, nc_region_t *r);
+    int (*nc_write)(int idx, unsigned long base_kb, unsigned long size_kb);
+    int (*nc_clear)(int idx);
+
+    unsigned char shadow_regions;
+    int (*shadow_get)(int region);
+    int (*shadow_set)(int region, int mode);
+
+    int (*a20_get)(void);
+    int (*a20_set)(int enable);
+
+    unsigned int reg_count;
+    unsigned int reg_base;
+    int (*reg_read)(int reg);
+    int (*reg_write)(int reg, int val);
+
+    unsigned char info_only;
+    unsigned int index_port;
+    unsigned int data_port;
+} chipset_ops_t;
+
+/*--- the lifted 286 chipset ops (ck286.c) ---*/
+extern const chipset_ops_t ops_ct_neat;        /* C&T CS8221 (NEAT)  */
+extern const chipset_ops_t ops_ct_scat;        /* C&T 82C235 (SCAT)  */
+extern const chipset_ops_t ops_headland_ht12;  /* Headland HT12      */
+extern const chipset_ops_t ops_headland_ht101; /* Headland HT101     */
+extern const chipset_ops_t ops_headland_ht102; /* Headland HT102     */
+extern const chipset_ops_t ops_vlsi_vl82c100;  /* VLSI VL82C100      */
+extern const chipset_ops_t ops_vlsi_vl82c311;  /* VLSI VL82C311      */
+
+/* Walk the 286 chipset table; return the first whose probe() matches, or NULL. */
+const chipset_ops_t *ck286_detect(void);
+
+/*--- low-level I/O + generic helpers (ck_io.c) ---*/
+unsigned char io_read_byte(unsigned int port);
+void          io_write_byte(unsigned int port, unsigned char val);
+
+unsigned char legacy_read_reg(unsigned int index_port, unsigned int data_port,
+                              unsigned char reg);
+void          legacy_write_reg(unsigned int index_port, unsigned int data_port,
+                               unsigned char reg, unsigned char val);
+unsigned char legacy_read_22_23(unsigned char reg);
+void          legacy_write_22_23(unsigned char reg, unsigned char val);
+int           legacy_port_valid(unsigned int index_port, unsigned int data_port);
+
+int generic_invd_flush(void);            /* no-op on 286 (no cache opcode) */
+int generic_port92_a20_get(void);
+int generic_port92_a20_set(int enable);
+
+int hal_stub_unsupported_i(int x);
+int hal_stub_unsupported_ii(int x, int y);
+int hal_stub_unsupported_iull(int x, unsigned long y, unsigned long z);
+int hal_stub_nc_read(int idx, nc_region_t *r);
+
+#if !defined(__WATCOMC__)
+/*--- host-only I/O simulation hooks (preload the 0x22/0x23 register file) ---*/
+void          cksim_reset(void);
+void          cksim_set_reg(unsigned char reg, unsigned char val);
+unsigned char cksim_get_reg(unsigned char reg);
+void          cksim_set_p92(unsigned char val);
+unsigned char cksim_get_p92(void);
+/* Restrict the readable data-port window to [lo,hi] (real NEAT decodes only
+ * index 0x60-0x6E; out-of-window reads float to 0xFF). Default is 0x00-0xFF. */
+void          cksim_set_reg_window(int lo, int hi);
+#endif
+
+#endif /* CK_HAL_H */

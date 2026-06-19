@@ -1,0 +1,103 @@
+# ========================================================================
+# Makefile - Open Watcom wmake build for the RAMpage 286 JIT driver
+#
+#   wmake            build test.exe (DOS 16-bit real-mode harness)
+#   wmake clean      remove build artifacts
+#
+# Requires: Open Watcom C (wcc, wlink) + NASM on PATH.
+# For the hardware-execution path, add -DRUN_ON_HARDWARE to CFLAGS.
+# ========================================================================
+
+CC     = wcc
+AS     = nasm
+LINK   = wlink
+
+# -ms small model, -0 8086 codegen, -s no stack checks, -zq quiet
+CFLAGS = -ms -0 -s -zq
+
+all : test.exe bench.exe provtest.exe ckdetect.exe mmprobe.exe umascan.exe umafill.exe shadtest.exe mmtsr.com .SYMBOLIC
+
+mmtsr.com : mmtsr.asm
+	$(AS) -f bin mmtsr.asm -o mmtsr.com
+
+umafill.exe : umafill.obj umamap.obj uma_io.obj mm_provider.obj mm_adapt_chipset.obj ck286.obj ck_io.obj
+	$(LINK) name umafill.exe system dos file umafill.obj file umamap.obj file uma_io.obj file mm_provider.obj file mm_adapt_chipset.obj file ck286.obj file ck_io.obj
+
+umafill.obj : umafill.c umamap.h mm_provider.h
+	$(CC) $(CFLAGS) -fo=umafill.obj umafill.c
+
+shadtest.exe : shadtest.obj umamap.obj uma_io.obj mm_provider.obj mm_adapt_chipset.obj ck286.obj ck_io.obj
+	$(LINK) name shadtest.exe system dos file shadtest.obj file umamap.obj file uma_io.obj file mm_provider.obj file mm_adapt_chipset.obj file ck286.obj file ck_io.obj
+
+shadtest.obj : shadtest.c umamap.h mm_provider.h
+	$(CC) $(CFLAGS) -fo=shadtest.obj shadtest.c
+
+test.exe : main.obj jit.obj driver.obj
+	$(LINK) name test.exe system dos file main.obj file jit.obj file driver.obj
+
+bench.exe : bench.obj jit.obj driver.obj
+	$(LINK) name bench.exe system dos file bench.obj file jit.obj file driver.obj
+
+provtest.exe : test_provider.obj mm_provider.obj mm_adapt_board.obj board.obj jit.obj driver.obj
+	$(LINK) name provtest.exe system dos file test_provider.obj file mm_provider.obj file mm_adapt_board.obj file board.obj file jit.obj file driver.obj
+
+main.obj : main.c rampage.h
+	$(CC) $(CFLAGS) -fo=main.obj main.c
+
+bench.obj : bench.c rampage.h
+	$(CC) $(CFLAGS) -fo=bench.obj bench.c
+
+test_provider.obj : test_provider.c mm_provider.h board.h rampage.h
+	$(CC) $(CFLAGS) -fo=test_provider.obj test_provider.c
+
+mm_provider.obj : mm_provider.c mm_provider.h
+	$(CC) $(CFLAGS) -fo=mm_provider.obj mm_provider.c
+
+mm_adapt_board.obj : mm_adapt_board.c mm_provider.h board.h rampage.h
+	$(CC) $(CFLAGS) -fo=mm_adapt_board.obj mm_adapt_board.c
+
+board.obj : board.c board.h rampage.h
+	$(CC) $(CFLAGS) -fo=board.obj board.c
+
+ckdetect.exe : ckdetect.obj ck286.obj ck_io.obj
+	$(LINK) name ckdetect.exe system dos file ckdetect.obj file ck286.obj file ck_io.obj
+
+ckdetect.obj : ckdetect.c ck_hal.h
+	$(CC) $(CFLAGS) -fo=ckdetect.obj ckdetect.c
+
+ck286.obj : ck286.c ck_hal.h
+	$(CC) $(CFLAGS) -fo=ck286.obj ck286.c
+
+ck_io.obj : ck_io.c ck_hal.h
+	$(CC) $(CFLAGS) -fo=ck_io.obj ck_io.c
+
+mmprobe.exe : mmprobe.obj mm_adapt_chipset.obj mm_provider.obj ck286.obj ck_io.obj
+	$(LINK) name mmprobe.exe system dos file mmprobe.obj file mm_adapt_chipset.obj file mm_provider.obj file ck286.obj file ck_io.obj
+
+mmprobe.obj : mmprobe.c mm_provider.h
+	$(CC) $(CFLAGS) -fo=mmprobe.obj mmprobe.c
+
+mm_adapt_chipset.obj : mm_adapt_chipset.c mm_provider.h ck_hal.h
+	$(CC) $(CFLAGS) -fo=mm_adapt_chipset.obj mm_adapt_chipset.c
+
+umascan.exe : umascan.obj umamap.obj uma_io.obj
+	$(LINK) name umascan.exe system dos file umascan.obj file umamap.obj file uma_io.obj
+
+umascan.obj : umascan.c umamap.h
+	$(CC) $(CFLAGS) -fo=umascan.obj umascan.c
+
+umamap.obj : umamap.c umamap.h
+	$(CC) $(CFLAGS) -fo=umamap.obj umamap.c
+
+uma_io.obj : uma_io.c umamap.h
+	$(CC) $(CFLAGS) -fo=uma_io.obj uma_io.c
+
+jit.obj : jit.c rampage.h
+	$(CC) $(CFLAGS) -fo=jit.obj jit.c
+
+driver.obj : driver.asm
+	$(AS) -f obj driver.asm -o driver.obj
+
+clean : .SYMBOLIC
+	-del *.obj
+	-del test.exe

@@ -1,0 +1,44 @@
+#!/bin/sh
+# ------------------------------------------------------------------------
+# host_test.sh - build & run the JIT byte-verification on the host (CI)
+#
+# The JIT emitters are portable C, so the golden-vector check runs anywhere.
+# This validates the emitted opcodes without Open Watcom, NASM, or hardware.
+# (driver.asm and the on-hardware path are 16-bit/Watcom-only and excluded.)
+# ------------------------------------------------------------------------
+set -e
+CC="${CC:-cc}"
+T1="$(mktemp -t rampage_jit_test.XXXXXX)"
+T2="$(mktemp -t rampage_prov_test.XXXXXX)"
+trap 'rm -f "$T1" "$T2"' EXIT
+
+echo "### emitter golden-vector test ###"
+"$CC" -Wall -Wextra -std=c89 -o "$T1" jit.c main.c
+"$T1"
+
+echo
+echo "### provider/board-adapter seam test ###"
+"$CC" -Wall -Wextra -std=c89 -o "$T2" mm_provider.c mm_adapt_board.c board.c jit.c test_provider.c
+"$T2"
+
+echo
+echo "### lifted 286 chipset test ###"
+T3="$(mktemp -t rampage_ck286_test.XXXXXX)"
+T4="$(mktemp -t rampage_chipset_test.XXXXXX)"
+trap 'rm -f "$T1" "$T2" "$T3" "$T4"' EXIT
+"$CC" -Wall -Wextra -std=c89 -o "$T3" ck_io.c ck286.c test_ck286.c
+"$T3"
+
+echo
+echo "### chipset-adapter seam test ###"
+"$CC" -Wall -Wextra -std=c89 -o "$T4" \
+    mm_provider.c mm_adapt_chipset.c mm_adapt_board.c board.c jit.c ck286.c ck_io.c test_chipset.c
+"$T4"
+
+echo
+echo "### UMA scanner test ###"
+T5="$(mktemp -t rampage_umamap_test.XXXXXX)"
+trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5"' EXIT
+"$CC" -Wall -Wextra -std=c89 -o "$T5" \
+    umamap.c uma_io.c mm_provider.c mm_adapt_chipset.c ck286.c ck_io.c test_umamap.c
+"$T5"
