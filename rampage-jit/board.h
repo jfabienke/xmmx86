@@ -15,7 +15,8 @@
 
 typedef enum {
     EMIT_CONSECUTIVE,  /* port = base + W           (Lo-tech, smbaker, PicoMEM)   */
-    EMIT_HIGH_OFFSET,  /* port = base | (W << 14)   (Intel Above Board) - TODO    */
+    EMIT_HIGH_OFFSET,  /* port = base | (W << 14); OUT page|enable  (Intel Above   */
+                       /*   Board Plus family; value = page# | attr_byte (0x80))   */
     EMIT_AST_RAMPAGE,  /* window-bank + page-reg + commit (AST EEMS family)        */
     EMIT_INDEX_DATA    /* index port selects W, data port = page  - TODO           */
 } emitter_family_t;
@@ -39,12 +40,20 @@ typedef struct board_descriptor {
     commit_model_t    commit;
     unsigned int      commit_port;   /* base+4 (enable-once) | base|0x4001 (AST)   */
     unsigned char     readable;      /* registers read back?                      */
+    unsigned char     bus_width;     /* EMS-window data path: 8 or 16. Metadata    */
+                                     /* only -- mapping regs are 8-bit either way. */
+                                     /* The 8-vs-16 pair is the standing test gate.*/
 } board_descriptor_t;
 
 /* Filled descriptors (board.c) */
 extern const board_descriptor_t board_ast_rampage286;
 extern const board_descriptor_t board_lotech_2mb;
 extern const board_descriptor_t board_picomem_ems;
+/* Intel Above Board Plus family: identical register model, differ only in the
+ * EMS-window bus width (16 vs 8). One emitter; the two descriptors are the open
+ * 8-bit-behavior gate (see PLUS16_COMPARISON.md / aboveboard-analysis). */
+extern const board_descriptor_t board_above_board_plus;   /* 16-bit ISA */
+extern const board_descriptor_t board_above_board_plus8;  /*  8-bit ISA */
 
 /* Descriptor-driven emitter: write the map primitive into buf, return its
  * length, or 0 on out-of-range / unimplemented family. */
