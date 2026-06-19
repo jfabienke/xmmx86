@@ -1,0 +1,132 @@
+/*============================================================================
+ * ext_mem.c - Extended-memory sizing + the MM_PROV_EXTENDED provider
+ *
+ * See ext_mem.h. The provider serves no real-mode UMA segment (extended memory
+ * lives above 1 MB), so its region_count is 0 and it is located by capability
+ * (mm_find_extended) rather than by mm_find()'s segment match. ext_base_kb /
+ * ext_size_kb report the pool the XMS EMB allocator carves from.
+ *============================================================================*/
+
+#include "ext_mem.h"
+
+/*--- sizing ----------------------------------------------------------------*/
+#if defined(__WATCOMC__)
+#include <dos.h>
+#include <conio.h>
+
+/* INT 15h AH=88h -> AX = KB of contiguous extended memory above 1 MB.
+ * We run at device-init, before any XMM hooks INT 15h, so the BIOS value is
+ * the true installed size. CF set => the call is unsupported. */
+static unsigned long bios_ext_kb(void)
+{
+    union REGS r;
+    r.h.ah = 0x88;
+    int86(0x15, &r, &r);
+    if (r.x.cflag) return 0UL;
+    return (unsigned long) r.x.ax;
+}
+
+/* CMOS extended-memory size (KB): register 0x17 low byte, 0x18 high byte. */
+static unsigned char cmos_read(unsigned char reg)
+{
+    outp(0x70, reg);
+    return (unsigned char) inp(0x71);
+}
+
+static unsigned long cmos_ext_kb(void)
+{
+    unsigned long lo = (unsigned long) cmos_read(0x17);
+    unsigned long hi = (unsigned long) cmos_read(0x18);
+    return (hi << 8) | lo;
+}
+
+unsigned long ext_mem_size_kb(void)
+{
+    unsigned long kb = bios_ext_kb();   /* preferred: the documented BIOS call */
+    if (kb == 0UL) kb = cmos_ext_kb();  /* fallback: raw CMOS                   */
+    return kb;
+}
+
+#else  /* ---- host build: simulated size ---- */
+
+static unsigned long g_sim_ext_kb = 0UL;
+void          ext_sim_set_kb(unsigned long kb) { g_sim_ext_kb = kb; }
+unsigned long ext_mem_size_kb(void)            { return g_sim_ext_kb; }
+
+#endif
+
+unsigned long ext_mem_base_kb(void) { return 1024UL; }   /* extended memory starts at 1 MB */
+
+/*--- MM_PROV_EXTENDED provider ---------------------------------------------*/
+typedef struct {
+    unsigned long base_kb;
+    unsigned long size_kb;
+} ext_priv_t;
+
+static ext_priv_t g_ext_priv;   /* one extended pool on a 286 */
+
+static int ext_probe(mm_provider_t *self)
+{
+    ext_priv_t *p = (ext_priv_t *) self->priv;
+    return (p && p->size_kb > 0UL) ? 1 : 0;
+}
+
+static unsigned long ext_base(mm_provider_t *self)
+{
+    ext_priv_t *p = (ext_priv_t *) self->priv;
+    return p ? p->base_kb : 0UL;
+}
+
+static unsigned long ext_size(mm_provider_t *self)
+{
+    ext_priv_t *p = (ext_priv_t *) self->priv;
+    return p ? p->size_kb : 0UL;
+}
+
+int mm_extended(mm_provider_t *out, const char *name,
+                unsigned long base_kb, unsigned long size_kb)
+{
+    if (!out) return MM_ERR_PARAM;
+
+    g_ext_priv.base_kb = base_kb;
+    g_ext_priv.size_kb = size_kb;
+
+    out->name         = name ? name : "extended memory";
+    out->klass        = MM_PROV_EXTENDED;
+    out->caps         = MM_CAP_EXTENDED;
+    out->page_kb      = 0;
+    out->probe        = ext_probe;
+    out->init         = mm_stub_init;
+    out->done         = mm_stub_done;
+    out->region_count = mm_stub_region_count;   /* serves no UMA segment */
+    out->region_get   = mm_stub_region_get;
+    out->block_set    = mm_stub_block_set;
+    out->block_get    = mm_stub_block_get;
+    out->map_page     = mm_stub_map_page;
+    out->unmap_window = mm_stub_unmap_window;
+    out->window_count = 0;
+    out->max_page     = 0;
+    out->nc_set       = mm_stub_nc_set;
+    out->ext_base_kb  = ext_base;
+    out->ext_size_kb  = ext_size;
+    out->priv         = &g_ext_priv;
+    return MM_OK;
+}
+
+int mm_extended_autodetect(mm_provider_t *out)
+{
+    unsigned long kb = ext_mem_size_kb();
+    if (kb == 0UL) return MM_UNSUP;             /* no extended memory present */
+    return mm_extended(out, "extended memory (INT 15h/88h)", ext_mem_base_kb(), kb);
+}
+
+mm_provider_t *mm_find_extended(void)
+{
+    int n = mm_provider_count();
+    int i;
+    for (i = 0; i < n; i++) {
+        mm_provider_t *p = mm_provider_at(i);
+        if (p && (p->caps & MM_CAP_EXTENDED)) return p;
+    }
+    return 0;
+}
