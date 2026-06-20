@@ -73,3 +73,34 @@ Next, in order:
 
 Deferred to a separate phase: anything V86 (EMS-on-386 emulation, VCPI/DPMI) —
 that is an EMM386-class project, not part of XMMX86.
+
+## Self-relocation target: UMB vs HMA slack (the elegant one)
+
+Once the cold/hot split (#66) shrinks the resident, it can live outside
+conventional memory. Two targets, increasing in elegance:
+
+1. **A UMB it creates** — copy the resident up into a reclaimed UMB, re-point
+   the INT 2Fh hook + entry, free the conventional block. Costs one UMB.
+
+2. **HMA slack** — because *we are the HMA allocator* (we implement Request HMA,
+   01h), we can reserve a small slice at the top of the HMA for our own resident
+   and grant DOS `HMA − slice` (the inverse of `/HMAMIN`). `DOS=HIGH` rarely
+   fills the whole 65,520-byte HMA — there is usually several KB of slack — so a
+   few-KB resident fits in space that would otherwise be wasted, at **zero
+   conventional and zero UMB** (UMBs stay fully available to other drivers).
+
+   Mechanics:
+   - **Ordering**: `DEVICE=XMM286.SYS` loads before `DOS=HIGH` takes effect (the
+     natural order — DOS needs the XMM to go high). Reserve our slice at init;
+     when DOS calls Request HMA, grant it `HMA − slice`, sized so DOS's appetite
+     + our slice still fit.
+   - **Real-mode execution from `FFFF:xxxx`** needs A20 on, so keep a tiny
+     low-memory trampoline (ensure A20, far-jump to the HMA handler) — exactly
+     what DOS does for its own high code; the dispatch+managers+data live in the
+     HMA. The trampoline is a candidate to JIT-emit.
+   - **Measure DOS's HMA appetite** and only self-host in HMA if the slice fits;
+     otherwise fall back to a UMB, or stay low. Never break `DOS=HIGH` to save
+     our own footprint.
+
+   Prerequisite: the cold/hot split (#66) — the smaller the resident, the more
+   readily it hides in HMA slack.
