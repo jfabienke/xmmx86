@@ -1,6 +1,6 @@
 # XMMX86 — one XMS manager, CPU-dispatched mover (the north star)
 
-_Last updated: 2026-06-20 11:00 CEST_
+_Last updated: 2026-06-20 19:30 CEST_
 
 The target end-state: **one binary** that is a correct XMS manager across the
 whole DOS-era x86 line, with the *only* per-CPU difference being the
@@ -105,3 +105,48 @@ conventional memory. Two targets, increasing in elegance:
 
    → UMB self-relocation (1) is the robust primary; HMA-via-4A02 is the elegant
    advanced option once the two-stage relocation exists.
+
+## #67 implementation (revised 2026-06-20 19:30 CEST): init-time HMA relocation
+
+Two findings revised the plan above:
+
+1. **Lazy 4A02 relocation cannot free conventional memory.** A device driver's
+   resident size is fixed when INIT returns; `4A01/4A02` only exist *after*
+   `DOS=HIGH` (post-`DEVICE=`). So a post-boot relocation can re-point INT 2Fh
+   into the HMA but the low engine is already locked in — the win is cosmetic.
+
+2. **Relocate at INIT instead — we own the HMA then.** At `DEVICE=` time DOS has
+   not requested the HMA yet (DOS goes high *after* all device loads), so XMM286,
+   the HMA provider, can place its engine in the HMA at init and report a tiny
+   resident-end. This **precludes `DOS=HIGH`** (one 64 KB HMA, one tenant); XMM286
+   serves the HMA *below* its slice to XMS clients.
+
+**The offset problem is solved by the linker, not runtime relocation.** HMA code
+must run in segment `0xFFFF` at a nonzero base offset, which breaks the engine's
+absolute (CS/DS-relative) offsets — *unless* the engine is built for that offset.
+`wlink ... ORDER CLNAME CODE OFFSET=0xC000 CLNAME DATA CLNAME BSS` bases every
+absolute offset at `0xC000` **and** emits no leading gap (the raw bin is just the
+engine). Copy that blob to `0xFFFF:0xC000` and it runs verbatim — no relocation
+table.
+
+**Structure:**
+- *Engine blob* (`xmmeng.bin`): `xms_entry` + dispatch + the C engine + state +
+  stack, linked `OFFSET=0xC000`; `incbin`'d into the `.SYS`.
+- *Low stub* (resident): device header; a tiny `int2f_handler` (4300h→`AL=80h`,
+  4310h→`ES:BX`= the low `xms_entry` trampoline, else chain); an `xms_entry`
+  trampoline (ensure A20, `jmp 0xFFFF:<engine xms_entry>`); `old_2f`.
+- *Init* (`_ITEXT`, reclaimed): copy the blob to `0xFFFF:0xC000`, force A20 on,
+  revector INT 2Fh to the low handler, report resident-end = end of the low stub
+  → ~12 KB conventional freed.
+
+**A20:** HMA-resident ⇒ A20 must stay on permanently (the manager cannot disable
+the line it executes from), exactly like `DOS=HIGH`. XMS A20 *disable* becomes a
+tracked no-op while relocated; the trampolines only ever *ensure* A20 on. The
+HMA manager reserves `[0xC000, engine_end]` and hands out only the HMA below it.
+
+**Mechanism hardware-proven (86Box ami286, 2026-06-20).** `hmablob.asm` (a tiny
+engine linked `OFFSET=0xC000`) + `hmapoc.asm` (.COM loader: KBC A20-enable, copy
+blob → `0xFFFF:0xC000`, far-call) confirms `0xC000`-based code runs correctly
+from the HMA with no relocation: `HMA exec OK: AX=1234 BX=C000`. The remaining
+work is the driver restructure (low stub + engine blob split, trampolines,
+init-time copy/revector, HMA-slice reservation).
