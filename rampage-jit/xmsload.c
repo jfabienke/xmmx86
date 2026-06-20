@@ -11,11 +11,29 @@
  *============================================================================*/
 
 #include <stdio.h>
+#include <dos.h>                                 /* FP_SEG / FP_OFF */
 
 struct xregs { unsigned ax, bx, cx, dx; };
 
 extern unsigned char xms_detect(void);          /* watcall: INT 2Fh handshake */
 extern void          xms_call(struct xregs *r); /* watcall: far-call entry */
+extern unsigned int  xms_move(void *desc);      /* watcall: AH=0Bh, DS:desc */
+
+/* byte-packed XMS move-descriptor field writers (offsets match the spec) */
+static void put_dw(unsigned char *b, int off, unsigned long v)
+{
+    b[off] = (unsigned char) v;        b[off+1] = (unsigned char)(v >> 8);
+    b[off+2] = (unsigned char)(v >> 16); b[off+3] = (unsigned char)(v >> 24);
+}
+static void put_w(unsigned char *b, int off, unsigned int v)
+{
+    b[off] = (unsigned char) v; b[off+1] = (unsigned char)(v >> 8);
+}
+static unsigned long farptr(void *p)             /* near ptr -> seg:off dword */
+{
+    void __far *fp = (void __far *) p;
+    return ((unsigned long) FP_SEG(fp) << 16) | FP_OFF(fp);
+}
 
 static int g_pass = 0;
 static int g_fail = 0;
@@ -83,6 +101,24 @@ int main(void)
              * Not exactly 0x100000: a boot-time XMS client may already hold the
              * pool base, so the handle legitimately lands higher. */
             ck("locked linear in ext memory (>= 1 MB)", r.dx >= 0x0010);
+
+            /* XMS Move (0Bh) round trip: conv(src) -> ext(handle) -> conv(dst).
+             * The first Move drives the driver's deferred fast-mover self-test
+             * (#64); a correct round trip proves the resident fast path. */
+            {
+                static unsigned char src[32], dst[32];
+                unsigned char mv[16];
+                int j, ok2 = 1;
+                for (j = 0; j < 32; j++) { src[j] = (unsigned char)(0x20 + j); dst[j] = 0; }
+                put_dw(mv, 0, 32UL); put_w(mv, 4, 0); put_dw(mv, 6, farptr(src));
+                put_w(mv, 10, handle); put_dw(mv, 12, 0UL);
+                xms_move(mv);                                   /* conv -> ext  */
+                put_dw(mv, 0, 32UL); put_w(mv, 4, handle); put_dw(mv, 6, 0UL);
+                put_w(mv, 10, 0); put_dw(mv, 12, farptr(dst));
+                xms_move(mv);                                   /* ext  -> conv */
+                for (j = 0; j < 32; j++) if (dst[j] != (unsigned char)(0x20 + j)) ok2 = 0;
+                ck("Move round trip conv<->ext (resident fast path)", ok2);
+            }
         }
     }
 

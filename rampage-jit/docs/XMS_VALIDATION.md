@@ -1,12 +1,12 @@
 # XMM286 emulator validation (86Box + QEMU)
 
-_86Box runs: 2026-06-20 06:02 + 16:04 + 17:22 CEST · 86Box v6.0 (source build) ·
+_86Box runs: 2026-06-20 06:02 → 18:18 CEST · 86Box v6.0 (source build) ·
 FreeDOS 1.3 · machine `ami286`, `mem_size=2048` (1 MB extended), `gfxcard=cga`,
 headless (`offscreen`)._
 
-_QEMU run: 2026-06-20 17:44 CEST · qemu-system-i386 10.2.0 (TCG) · FreeDOS 1.3 ·
-`-m 16` (15 MB extended) · headless — used for the 386 unreal-mode path, since
-no 386 machine ROM is available for 86Box here (only `ami286`)._
+_QEMU runs: 2026-06-20 17:44 + 18:20 CEST · qemu-system-i386 10.2.0 (TCG) ·
+FreeDOS 1.3 · `-m 16` (15 MB extended) · headless — used for the 386 unreal-mode
+path, since no 386 machine ROM is available for 86Box here (only `ami286`)._
 
 Two complementary validations on the emulated 286:
 
@@ -57,6 +57,7 @@ to end:
 | **EMB block move (INT 15h AH=87h) conv↔ext** | ✅ byte-verified round trip |
 | **286 LOADALL block move conv↔ext** | ✅ byte-verified round trip (no fault) |
 | **386 unreal-mode block move conv↔ext** | ✅ byte-verified round trip (QEMU) |
+| **Fast-mover self-test auto-enables `g_fast`** | ✅ 286 + 386; resident via first Move |
 
 The block-move data path works through the **correctness-first** (INT 15h/87h)
 mover — a conventional→extended→conventional round trip verified byte-for-byte.
@@ -159,12 +160,44 @@ then `a32 rep movsd`/`movsb` between 32-bit linear addresses (base 0). DOS
 continues normally afterward, so the unreal→real transition is clean. A20 is
 forced on in the gate (as for LOADALL). Gated behind `A:\UNREAL.GO`.
 
-**Both CPU-native fast movers are now validated** — 286 LOADALL (86Box) and 386
-unreal (QEMU). The remaining `g_fast` work (#64) is a *runtime* self-test: at
-init, attempt a small round trip through the CPU-native mover and verify it
-byte-for-byte; enable `g_fast` only if it passes, else keep the INT 15h/87h
-fallback. That proves the fast path *on each machine* rather than trusting a
-compile-time default.
+**Both CPU-native fast movers are validated** — 286 LOADALL (86Box) and 386
+unreal (QEMU).
+
+## Fast-mover self-test: enables the fast path per-machine (#64)
+
+`g_xfer_self_test(scratch)` round-trips a 16-byte pattern conv → ext(scratch) →
+conv through the CPU-native mover (forced on) and compares byte-for-byte; it
+enables `g_fast` **only if it verifies**, else leaves the INT 15h/87h fallback.
+This proves the fast path *on this machine* instead of trusting a compile-time
+default. Validated three ways:
+
+- **Host** (`test_gxfer`): 386/286 self-tests enable `g_fast`; 8086 (no >1 MB
+  mover) fails the test and leaves the fallback selected. (31/31.)
+- **`xmscheck`** drives it explicitly post-init: `Fast mover: ENABLED
+  (self-test passed)` on both the 286 (86Box, LOADALL) and the 386 (QEMU,
+  unreal). (11/11 each.)
+- **Resident `XMM286.SYS`** runs it through the real INT 2Fh dispatch (below).
+
+**Deferred to the first XMS Move, not run at init.** A boot-time LOADALL *hangs*
+the kernel: the self-test completes (verified by video markers — A20 up,
+round trip, A20 down all return), but running LOADALL during CONFIG.SYS device
+init leaves the machine unable to continue (the mid-init kernel context is too
+fragile; it forces GDTR/IDTR and is harmless only post-boot). So the resident
+driver does **not** self-test at `DEVICE=` load — `fast_path_ensure()` runs once
+on the first XMS Move (0Bh), in normal runtime context, allocating a throwaway
+1 KB EMB block as scratch (no pool-layout/HMA assumptions) with A20 held up by
+the Move handler. The `xmsload` client proves the whole resident path:
+
+```
+INT 2Fh 4300h -> AL=80 ... PASS  XMM installed
+... version / query / allocate / lock ...
+  PASS  Move round trip conv<->ext (resident fast path)
+RESULT: 8 passed, 0 failed
+```
+
+The first Move triggers the deferred self-test (LOADALL on the 286), enables the
+fast path, and the conventional↔extended round trip is byte-verified — through
+the actual driver entry point, with the machine booting and running normally.
 
 ## Harness notes
 

@@ -84,6 +84,21 @@ int main(void)
 
     xms_driver_init(0u, 32u);
 
+    /* Drive the fast-mover self-test directly (the resident driver defers it to
+     * the first XMS Move; here we exercise the primitive with A20 up, scratch at
+     * the pool base which is free at this point). */
+    if (extkb > 0UL) {
+        unsigned char a20e = 0;
+        xms_a20_local_enable(&a20e);
+        g_xfer_self_test(ext_mem_base_kb() * 1024UL);
+        xms_a20_local_disable(&a20e);
+    }
+    sprintf(line, "Fast mover    : %s\r\n",
+            g_xfer_fast() ? "ENABLED (self-test passed)" : "off (INT 15h/87h)");
+    emit(line);
+    if (cpu >= CPU_286 && extkb > 0UL)
+        ck("fast-mover self-test enabled it", g_xfer_fast() == 1);
+
     ck("extended pool present", extkb > 0UL);
     ck("HMA reported to exist", xms_hma_exists());
 

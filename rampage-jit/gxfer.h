@@ -62,6 +62,17 @@ int g_xfer_init(gxfer_caps_t *caps);
  * is used on 286+. */
 void g_xfer_set_fast(int on);
 
+/* Is the CPU-native fast mover currently selected? (reflects the self-test.) */
+int g_xfer_fast(void);
+
+/* Prove the CPU-native fast mover on THIS machine: round-trip a known pattern
+ * through scratch_lin (a >1 MB linear address that is free to clobber) and
+ * compare byte-for-byte. Enables the fast path (g_fast) iff it verifies;
+ * otherwise leaves the safe INT 15h/87h fallback selected. The caller must
+ * guarantee A20 is enabled. Returns 1 if the fast path is now on, else 0
+ * (including 8086, which has no >1 MB mover). */
+int g_xfer_self_test(uint32_t scratch_lin);
+
 /* Linear-address core (0..16 MB on a 286, 0..4 GB on a 386): the substrate the
  * EMB Move and DMA primitives sit on. Returns 0 on success, -1 on a constraint
  * the selected backend can't meet (e.g. >1 MB on an 8086). */

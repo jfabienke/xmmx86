@@ -19,6 +19,7 @@ entry_seg       dw 0
         segment _TEXT public class=CODE use16
         global  xms_detect_
         global  xms_call_
+        global  xms_move_
 
 ; unsigned char xms_detect(void) -> AL
 xms_detect_:
@@ -50,5 +51,16 @@ xms_call_:
         mov     [si+2], bx
         mov     [si+4], cx
         mov     [si+6], dx
+        pop     si
+        ret
+
+; unsigned int xms_move(void near *desc) -> AX (1=ok)
+;   desc in AX; DS:desc = 16-byte XMS move structure. Issues AH=0Bh (Move EMB)
+;   through the entry point, which reads the descriptor from DS:SI.
+xms_move_:
+        push    si
+        mov     si, ax                  ; DS:SI -> move descriptor
+        mov     ax, 0B00h               ; AH=0Bh
+        call    far [entry_off]
         pop     si
         ret

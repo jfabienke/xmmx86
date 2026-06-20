@@ -23,6 +23,7 @@ static const char *g_name  = "?";
 static int         g_fast  = 0;          /* use LOADALL/unreal vs INT 15h/87h */
 
 void g_xfer_set_fast(int on) { g_fast = on ? 1 : 0; }
+int  g_xfer_fast(void)       { return g_fast; }
 
 /*--- 386 unreal-mode flat GDT (host byte-verifiable) -----------------------*/
 void gxfer_build_flat_gdt(unsigned char *gdt)
@@ -184,4 +185,53 @@ int g_xfer_copy_far(void __far *dst, const void __far *src, uint32_t len)
     (void) dst; (void) src; (void) len;
     return -1;                          /* far pointers are a target concept */
 #endif
+}
+
+/*============================================================================
+ * Fast-path self-test (#64): prove the CPU-native mover before trusting it.
+ * Round-trips a 16-byte pattern conv -> ext(scratch) -> conv via the CPU-native
+ * mover (forced on) and compares. Enables g_fast iff it verifies; otherwise the
+ * INT 15h/87h fallback stays selected. A 16-byte pattern with both A20-line bits
+ * (offset 4 / 0x10) and high bytes set catches a wrap or a stuck-low mover.
+ *============================================================================*/
+static const unsigned char g_selftest_pat[16] = {
+    0x55, 0xAA, 0x01, 0xFE, 0x10, 0xEF, 0x7C, 0x83,
+    0x00, 0xFF, 0x5A, 0xA5, 0x3C, 0xC3, 0x69, 0x96
+};
+
+int g_xfer_self_test(uint32_t scratch_lin)
+{
+    int i, ok;
+
+    if (!(g_flags & GXFER_F_OVER1MB)) { g_fast = 0; return 0; }   /* no >1 MB mover */
+
+#if defined(__WATCOMC__)
+    {
+        /* conventional staging: near->far cast carries DS (small model) */
+        unsigned char back[16];
+        const void __far *pf = (const void __far *) g_selftest_pat;
+        const void __far *bf = (const void __far *) back;
+        uint32_t src_lin  = ((uint32_t) FP_SEG(pf) << 4) + (uint32_t) FP_OFF(pf);
+        uint32_t back_lin = ((uint32_t) FP_SEG(bf) << 4) + (uint32_t) FP_OFF(bf);
+
+        g_fast = 1;
+        ok = (g_xfer_copy_lin(scratch_lin, src_lin, 16UL) == 0);     /* conv -> ext  */
+        if (ok) ok = (g_xfer_copy_lin(back_lin, scratch_lin, 16UL) == 0); /* ext -> conv */
+        if (ok) for (i = 0; i < 16; i++) if (back[i] != g_selftest_pat[i]) { ok = 0; break; }
+    }
+#else
+    {
+        /* host: stage through low model memory, distinct from the scratch */
+        unsigned char *m = gxfer_test_mem();
+        for (i = 0; i < 16; i++) m[0x40 + i] = g_selftest_pat[i];
+
+        g_fast = 1;
+        ok = (g_xfer_copy_lin(scratch_lin, 0x40UL, 16UL) == 0);
+        if (ok) ok = (g_xfer_copy_lin(0x60UL, scratch_lin, 16UL) == 0);
+        if (ok) for (i = 0; i < 16; i++) if (m[0x60 + i] != g_selftest_pat[i]) { ok = 0; break; }
+    }
+#endif
+
+    g_fast = ok ? 1 : 0;                          /* keep fast only if proven */
+    return ok;
 }
