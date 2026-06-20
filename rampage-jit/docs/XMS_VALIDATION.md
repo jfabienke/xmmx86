@@ -1,8 +1,8 @@
 # XMM286 on-86Box validation
 
-_Runs: 2026-06-20 06:02 + 16:04 CEST · 86Box v6.0 (source build) · FreeDOS 1.3 ·
-machine `ami286`, `mem_size=2048` (1 MB extended), `gfxcard=cga`, headless
-(`offscreen`)._
+_Runs: 2026-06-20 06:02 + 16:04 + 17:22 CEST · 86Box v6.0 (source build) ·
+FreeDOS 1.3 · machine `ami286`, `mem_size=2048` (1 MB extended), `gfxcard=cga`,
+headless (`offscreen`)._
 
 Two complementary validations on the emulated 286:
 
@@ -33,8 +33,11 @@ Extended mem  : 1024 KB above 1 MB
   PASS  EMB lock ok
 EMB linear    : 00100000
   PASS  EMB move via INT 15h/87h (conv<->ext)
-  SKIP  LOADALL (no LOADALL.GO; bring-up pending)
-RESULT: 9 passed, 0 failed
+LOADALL gate  : cpu=2 emb=00100000 a20=1
+LOADALL conv->ext ...
+LOADALL ext->conv ...
+  PASS  LOADALL round trip conv<->ext
+RESULT: 10 passed, 0 failed
 ```
 
 **The XMM286 engine is functionally validated on a real 286 environment**, end
@@ -48,6 +51,7 @@ to end:
 | HMA request/release | ✅ |
 | EMB allocate + lock (linear == physical) | ✅ EMB at `0x00100000` |
 | **EMB block move (INT 15h AH=87h) conv↔ext** | ✅ byte-verified round trip |
+| **286 LOADALL block move conv↔ext** | ✅ byte-verified round trip (no fault) |
 
 The block-move data path works through the **correctness-first** (INT 15h/87h)
 mover — a conventional→extended→conventional round trip verified byte-for-byte.
@@ -92,17 +96,40 @@ Two driver-specific points worth recording:
   driver is correct; the handle legitimately sits above the base. (`xmscheck`,
   run before any client allocates, still sees the pristine `0x100000`.)
 
-## LOADALL fast path: bring-up pending
+## LOADALL fast path: validated
 
-The 286 LOADALL round trip is **gated behind `A:\LOADALL.GO`** (absent by
-default) because the bring-up-draft executor (`loadall.asm`) currently
-triple-faults the 286 and resets it (the run stops exactly at
-`LOADALL conv->ext ...`). The exact 286 LOADALL buffer layout
-(descriptor-cache vs GDTR/IDTR formats), the SS:SP/resume handling, and NMI/IDTR
-safety still need shaking out against the reference on 86Box. The portable
-INT 15h/87h fallback covers the data path in the meantime, so the XMM is
-functional without it; LOADALL remains the optional speed/ethos path (and the
-shared core for the DMA packet primitives, #64).
+The 286 LOADALL block move now **executes correctly on 86Box** — a
+conventional→extended→conventional round trip via `0F 05`, byte-verified, with
+DOS continuing normally afterward (so the CS:IP resume, SS:SP preservation, and
+IDT restore are all sound). It is still **gated behind `A:\LOADALL.GO`** so the
+default run stays decoupled from the fast path; create the sentinel to exercise
+it.
+
+The bring-up draft triple-faulted; three bugs were found and fixed against the
+86Box `opLOADALL` reader (the de-facto reference), all now reflected in
+`xms_loadall.h` + `loadall.asm`:
+
+1. **Buffer layout was shifted −6 from FLAGS onward.** The draft used a layout
+   variant with FLAGS at `+0x12`/IP at `+0x14`; the real 286 (and 86Box) put
+   **TR sel `+0x16`, FLAGS `+0x18`, IP `+0x1A`**, the GP/seg block at
+   `+0x1E..+0x34`, and the descriptor caches at `+0x36..+0x60`. LOADALL was
+   reading IP/CS/SS from garbage → triple fault.
+2. **GDT/IDT byte order.** The draft did `SGDT`/`SIDT` straight into the buffer,
+   but `SGDT` stores `[limit, base]` while LOADALL reads `[base, limit]`. They
+   are now written in LOADALL order, and the **IDT is forced to the real-mode
+   IVT (base 0, limit 0x3FF)** so the post-LOADALL `sti` keeps using real-mode
+   vectors.
+3. **Physical 0x800 (DOS-owned) was clobbered.** The 102 bytes at the fixed
+   LOADALL buffer address are now saved before and restored after the move.
+
+A20 note: INT 15h/87h leaves A20 indeterminate (often off), so the harness
+re-enables A20 in the LOADALL gate and prints the gate state
+(`cpu=2 emb=00100000 a20=1`) before attempting the move.
+
+The portable INT 15h/87h mover remains the **default** (`g_xfer` `g_fast=0`);
+LOADALL is the validated 286 speed path, ready to enable (and the shared core
+for the DMA packet primitives, #64). The 386 unreal-mode mover is the remaining
+execution-unvalidated path before `g_fast` flips on globally.
 
 ## Harness notes
 

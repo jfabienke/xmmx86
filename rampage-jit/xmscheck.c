@@ -134,8 +134,15 @@ int main(void)
     {
         FILE *g = fopen("LOADALL.GO", "r");
         if (g) {
+            int a20;
             fclose(g);
-            if (cpu == CPU_286 && emb_lin != 0UL && xms_a20_query() == 1) {
+            /* INT 15h/87h leaves A20 indeterminate (often off); force it on. */
+            err = 0;
+            xms_a20_local_enable(&err);
+            a20 = xms_a20_query();
+            sprintf(line, "LOADALL gate  : cpu=%d emb=%08lX a20=%d\r\n", cpu, emb_lin, a20);
+            emit(line);
+            if (cpu == CPU_286 && emb_lin != 0UL && a20 == 1) {
                 for (i = 0; i < 64; i++) src[i] = (unsigned char)(0x80 + i);
                 memset(dst, 0, sizeof dst);
                 emit("LOADALL conv->ext ...\r\n");
