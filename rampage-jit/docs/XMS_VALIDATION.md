@@ -1,8 +1,12 @@
-# XMM286 on-86Box validation
+# XMM286 emulator validation (86Box + QEMU)
 
-_Runs: 2026-06-20 06:02 + 16:04 + 17:22 CEST · 86Box v6.0 (source build) ·
+_86Box runs: 2026-06-20 06:02 + 16:04 + 17:22 CEST · 86Box v6.0 (source build) ·
 FreeDOS 1.3 · machine `ami286`, `mem_size=2048` (1 MB extended), `gfxcard=cga`,
 headless (`offscreen`)._
+
+_QEMU run: 2026-06-20 17:44 CEST · qemu-system-i386 10.2.0 (TCG) · FreeDOS 1.3 ·
+`-m 16` (15 MB extended) · headless — used for the 386 unreal-mode path, since
+no 386 machine ROM is available for 86Box here (only `ami286`)._
 
 Two complementary validations on the emulated 286:
 
@@ -52,6 +56,7 @@ to end:
 | EMB allocate + lock (linear == physical) | ✅ EMB at `0x00100000` |
 | **EMB block move (INT 15h AH=87h) conv↔ext** | ✅ byte-verified round trip |
 | **286 LOADALL block move conv↔ext** | ✅ byte-verified round trip (no fault) |
+| **386 unreal-mode block move conv↔ext** | ✅ byte-verified round trip (QEMU) |
 
 The block-move data path works through the **correctness-first** (INT 15h/87h)
 mover — a conventional→extended→conventional round trip verified byte-for-byte.
@@ -128,8 +133,38 @@ re-enables A20 in the LOADALL gate and prints the gate state
 
 The portable INT 15h/87h mover remains the **default** (`g_xfer` `g_fast=0`);
 LOADALL is the validated 286 speed path, ready to enable (and the shared core
-for the DMA packet primitives, #64). The 386 unreal-mode mover is the remaining
-execution-unvalidated path before `g_fast` flips on globally.
+for the DMA packet primitives, #64).
+
+## 386 unreal-mode fast path: validated (QEMU)
+
+The 386 unreal-mode mover (`unreal.asm` / `g_xfer_unreal`) is validated through
+the **full `g_xfer` dispatch** on a 386-class CPU (QEMU i386): `xmscheck` flips
+`g_xfer_set_fast(1)`, so `g_xfer_copy_lin` routes 386+ to the unreal backend,
+and the conventional→extended→conventional round trip is byte-verified.
+
+```
+CPU type      : 3 (2=286, 3=386)
+...
+UNREAL gate   : cpu=3 emb=00100000 a20=1
+UNREAL conv->ext ...
+UNREAL ext->conv ...
+  PASS  UNREAL round trip conv<->ext
+RESULT: 10 passed, 0 failed
+```
+
+This exercises the whole path: a plain CR0.PE toggle (no KBC reset), an `lgdt`
+of the flat 4 GB-limit data descriptor, loading DS/ES under PE, dropping back to
+real mode **without reloading them** so the 4 GB limit persists ("unreal mode"),
+then `a32 rep movsd`/`movsb` between 32-bit linear addresses (base 0). DOS
+continues normally afterward, so the unreal→real transition is clean. A20 is
+forced on in the gate (as for LOADALL). Gated behind `A:\UNREAL.GO`.
+
+**Both CPU-native fast movers are now validated** — 286 LOADALL (86Box) and 386
+unreal (QEMU). The remaining `g_fast` work (#64) is a *runtime* self-test: at
+init, attempt a small round trip through the CPU-native mover and verify it
+byte-for-byte; enable `g_fast` only if it passes, else keep the INT 15h/87h
+fallback. That proves the fast path *on each machine* rather than trusting a
+compile-time default.
 
 ## Harness notes
 

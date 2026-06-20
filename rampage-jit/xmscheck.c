@@ -20,6 +20,7 @@
 #include "xms.h"
 #include "xms_loadall.h"
 #include "ext_mem.h"
+#include "gxfer.h"
 
 #define RESULT_FILE "RESULT.TXT"
 
@@ -155,6 +156,36 @@ int main(void)
             }
         } else {
             emit("SKIP LOADALL (no LOADALL.GO; bring-up pending)\r\n");
+        }
+    }
+
+    /* 386 unreal-mode round trip -- gated behind A:\UNREAL.GO. Routes through
+     * the g_xfer dispatch with fast mode on, so 386+ selects the unreal mover. */
+    {
+        FILE *u = fopen("UNREAL.GO", "r");
+        if (u) {
+            int a20;
+            fclose(u);
+            err = 0;
+            xms_a20_local_enable(&err);
+            a20 = xms_a20_query();
+            sprintf(line, "UNREAL gate   : cpu=%d emb=%08lX a20=%d\r\n", cpu, emb_lin, a20);
+            emit(line);
+            if (cpu == CPU_386 && emb_lin != 0UL && a20 == 1) {
+                g_xfer_set_fast(1);             /* 386+ -> unreal-mode rep movsd */
+                for (i = 0; i < 64; i++) src[i] = (unsigned char)(0xC0 + i);
+                memset(dst, 0, sizeof dst);
+                emit("UNREAL conv->ext ...\r\n");
+                g_xfer_copy_lin(emb_lin, lin_of((void __far *) src), 64UL);
+                emit("UNREAL ext->conv ...\r\n");
+                g_xfer_copy_lin(lin_of((void __far *) dst), emb_lin, 64UL);
+                g_xfer_set_fast(0);
+                ok = 1;
+                for (i = 0; i < 64; i++) if (dst[i] != (unsigned char)(0xC0 + i)) ok = 0;
+                ck("UNREAL round trip conv<->ext", ok);
+            }
+        } else {
+            emit("SKIP UNREAL (no UNREAL.GO; 386-only fast path)\r\n");
         }
     }
 

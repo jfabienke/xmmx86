@@ -9,8 +9,11 @@
 ; then `a32 rep movsd` copies between 32-bit linear addresses (DS/ES base 0).
 ; A20 must already be enabled for >1 MB (the A20 manager guarantees it).
 ;
-; !! BRING-UP DRAFT -- validated on a 386 86Box machine; the host-tested g_xfer
-; !! model + the flat-GDT byte builder (gxfer.c) are the verified spec.
+; Validated on a 386-class CPU (QEMU i386) through the full g_xfer dispatch: a
+; conventional<->extended round trip is byte-verified, with DOS continuing
+; normally after the unreal->real transition (xmscheck, gated behind UNREAL.GO).
+; The host-tested g_xfer model + the flat-GDT byte builder (gxfer.c) are the
+; companion verified spec.
 ;
 ; Build: nasm -f obj unreal.asm   (Open Watcom small model; watcall: op in AX)
 ;============================================================================
