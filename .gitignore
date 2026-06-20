@@ -13,6 +13,9 @@ AST SuperPak software - Version 6/
 *.EXE
 *.com
 *.COM
+*.sys
+*.SYS
+*.bin
 *.map
 *.err
 *.lst

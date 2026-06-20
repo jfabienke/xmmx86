@@ -10,9 +10,9 @@
 ;
 ; Single segment (dosseg raw-bin merge => CS=DS=DGROUP, header at offset 0). The
 ; engine is small model, which REQUIRES SS=DS, so both the init and the entry
-; point switch to a private driver stack (SS=DS=CS) around the C calls --
-; otherwise &local pointers (SS-relative) are dereferenced DS-relative -> garbage.
-; Everything is kept resident (no transient split) for bring-up simplicity.
+; point switch to a private driver stack (SS=DS=CS) around the C calls -- and
+; the entry point restores the caller's DS/ES/SS:SP before returning (an XMS
+; call must preserve them). Everything is kept resident for bring-up simplicity.
 ;
 ; Build: nasm -f obj xmm286.asm ; wlink op dosseg format raw bin library clibs.
 ; Watcom register calling => C symbols carry a trailing underscore.
@@ -39,7 +39,7 @@ header:
         db      'XMSXXXX0'              ; device name (8 bytes)
 
 ;----------------------------------------------------------------------------
-; Resident data (in _TEXT, before _edata -- not touched by the BSS-zero)
+; Resident data
 ;----------------------------------------------------------------------------
 rh_off  dw      0                       ; request-header offset (from strategy)
 rh_seg  dw      0                       ; request-header segment
@@ -79,7 +79,8 @@ interrupt:
         retf
 
 ;----------------------------------------------------------------------------
-; INT 2Fh hook: AX=4300h -> AL=80h (installed); AX=4310h -> ES:BX = entry.
+; INT 2Fh hook: AX=4300h -> AL=80h (installed); AX=4310h -> ES:BX = entry;
+; everything else chains to the previous handler.
 ;----------------------------------------------------------------------------
 int2f_handler:
         cmp     ax, 4300h
@@ -98,8 +99,9 @@ int2f_handler:
 
 ;----------------------------------------------------------------------------
 ; XMS entry point (far-called by clients): AH = function.
-; Save regs -> switch to driver stack (SS=DS=CS) -> xms_dispatch(&g_regs) ->
-; restore caller stack -> load results -> retf.
+; Save regs -> private stack (SS=DS=CS) -> xms_dispatch(&g_regs) -> restore the
+; caller's stack AND DS/ES -> load the result regs -> retf. An XMS call must
+; preserve the caller's DS/ES/SS:SP (only AX/BX/CX/DX/SI/DI carry results).
 ;----------------------------------------------------------------------------
 xms_entry:
         mov     [cs:g_regs+0], ax
@@ -135,6 +137,8 @@ xms_entry:
         mov     dx, [cs:g_regs+6]
         mov     si, [cs:g_regs+8]
         mov     di, [cs:g_regs+10]
+        mov     es, [cs:g_regs+14]      ; restore caller ES (preserved across the call)
+        mov     ds, [cs:g_regs+12]      ; restore caller DS (last: reads above used CS:)
         retf
 
 ;----------------------------------------------------------------------------
@@ -165,11 +169,9 @@ do_init:
         mov     sp, drv_stack_top
         sti
         mov     ds, ax
-%ifndef NO_C_INIT
         xor     ax, ax                  ; xms_driver_init(0 /*hmamin*/, 32 /*nh*/)
         mov     dx, 32
         call    xms_driver_init_
-%endif
         cli
         mov     ss, [cs:save_ss]
         mov     sp, [cs:save_sp]
