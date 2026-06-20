@@ -131,6 +131,25 @@ jit.obj : jit.c rampage.h
 driver.obj : driver.asm
 	$(AS) -f obj driver.asm -o driver.obj
 
+# ---- XMM286.SYS resident device driver + INT 2Fh client validator ----
+# Built as a single-segment raw binary (dosseg merge => CS=DS=DGROUP, device
+# header at offset 0). WIP: builds clean; the resident init stack-switch has a
+# bug under interactive debug -- the standalone engine is validated (xmscheck).
+xmm286.sys : xmm286.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj ext_mem.obj mm_provider.obj ck_io.obj
+	$(LINK) op quiet,dosseg format raw bin name xmm286.sys libpath $(%WATCOM)/lib286/dos library clibs file xmm286.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,ext_mem.obj,mm_provider.obj,ck_io.obj
+
+xmm286.obj : xmm286.asm
+	$(AS) -f obj xmm286.asm -o xmm286.obj
+
+xmsload.exe : xmsload.obj xmscli.obj
+	$(LINK) name xmsload.exe system dos op quiet file xmsload.obj,xmscli.obj
+
+xmsload.obj : xmsload.c xms.h
+	$(CC) $(CFLAGS) -fo=xmsload.obj xmsload.c
+
+xmscli.obj : xmscli.asm
+	$(AS) -f obj xmscli.asm -o xmscli.obj
+
 clean : .SYMBOLIC
 	-del *.obj
 	-del test.exe
