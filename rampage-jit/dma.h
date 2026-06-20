@@ -77,8 +77,10 @@
 typedef struct {
     uint32_t min_phys;     /* lowest acceptable physical base (usually 0)         */
     uint32_t max_phys;     /* highest byte + 1; DMA_ISA_MAX_PHYS for ISA masters  */
+    uint16_t len;          /* requested length in bytes (1 .. 65535)             */
     uint16_t alignment;    /* base alignment, power of two (2 / 4 / 16 / 256 ...) */
-    uint16_t boundary;     /* must not cross this byte boundary (0 = none)        */
+    uint32_t boundary;     /* must not cross this byte boundary, 0=none (64 KB =  */
+                           /*   0x10000 needs 32 bits -- the classic ISA boundary)*/
     uint16_t flags;        /* DMA_F_*                                             */
     uint16_t pool;         /* DMA_POOL_*                                          */
 } dma_constraints_t;
@@ -89,7 +91,7 @@ typedef struct {
     uint32_t phys;         /* physical base (< max_phys, alignment honored)       */
     uint16_t len;          /* usable length in bytes                              */
     uint16_t align;        /* alignment actually applied                          */
-    uint16_t boundary;     /* boundary actually honored (0 = none)                */
+    uint32_t boundary;     /* boundary actually honored (0 = none)                */
     uint16_t flags;        /* DMA_F_*                                             */
     uint16_t handle;       /* opaque allocator handle (for dma_free)              */
     uint16_t pool;         /* DMA_POOL_*                                          */
@@ -112,10 +114,13 @@ typedef struct {
  * ABI (declarations only -- implemented in dma_alloc.c / xmem.c later)
  *============================================================================*/
 
-/*--- allocator: reserve XDMABUF out-of-band from the XMS pool at init -------*/
-int  dma_pool_init(void);                                  /* reserve pools; 0 = ok */
-int  dma_alloc(const dma_constraints_t *c, dma_xmem_buf_t *out);
-int  dma_free(const dma_xmem_buf_t *buf);
+/*--- allocator: reserve XDMABUF out-of-band from the XMS pool at init -------
+ * The caller reserves [base_phys, base_phys+size_bytes) BEFORE the extended
+ * pool is published to XMS, then hands those bounds here. */
+int           dma_pool_init(unsigned long base_phys, unsigned long size_bytes); /* 0 = ok */
+unsigned long dma_pool_free(void);                         /* total free bytes in the pool */
+int           dma_alloc(const dma_constraints_t *c, dma_xmem_buf_t *out);  /* 0 = ok, -1 = no fit */
+int           dma_free(const dma_xmem_buf_t *buf);         /* 0 = ok, -1 = unknown handle */
 
 /*--- CPU-side coherency hooks (no-op on cacheless 286; nc_set on cached) ----*/
 void dma_sync_for_device(const dma_xmem_buf_t *buf, int direction);
