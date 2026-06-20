@@ -58,6 +58,9 @@ unsigned int xms_umb_largest(void)
 }
 
 /*--- API -------------------------------------------------------------------*/
+#if defined(__WATCOMC__)
+#pragma code_seg ("_ITEXT", "ITEXT")    /* copydown (#66): init-only */
+#endif
 int xms_umb_init(const xms_umb_region_t *regions, int n)
 {
     int i;
@@ -68,6 +71,9 @@ int xms_umb_init(const xms_umb_region_t *regions, int n)
     }
     return 1;
 }
+#if defined(__WATCOMC__)
+#pragma code_seg ("_TEXT", "CODE")
+#endif
 
 int xms_umb_request(unsigned int size_para, unsigned int *seg,
                     unsigned int *actual_para, unsigned char *err)

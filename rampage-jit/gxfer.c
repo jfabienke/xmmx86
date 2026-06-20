@@ -26,6 +26,9 @@ void g_xfer_set_fast(int on) { g_fast = on ? 1 : 0; }
 int  g_xfer_fast(void)       { return g_fast; }
 
 /*--- 386 unreal-mode flat GDT (host byte-verifiable) -----------------------*/
+#if defined(__WATCOMC__)
+#pragma code_seg ("_ITEXT", "ITEXT")    /* copydown (#66): host-test helper, unused at runtime */
+#endif
 void gxfer_build_flat_gdt(unsigned char *gdt)
 {
     int i;
@@ -39,6 +42,9 @@ void gxfer_build_flat_gdt(unsigned char *gdt)
     gdt[14] = 0xCF;                        /* G=1, D/B=1 | limit 16-19 = F      */
     gdt[15] = 0x00;                        /* base 24-31                       */
 }
+#if defined(__WATCOMC__)
+#pragma code_seg ("_TEXT", "CODE")
+#endif
 
 /*============================================================================
  * Backend copy
@@ -154,6 +160,9 @@ static int backend_copy(uint32_t dst, uint32_t src, uint32_t len)
 /*============================================================================
  * Public API
  *============================================================================*/
+#if defined(__WATCOMC__)
+#pragma code_seg ("_ITEXT", "ITEXT")    /* copydown (#66): init-only */
+#endif
 int g_xfer_init(gxfer_caps_t *caps)
 {
     g_cpu = detect_cpu();
@@ -165,6 +174,9 @@ int g_xfer_init(gxfer_caps_t *caps)
     if (caps) { caps->cpu = g_cpu; caps->flags = g_flags; caps->name = g_name; }
     return 0;
 }
+#if defined(__WATCOMC__)
+#pragma code_seg ("_TEXT", "CODE")
+#endif
 
 int g_xfer_copy_lin(uint32_t dst_lin, uint32_t src_lin, uint32_t len)
 {
