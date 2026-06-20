@@ -12,10 +12,13 @@
  * is host byte-verifiable; the actual LOADALL execution + the CPU/LOADALL probe
  * (loadall.asm) is real-mode-only and is validated on 86Box at packaging.
  *
- * Buffer layout per the documented 286 LOADALL format (Robert Collins). Each
- * 6-byte descriptor-cache entry: base[0:15] (word), base[16:23] (byte), access
- * (byte), limit (word). MUST be confirmed against the reference during 86Box
- * bring-up.
+ * Buffer layout per the Intel 286 LOADALL format, confirmed byte-for-byte
+ * against the 86Box `opLOADALL` reader (src/cpu/x86_ops_misc.h): the 102-byte
+ * block sits at physical 0x800 with MSW at +0x06, TR sel +0x16, FLAGS +0x18,
+ * IP +0x1A, the GP/segment block +0x1E..+0x34, and the descriptor caches
+ * +0x36 (ES) .. +0x60 (TR). Each 6-byte cache entry: base[0:15] (word),
+ * base[16:23] (byte), access (byte), limit (word) -- and GDT/IDT use the same
+ * layout with the access byte unused (limit still at +4).
  *============================================================================*/
 
 #ifndef XMS_LOADALL_H
@@ -25,21 +28,30 @@
 #define LOADALL_BUF_SIZE     102
 
 #define LOADALL_OFF_MSW      0x06
-#define LOADALL_OFF_FLAGS    0x12
-#define LOADALL_OFF_IP       0x14
-#define LOADALL_OFF_DS       0x18
-#define LOADALL_OFF_SS       0x1A
-#define LOADALL_OFF_CS       0x1C
-#define LOADALL_OFF_ES       0x1E
-#define LOADALL_OFF_DI       0x20
-#define LOADALL_OFF_SI       0x22
-#define LOADALL_OFF_BP       0x24
-#define LOADALL_OFF_SP       0x26
-#define LOADALL_OFF_CX       0x2C
-#define LOADALL_OFF_ES_DESC  0x30   /* ES descriptor cache (6 bytes) */
-#define LOADALL_OFF_CS_DESC  0x36
-#define LOADALL_OFF_SS_DESC  0x3C
-#define LOADALL_OFF_DS_DESC  0x42
+#define LOADALL_OFF_TR       0x16   /* TR selector                              */
+#define LOADALL_OFF_FLAGS    0x18
+#define LOADALL_OFF_IP       0x1A
+#define LOADALL_OFF_LDT      0x1C   /* LDT selector                             */
+#define LOADALL_OFF_DS       0x1E
+#define LOADALL_OFF_SS       0x20
+#define LOADALL_OFF_CS       0x22
+#define LOADALL_OFF_ES       0x24
+#define LOADALL_OFF_DI       0x26
+#define LOADALL_OFF_SI       0x28
+#define LOADALL_OFF_BP       0x2A
+#define LOADALL_OFF_SP       0x2C
+#define LOADALL_OFF_BX       0x2E
+#define LOADALL_OFF_DX       0x30
+#define LOADALL_OFF_CX       0x32
+#define LOADALL_OFF_AX       0x34
+#define LOADALL_OFF_ES_DESC  0x36   /* ES descriptor cache (6 bytes)            */
+#define LOADALL_OFF_CS_DESC  0x3C
+#define LOADALL_OFF_SS_DESC  0x42
+#define LOADALL_OFF_DS_DESC  0x48
+#define LOADALL_OFF_GDT      0x4E   /* GDTR: base24 + limit (access byte unused) */
+#define LOADALL_OFF_LDT_DESC 0x54
+#define LOADALL_OFF_IDT      0x5A   /* IDTR: base24 + limit (access byte unused) */
+#define LOADALL_OFF_TR_DESC  0x60
 
 #define LOADALL_ACCESS_DATA  0x93   /* present, ring 0, data, writable          */
 #define LOADALL_ACCESS_CODE  0x9B   /* present, ring 0, code, readable           */
