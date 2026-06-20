@@ -69,8 +69,19 @@ void xms_a20_init(void)
 /*--- apply the desired line state ------------------------------------------*/
 static int a20_desired(void) { return (g_global || g_local > 0) ? 1 : 0; }
 
+#if defined(__WATCOMC__)
+extern int running_high(void);          /* ckhigh.asm: CS >= 0xA000 */
+#endif
+
 static int a20_apply(int on)
 {
+#if defined(__WATCOMC__)
+    /* When the engine is relocated into the HMA it executes from FFFF:xxxx, so
+     * A20 must stay on -- physically dropping it would unmap our own code. The
+     * ref-count is still tracked (Query reflects it); only the physical disable
+     * is suppressed. */
+    if (!on && running_high()) return HAL_OK;
+#endif
     if (!g_raw_set) xms_a20_select(XMS_A20_AUTO);
     return g_raw_set ? g_raw_set(on) : HAL_ERR_UNSUP;
 }
