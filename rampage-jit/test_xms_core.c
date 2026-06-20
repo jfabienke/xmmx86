@@ -123,9 +123,27 @@ int main(void)
     r = call(XMS_FN_FREE, 0, 999u);
     check("free bad handle -> 0xA2",        r.ax == 0 && BL(r) == XMS_ERR_INVALID_HANDLE);
 
+    printf("\n[UMB via dispatcher]\n");
+    {
+        xms_umb_region_t reg;
+        reg.seg = 0xD000u; reg.size_para = 0x400u;    /* one reclaimed 16 KB block */
+        xms_umb_init(&reg, 1);
+    }
+    r = call(XMS_FN_REQUEST_UMB, 0, 0x0100u);         /* request 256 paragraphs (4 KB) */
+    check("request UMB -> AX=1",            r.ax == 1 && BL(r) == 0);
+    check("  segment in BX == 0xD000",      r.bx == 0xD000u);
+    check("  granted paras in DX == 0x100", r.dx == 0x0100u);
+    {
+        unsigned int umb_seg = 0xD000u;
+        r = call(XMS_FN_RELEASE_UMB, 0, umb_seg);
+        check("release UMB -> AX=1",        r.ax == 1);
+    }
+    r = call(XMS_FN_REQUEST_UMB, 0, 0x9999u);         /* larger than available */
+    check("oversize UMB -> 0xB0 + largest", r.ax == 0 && BL(r) == XMS_ERR_UMB_SMALLER && r.dx == 0x0400u);
+
     printf("\n[unimplemented function]\n");
-    r = call(XMS_FN_REQUEST_UMB, 0, 0);
-    check("UMB (not wired) -> 0x80",        r.ax == 0 && BL(r) == XMS_ERR_NOT_IMPL);
+    r = call(XMS_FN_QUERY_FREE_ANY, 0, 0);            /* 3.0 super-fn, not wired */
+    check("super-fn 88h -> 0x80",           r.ax == 0 && BL(r) == XMS_ERR_NOT_IMPL);
 
     printf("\n--------------------------------------------\n");
     printf("XMS dispatcher host tests: %d passed, %d failed\n", g_pass, g_fail);

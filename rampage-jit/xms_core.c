@@ -148,9 +148,29 @@ void xms_dispatch(xms_regs_t *r)
         ok_fail(r, ok, err);
         break;
 
+    case XMS_FN_REQUEST_UMB: {
+        unsigned int seg = 0, actual = 0;
+        ok = xms_umb_request(r->dx, &seg, &actual, &err);   /* DX = size in paragraphs */
+        if (ok) { r->ax = 1; set_bl(r, 0); r->bx = seg; r->dx = actual; }
+        else    { r->ax = 0; set_bl(r, err); r->dx = actual; }  /* 0xB0: DX = largest */
+        break;
+    }
+
+    case XMS_FN_RELEASE_UMB:
+        ok = xms_umb_release(r->dx, &err);                  /* DX = UMB segment */
+        ok_fail(r, ok, err);
+        break;
+
+    case XMS_FN_REALLOC_UMB: {
+        unsigned int seg = r->dx, newp = r->bx;             /* DX = seg, BX = new paras */
+        ok = xms_umb_realloc(seg, newp, &err);
+        if (ok) { r->ax = 1; set_bl(r, 0); r->bx = seg; r->dx = newp; }
+        else    { r->ax = 0; set_bl(r, err); }
+        break;
+    }
+
     default:
-        /* UMB (10h-12h) and the XMS 3.0 super-functions (88h/89h/8Eh/8Fh) are
-         * not wired yet -- see tasks #59 / #61. */
+        /* the XMS 3.0 super-functions (88h/89h/8Eh/8Fh) are not wired yet -- #61 */
         r->ax = 0;
         set_bl(r, XMS_ERR_NOT_IMPL);
         break;
@@ -176,6 +196,10 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
 
     if (kb > 0UL) xms_emb_init(ext_mem_base_kb(), kb, num_handles);
     else          xms_emb_init(1024UL, 0UL, num_handles);
+
+    /* UMBs start empty; the resident driver calls xms_umb_setup_from_uma()
+     * after a UMB-capable provider is registered (see xms_umb_uma.c). */
+    xms_umb_init(0, 0);
 
     return 1;
 }
