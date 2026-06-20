@@ -111,3 +111,19 @@ if command -v nasm >/dev/null 2>&1; then
 else
     echo "loadall.asm: skipped (nasm not on PATH)"
 fi
+
+echo
+echo "### g_xfer transfer substrate test ###"
+T13="$(mktemp -t rampage_gxfer_test.XXXXXX)"
+"$CC" -Wall -Wextra -std=c89 -o "$T13" gxfer.c test_gxfer.c
+"$T13"
+rm -f "$T13"
+
+echo
+echo "### unreal mover (NASM assemble check) ###"
+if command -v nasm >/dev/null 2>&1; then
+    nasm -f obj unreal.asm -o /tmp/rampage_unreal.obj && echo "unreal.asm: assembles OK"
+    rm -f /tmp/rampage_unreal.obj
+else
+    echo "unreal.asm: skipped (nasm not on PATH)"
+fi

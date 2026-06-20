@@ -1,0 +1,79 @@
+/*============================================================================
+ * gxfer.h - g_xfer: the CPU-dispatched extended-memory transfer substrate
+ *
+ * One boring, testable abstraction beneath every mover in the project: the EMB
+ * Move (0Bh), the DMA packet primitives, and (later) the self-relocation copy.
+ * g_xfer_init() detects the CPU once and selects a backend; the copy calls then
+ * route to it. This is the JIT-the-exact-primitive thesis at the mover level.
+ *
+ *   8086/8088  -> segmented real-mode copy (conventional only; no >1 MB path)
+ *   80286      -> 286 LOADALL (hidden descriptor base >1 MB) + INT 15h/87h
+ *   80386+     -> unreal-mode rep movsd (flat 4 GB-limit segment, 32-bit offs)
+ *
+ * Contract: copies arbitrary byte counts; >64 KB single transfers need a 386+
+ * backend (GXFER_F_OVER64K); reaching >1 MB needs GXFER_F_OVER1MB; forward
+ * semantics only (no overlap promise unless a caller adds one); never leaves the
+ * CPU in a protected/unreal transitional state after return.
+ *
+ * Host-buildable: the linear core runs over a model memory array so the verifier
+ * exercises every length/boundary case off-target; the 386/286 execution asm is
+ * validated on 86Box.
+ *============================================================================*/
+
+#ifndef GXFER_H
+#define GXFER_H
+
+#include <stdint.h>
+
+#if !defined(__WATCOMC__)
+#  ifndef __far
+#    define __far
+#  endif
+#endif
+
+typedef enum {
+    GXFER_CPU_8086     = 0,
+    GXFER_CPU_286      = 2,
+    GXFER_CPU_386_PLUS = 3
+} gxfer_cpu_t;
+
+/* caps.flags */
+#define GXFER_F_OVER1MB  0x0001u   /* backend can reach extended memory (>1 MB) */
+#define GXFER_F_OVER64K  0x0002u   /* backend handles a single >64 KB transfer  */
+
+typedef struct {
+    gxfer_cpu_t cpu;
+    unsigned    flags;
+    const char *name;              /* "segmented" / "loadall" / "unreal" */
+} gxfer_caps_t;
+
+/* a linear transfer descriptor (passed to the asm backends) */
+typedef struct {
+    uint32_t dst;                  /* destination linear address */
+    uint32_t src;                  /* source linear address      */
+    uint32_t len;                  /* byte count                 */
+} gxfer_op_t;
+
+/* Detect the CPU, pick the backend, fill caps. Returns 0 on success. */
+int g_xfer_init(gxfer_caps_t *caps);
+
+/* Linear-address core (0..16 MB on a 286, 0..4 GB on a 386): the substrate the
+ * EMB Move and DMA primitives sit on. Returns 0 on success, -1 on a constraint
+ * the selected backend can't meet (e.g. >1 MB on an 8086). */
+int g_xfer_copy_lin(uint32_t dst_lin, uint32_t src_lin, uint32_t len);
+
+/* Far-pointer convenience (conventional / HMA): seg:off -> linear, then core. */
+int g_xfer_copy_far(void __far *dst, const void __far *src, uint32_t len);
+
+/* 386 unreal-mode GDT builder (host byte-verifiable): null descriptor at [0..7]
+ * + one flat 4 GB-limit (G=1) ring-0 data descriptor at [8..15]. */
+void gxfer_build_flat_gdt(unsigned char *gdt);
+
+#if !defined(__WATCOMC__)
+/* host verifier hooks: force the CPU tier and reach the model memory */
+void           gxfer_test_force_cpu(gxfer_cpu_t cpu);
+unsigned char *gxfer_test_mem(void);
+uint32_t       gxfer_test_mem_size(void);
+#endif
+
+#endif /* GXFER_H */
