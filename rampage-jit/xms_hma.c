@@ -14,12 +14,18 @@ static int          g_hma_exists = 0;
 static int          g_hma_alloc  = 0;
 static unsigned int g_hmamin_kb  = XMS_DEFAULT_HMAMIN_KB;
 
+#if defined(__WATCOMC__)
+#pragma code_seg ("_ITEXT", "ITEXT")    /* copydown (#66): init-only */
+#endif
 void xms_hma_init(unsigned int hmamin_kb, int hma_exists)
 {
     g_hmamin_kb  = hmamin_kb;
     g_hma_exists = hma_exists ? 1 : 0;
     g_hma_alloc  = 0;
 }
+#if defined(__WATCOMC__)
+#pragma code_seg ("_TEXT", "CODE")
+#endif
 
 int          xms_hma_exists(void) { return g_hma_exists; }
 int          xms_hma_in_use(void) { return g_hma_alloc; }

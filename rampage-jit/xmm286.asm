@@ -21,12 +21,21 @@
         cpu 286
 
         segment _TEXT public align=1 class=CODE use16
-        group DGROUP _TEXT
+;----------------------------------------------------------------------------
+; Copydown split (#66): resident code/data/BSS live in _TEXT/_DATA/_BSS; the
+; init-only code lives in the _ITEXT segment, which is ordered LAST (after _BSS)
+; so the driver reports its resident end at init_base and DOS reclaims _ITEXT.
+; All segments share DGROUP (single segment, CS=DS=DGROUP at offset 0), so the
+; init code runs at the same CS as the resident code -- it is simply discarded
+; after INIT returns. The link ORDER directive forces _ITEXT after _BSS, which
+; also makes wlink emit _BSS into the raw image as zeros (so it need not be
+; zeroed at runtime, though INIT still does for safety).
+;----------------------------------------------------------------------------
+        group DGROUP _TEXT _ITEXT
 
         extern xms_driver_init_         ; int  xms_driver_init(unsigned hmamin, unsigned nh)
         extern xms_dispatch_            ; void xms_dispatch(xms_regs_t *r)
         extern _edata                   ; end of initialised data (= start of BSS)
-        extern _end                     ; end of DGROUP (= end of BSS)
 
 ;----------------------------------------------------------------------------
 ; Device header (must be at offset 0 of the loaded image)
@@ -142,18 +151,34 @@ xms_entry:
         retf
 
 ;----------------------------------------------------------------------------
-; do_init: zero BSS, init the managers (on a private stack, SS=DS=CS, as the
-; small-model C requires), then hook INT 2Fh + report the resident end on the
-; DOS init stack (DOS init services dislike a switched stack).
+; Private driver stack (RESIDENT: used by xms_entry at runtime). Kept in _TEXT
+; so drv_stack_top is a DGROUP offset that matches SS=DS=CS -- no `wrt`.
+;----------------------------------------------------------------------------
+        align   2
+drv_stack:      times 1024 db 0
+drv_stack_top:
+
+;============================================================================
+; Init-only code (_ITEXT) -- ordered LAST (after _BSS) and reclaimed by DOS
+; after INIT returns. init_base is the resident end reported to DOS. This code
+; runs at CS=DGROUP like everything else; it is simply discarded afterwards.
+;============================================================================
+        segment _ITEXT public align=2 class=ITEXT use16
+init_base:
+
+;----------------------------------------------------------------------------
+; do_init: zero resident BSS, init the managers (on a private stack, SS=DS=CS,
+; as the small-model C requires), then hook INT 2Fh + report the resident end
+; (init_base) on the DOS init stack (DOS init services dislike a switched stack).
 ;----------------------------------------------------------------------------
 do_init:
-        ; zero BSS [_edata, _end)  (DS=CS already; on the DOS stack)
+        ; zero resident BSS [_edata, init_base)  (DS=CS already; on the DOS stack)
         push    es
         push    di
         mov     ax, cs
         mov     es, ax
         mov     di, _edata
-        mov     cx, _end
+        mov     cx, init_base
         sub     cx, di
         xor     al, al
         rep     stosb
@@ -192,16 +217,8 @@ do_init:
         int     21h
         pop     ds
 
-        ; report resident size: keep the whole DGROUP (code + data + BSS)
+        ; report resident end = init_base: DOS reclaims _ITEXT (this code) above it
         les     bx, [rh_off]
-        mov     word [es:bx+14], _end
+        mov     word [es:bx+14], init_base
         mov     word [es:bx+16], cs
         ret
-
-;----------------------------------------------------------------------------
-; Private driver stack. Kept in _TEXT (DGROUP offset 0) so drv_stack_top is a
-; group-relative offset that matches SS=DS=CS -- no `wrt` ambiguity.
-;----------------------------------------------------------------------------
-        align   2
-drv_stack:      times 1024 db 0
-drv_stack_top:

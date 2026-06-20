@@ -107,6 +107,9 @@ unsigned char *xms_host_conv(void) { return gxfer_test_mem(); }
 /*============================================================================
  * EMB API
  *============================================================================*/
+#if defined(__WATCOMC__)
+#pragma code_seg ("_ITEXT", "ITEXT")    /* copydown (#66): init-only */
+#endif
 int xms_emb_init(unsigned long base_kb, unsigned long size_kb, unsigned int num_handles)
 {
     unsigned int i;
@@ -124,6 +127,9 @@ int xms_emb_init(unsigned long base_kb, unsigned long size_kb, unsigned int num_
     }
     return 1;
 }
+#if defined(__WATCOMC__)
+#pragma code_seg ("_TEXT", "CODE")
+#endif
 
 int xms_emb_query_free(unsigned long *largest_kb, unsigned long *total_kb)
 {

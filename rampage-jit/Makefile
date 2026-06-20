@@ -132,11 +132,15 @@ driver.obj : driver.asm
 	$(AS) -f obj driver.asm -o driver.obj
 
 # ---- XMM286.SYS resident device driver + INT 2Fh client validator ----
-# Built as a single-segment raw binary (dosseg merge => CS=DS=DGROUP, device
-# header at offset 0). Validated on 86Box: loads, detected via INT 2Fh 4300h
-# (AL=80h), and serves XMS through the entry point (version/query/alloc/lock).
+# Built as a single-segment raw binary (one DGROUP => CS=DS=DGROUP, device
+# header at offset 0). Copydown split (#66): the explicit ORDER places the
+# init-only _ITEXT class AFTER _BSS, so the driver reports its resident end at
+# init_base and DOS reclaims _ITEXT; ordering _ITEXT last also makes wlink emit
+# _BSS into the image as zeros. Validated on 86Box: loads, detected via INT 2Fh
+# 4300h (AL=80h), serves XMS through the entry point, and the resident image
+# excludes the discarded init code.
 xmm286.sys : xmm286.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj ext_mem.obj gxfer.obj xms_loadall.obj loadall.obj unreal.obj mm_provider.obj ck_io.obj
-	$(LINK) op quiet,dosseg format raw bin name xmm286.sys libpath $(%WATCOM)/lib286/dos library clibs file xmm286.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,ext_mem.obj,gxfer.obj,xms_loadall.obj,loadall.obj,unreal.obj,mm_provider.obj,ck_io.obj
+	$(LINK) op quiet ORDER CLNAME CODE CLNAME DATA CLNAME BSS CLNAME ITEXT format raw bin name xmm286.sys libpath $(%WATCOM)/lib286/dos library clibs file xmm286.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,ext_mem.obj,gxfer.obj,xms_loadall.obj,loadall.obj,unreal.obj,mm_provider.obj,ck_io.obj
 
 xmm286.obj : xmm286.asm
 	$(AS) -f obj xmm286.asm -o xmm286.obj

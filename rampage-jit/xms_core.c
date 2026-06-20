@@ -226,7 +226,12 @@ unsigned char xms_install_check(void) { return 0x80; }
 /*--- driver integration ----------------------------------------------------
  * Wire the managers together from the detected machine state. NOTE: when the
  * DMA allocator (#63) lands, it reserves XDMABUF out-of-band here BEFORE
- * xms_emb_init, and only the remainder is given to the EMB pool. */
+ * xms_emb_init, and only the remainder is given to the EMB pool.
+ *
+ * Copydown (#66): init-only, placed in _ITEXT (reclaimed after INIT returns). */
+#if defined(__WATCOMC__)
+#pragma code_seg ("_ITEXT", "ITEXT")
+#endif
 int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
 {
     unsigned long kb = ext_mem_size_kb();
@@ -252,3 +257,6 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
 
     return 1;
 }
+#if defined(__WATCOMC__)
+#pragma code_seg ("_TEXT", "CODE")
+#endif

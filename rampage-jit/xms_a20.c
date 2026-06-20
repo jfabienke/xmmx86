@@ -53,12 +53,18 @@ int xms_a20_select(int method)
     return 0;
 }
 
+#if defined(__WATCOMC__)
+#pragma code_seg ("_ITEXT", "ITEXT")    /* copydown (#66): init-only */
+#endif
 void xms_a20_init(void)
 {
     g_local  = 0;
     g_global = 0;
     xms_a20_select(XMS_A20_AUTO);
 }
+#if defined(__WATCOMC__)
+#pragma code_seg ("_TEXT", "CODE")
+#endif
 
 /*--- apply the desired line state ------------------------------------------*/
 static int a20_desired(void) { return (g_global || g_local > 0) ? 1 : 0; }

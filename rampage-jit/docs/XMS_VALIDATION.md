@@ -199,6 +199,26 @@ The first Move triggers the deferred self-test (LOADALL on the 286), enables the
 fast path, and the conventional↔extended round trip is byte-verified — through
 the actual driver entry point, with the machine booting and running normally.
 
+## Copydown split (#66): init code discarded after INIT
+
+The init-only code is segregated into an `_ITEXT` segment (asm `do_init` plus the
+per-module `*_init`/`g_xfer_init`/`xms_driver_init` functions, tagged with
+`#pragma code_seg("_ITEXT","ITEXT")`). A wlink `ORDER CLNAME CODE DATA BSS ITEXT`
+directive places `_ITEXT` **after `_BSS`**, so the driver reports its resident end
+at `init_base` (the `_ITEXT` start) and DOS reclaims the init code once INIT
+returns. Ordering `_ITEXT` last also forces wlink to emit `_BSS` into the raw
+image as zeros (the file grows by the BSS size; resident RAM does not).
+
+Functions that the runtime path can still reach are deliberately **kept resident**
+— `xms_a20_select` (the `a20_apply` fallback) and `ext_mem_base_kb` (the
+`mm_extended` provider). Map: resident end `init_base = 0x3004` (~12.0 KB),
+`_ITEXT = 556 B` reclaimed. Validated on 86Box: the resident driver still boots
+and passes the full `xmsload` round trip (8/8) with the init code excluded — so
+no runtime-reachable code was misfiled into the discarded segment.
+
+This split is also the prerequisite for #67 (load-high): self-relocation copies
+only `[0, init_base)` into a UMB/HMA.
+
 ## Harness notes
 
 - `mem_size=2048` (not 4096): the AMI 286 memory test of 4 MB ran long enough
