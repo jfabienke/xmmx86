@@ -57,6 +57,35 @@ static void ok_fail(xms_regs_t *r, int ok, unsigned char err)
     else    { r->ax = 0; set_bl(r, err); }
 }
 
+/*--- deferred fast-mover self-test (#64) -----------------------------------
+ * Prove the CPU-native fast mover (286 LOADALL / 386 unreal) the first time a
+ * Move needs it, in normal runtime context -- NOT during CONFIG.SYS init, where
+ * a boot-time LOADALL hangs the kernel. Scratch is a throwaway 1 KB EMB block
+ * (no pool-layout or HMA assumptions); A20 is guaranteed up by the Move handler.
+ * g_xfer_self_test enables g_fast iff the round trip verifies byte-for-byte;
+ * otherwise the safe INT 15h/87h mover stays selected. Attempted once. */
+#if defined(__WATCOMC__)
+static int g_fast_tested = 0;
+
+static void fast_path_ensure(void)
+{
+    unsigned int  sh;
+    unsigned char e   = 0;
+    unsigned long lin = 0;
+
+    if (g_fast_tested) return;
+    g_fast_tested = 1;                              /* attempt exactly once */
+
+    if (xms_emb_alloc(1UL, &sh, &e)) {              /* 1 KB scratch from the pool */
+        if (xms_emb_lock(sh, &lin, &e)) {
+            g_xfer_self_test((uint32_t) lin);       /* sets g_fast iff proven */
+            xms_emb_unlock(sh, &e);
+        }
+        xms_emb_free(sh, &e);
+    }
+}
+#endif
+
 /*--- the dispatch core -----------------------------------------------------*/
 void xms_dispatch(xms_regs_t *r)
 {
@@ -113,7 +142,20 @@ void xms_dispatch(xms_regs_t *r)
     case XMS_FN_MOVE: {
         xms_move_t mv;
         load_move_desc(r->ds, r->si, &mv);
+#if defined(__WATCOMC__)
+        {
+            /* the CPU-native fast mover needs A20 up; ensure it (cheap if already
+             * on), prove the mover once (deferred from init), then move. */
+            unsigned char a20e   = 0;
+            int           a20_on = xms_a20_query();
+            if (!a20_on) xms_a20_local_enable(&a20e);
+            fast_path_ensure();
+            ok = xms_emb_move(&mv, &err);
+            if (!a20_on) xms_a20_local_disable(&a20e);
+        }
+#else
         ok = xms_emb_move(&mv, &err);
+#endif
         ok_fail(r, ok, err);
         break;
     }
@@ -198,6 +240,11 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
 
     if (kb > 0UL) xms_emb_init(ext_mem_base_kb(), kb, num_handles);
     else          xms_emb_init(1024UL, 0UL, num_handles);
+
+    /* The CPU-native fast mover is NOT proven here: running LOADALL during
+     * CONFIG.SYS device init hangs the kernel (the boot context is too fragile;
+     * it works fine post-boot). The self-test is deferred to the first XMS Move
+     * (fast_path_ensure), which runs in normal runtime context. */
 
     /* UMBs start empty; the resident driver calls xms_umb_setup_from_uma()
      * after a UMB-capable provider is registered (see xms_umb_uma.c). */

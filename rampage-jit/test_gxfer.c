@@ -98,6 +98,24 @@ static void test_flat_gdt(void)
     check("flags|limithi == 0xCF (G=1,DB=1)", gdt[14] == 0xCF);
 }
 
+static void test_self_test(void)
+{
+    printf("\n[fast-path self-test: round trip enables g_fast]\n");
+
+    gxfer_test_force_cpu(GXFER_CPU_386_PLUS); g_xfer_init(0); g_xfer_set_fast(0);
+    check("386 self-test passes",            g_xfer_self_test(0x100000UL) == 1);
+    check("386 self-test enabled g_fast",    g_xfer_fast() == 1);
+
+    gxfer_test_force_cpu(GXFER_CPU_286); g_xfer_init(0); g_xfer_set_fast(0);
+    check("286 self-test passes",            g_xfer_self_test(0x100000UL) == 1);
+    check("286 self-test enabled g_fast",    g_xfer_fast() == 1);
+
+    /* 8086 has no >1 MB mover: self-test must fail and leave the fallback on */
+    gxfer_test_force_cpu(GXFER_CPU_8086); g_xfer_init(0); g_xfer_set_fast(0);
+    check("8086 self-test fails",            g_xfer_self_test(0x100000UL) == 0);
+    check("8086 self-test left g_fast off",  g_xfer_fast() == 0);
+}
+
 int main(void)
 {
     printf("=== g_xfer transfer substrate (host) ===\n");
@@ -105,6 +123,7 @@ int main(void)
     test_lengths();
     test_boundaries();
     test_flat_gdt();
+    test_self_test();
     printf("\n--------------------------------------------\n");
     printf("g_xfer host tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
