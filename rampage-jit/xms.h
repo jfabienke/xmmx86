@@ -139,4 +139,47 @@ unsigned int xms_hma_size(void);
 /* Get XMS Version (fn 00h): *ver and *rev BCD, *hma = 1 if the HMA exists. */
 void         xms_get_version(unsigned int *ver, unsigned int *rev, int *hma);
 
+/*============================================================================
+ * EMB manager (xms_emb.c) - extended memory blocks
+ *
+ * A handle table over the linear extended pool (KB-granular, first-fit with
+ * coalescing). Handles are 1-based; handle 0 in a Move means "conventional
+ * memory" and the offset is then a real-mode far pointer (low word = offset,
+ * high word = segment). Lock returns the 32-bit linear address, which on a 286
+ * (no paging) IS the physical address the NIC/DMA path needs. Each call returns
+ * 1 on success, 0 on failure (and sets *err).
+ *============================================================================*/
+
+/* Move descriptor (XMS fn 0Bh). For a handle of 0, the matching offset field
+ * is a far pointer: (segment << 16) | offset. */
+typedef struct {
+    unsigned long length;       /* byte count; must be even          */
+    unsigned int  src_handle;   /* 0 => conventional (offset=far ptr) */
+    unsigned long src_offset;
+    unsigned int  dst_handle;   /* 0 => conventional (offset=far ptr) */
+    unsigned long dst_offset;
+} xms_move_t;
+
+/* base_kb/size_kb describe the pool to manage (typically mm_find_extended()'s
+ * range minus any out-of-band DMA reservation); num_handles is /NUMHANDLES. */
+int xms_emb_init(unsigned long base_kb, unsigned long size_kb, unsigned int num_handles);
+
+int xms_emb_query_free(unsigned long *largest_kb, unsigned long *total_kb);          /* 08h */
+int xms_emb_alloc(unsigned long size_kb, unsigned int *handle, unsigned char *err);  /* 09h */
+int xms_emb_free(unsigned int handle, unsigned char *err);                           /* 0Ah */
+int xms_emb_move(const xms_move_t *m, unsigned char *err);                           /* 0Bh */
+int xms_emb_lock(unsigned int handle, unsigned long *linear, unsigned char *err);    /* 0Ch */
+int xms_emb_unlock(unsigned int handle, unsigned char *err);                         /* 0Dh */
+int xms_emb_info(unsigned int handle, unsigned char *lock_count,
+                 unsigned int *free_handles, unsigned long *size_kb,
+                 unsigned char *err);                                                /* 0Eh */
+int xms_emb_realloc(unsigned int handle, unsigned long new_size_kb, unsigned char *err); /* 0Fh */
+
+#if !defined(__WATCOMC__)
+/* Host-only: backing arrays for the move model (extended pool + a conventional
+ * window), so EMB moves are byte-verifiable off-target. */
+unsigned char *xms_host_ext(void);
+unsigned char *xms_host_conv(void);
+#endif
+
 #endif /* XMS_H */
