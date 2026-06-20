@@ -66,3 +66,11 @@ trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8"' EXIT
 "$CC" -Wall -Wextra -std=c89 -o "$T8" \
     xms_emb.c test_xms_emb.c
 "$T8"
+
+echo
+echo "### XMS dispatcher integration test ###"
+T9="$(mktemp -t rampage_xmscore_test.XXXXXX)"
+trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T9"' EXIT
+"$CC" -Wall -Wextra -std=c89 -o "$T9" \
+    xms_core.c xms_a20.c xms_hma.c xms_emb.c ext_mem.c mm_provider.c ck_io.c test_xms_core.c
+"$T9"

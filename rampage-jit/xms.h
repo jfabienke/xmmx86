@@ -182,4 +182,26 @@ unsigned char *xms_host_ext(void);
 unsigned char *xms_host_conv(void);
 #endif
 
+/*============================================================================
+ * Dispatcher + driver integration (xms_core.c)
+ *
+ * xms_dispatch() is the register-marshalling core of the XMS entry point: AH
+ * selects the function and results are written back into the register block
+ * per the XMS calling convention (AX=1 ok / AX=0 + BL=error; query functions
+ * return their value in AX). The resident asm trampoline (Phase 5) copies the
+ * real CPU registers in/out around it and hooks INT 2Fh AX=4300h/4310h. Pure C,
+ * so the whole calling convention is host-testable.
+ *============================================================================*/
+typedef struct {
+    unsigned int ax, bx, cx, dx, si, di, ds, es;
+} xms_regs_t;
+
+void          xms_dispatch(xms_regs_t *r);
+int           xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles);
+unsigned char xms_install_check(void);   /* INT 2Fh AX=4300h -> AL = 0x80 */
+
+#if !defined(__WATCOMC__)
+void          xms_test_set_move(const xms_move_t *m);  /* host: stage a Move descriptor */
+#endif
+
 #endif /* XMS_H */

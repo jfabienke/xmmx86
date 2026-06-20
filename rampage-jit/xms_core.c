@@ -1,0 +1,181 @@
+/*============================================================================
+ * xms_core.c - XMS dispatcher + driver integration
+ *
+ * xms_dispatch() marshals an XMS call: AH selects the function, inputs are read
+ * from the register block, and results are written back per the XMS convention
+ * (AX=1 success / AX=0 + BL=error; the query functions return their value in
+ * AX). It routes to the A20, HMA, and EMB managers. The resident asm trampoline
+ * (Phase 5) copies real CPU registers in/out around this and hooks INT 2Fh
+ * AX=4300h (install check -> AL=80h) / AX=4310h (entry point -> ES:BX).
+ *
+ * Keeping the dispatch in pure C makes the entire register calling convention
+ * host-testable (test_xms_core.c constructs xms_regs_t and checks the result).
+ *============================================================================*/
+
+#include "xms.h"
+#include "ext_mem.h"
+#include <string.h>
+
+#if defined(__WATCOMC__)
+#include <dos.h>          /* MK_FP */
+#endif
+
+/*--- Move (0Bh) descriptor fetch -------------------------------------------
+ * The application's 16-byte XMS move structure is byte-packed
+ * (DWORD,WORD,DWORD,WORD,DWORD); read it by explicit offset so C struct
+ * padding never matters. */
+#if defined(__WATCOMC__)
+static void load_move_desc(unsigned int ds, unsigned int si, xms_move_t *out)
+{
+    unsigned char __far *p = (unsigned char __far *) MK_FP(ds, si);
+    out->length     = *(unsigned long __far *)(p + 0);
+    out->src_handle = *(unsigned int  __far *)(p + 4);
+    out->src_offset = *(unsigned long __far *)(p + 6);
+    out->dst_handle = *(unsigned int  __far *)(p + 10);
+    out->dst_offset = *(unsigned long __far *)(p + 12);
+}
+#else
+static xms_move_t g_test_move;
+void xms_test_set_move(const xms_move_t *m) { g_test_move = *m; }
+static void load_move_desc(unsigned int ds, unsigned int si, xms_move_t *out)
+{
+    (void) ds; (void) si;
+    *out = g_test_move;
+}
+#endif
+
+/*--- register-result helpers -----------------------------------------------*/
+static void set_bl(xms_regs_t *r, unsigned char bl)
+{
+    r->bx = (unsigned int)((r->bx & 0xFF00u) | (unsigned int) bl);
+}
+
+static void ok_fail(xms_regs_t *r, int ok, unsigned char err)
+{
+    if (ok) { r->ax = 1; set_bl(r, 0); }
+    else    { r->ax = 0; set_bl(r, err); }
+}
+
+/*--- the dispatch core -----------------------------------------------------*/
+void xms_dispatch(xms_regs_t *r)
+{
+    unsigned char fn  = (unsigned char)((r->ax >> 8) & 0xFFu);   /* AH */
+    unsigned char err = 0;
+    int           ok;
+
+    switch (fn) {
+
+    case XMS_FN_VERSION: {
+        unsigned int ver, rev;
+        int hma;
+        xms_get_version(&ver, &rev, &hma);
+        r->ax = ver;                                   /* BCD version */
+        r->bx = rev;                                   /* internal revision */
+        r->dx = (unsigned int)(hma ? 1 : 0);           /* HMA exists */
+        break;
+    }
+
+    case XMS_FN_REQUEST_HMA:  ok = xms_hma_request(r->dx, &err); ok_fail(r, ok, err); break;
+    case XMS_FN_RELEASE_HMA:  ok = xms_hma_release(&err);        ok_fail(r, ok, err); break;
+
+    case XMS_FN_GLOBAL_ENABLE:  ok = xms_a20_global_enable(&err);  ok_fail(r, ok, err); break;
+    case XMS_FN_GLOBAL_DISABLE: ok = xms_a20_global_disable(&err); ok_fail(r, ok, err); break;
+    case XMS_FN_LOCAL_ENABLE:   ok = xms_a20_local_enable(&err);   ok_fail(r, ok, err); break;
+    case XMS_FN_LOCAL_DISABLE:  ok = xms_a20_local_disable(&err);  ok_fail(r, ok, err); break;
+
+    case XMS_FN_QUERY_A20:
+        r->ax = (unsigned int) xms_a20_query();        /* AX = 1 enabled / 0 disabled */
+        set_bl(r, 0);
+        break;
+
+    case XMS_FN_QUERY_FREE: {
+        unsigned long largest, total;
+        xms_emb_query_free(&largest, &total);
+        if (largest > 0xFFFFUL) largest = 0xFFFFUL;    /* 16-bit KB fields */
+        if (total   > 0xFFFFUL) total   = 0xFFFFUL;
+        r->ax = (unsigned int) largest;                /* largest free block (KB) */
+        r->dx = (unsigned int) total;                  /* total free (KB)         */
+        set_bl(r, (unsigned char)(largest == 0 ? XMS_ERR_NO_EXT_MEM : 0));
+        break;
+    }
+
+    case XMS_FN_ALLOC: {
+        unsigned int handle = 0;
+        ok = xms_emb_alloc((unsigned long) r->dx, &handle, &err);
+        if (ok) { r->ax = 1; set_bl(r, 0); r->dx = handle; }
+        else    { r->ax = 0; set_bl(r, err); }
+        break;
+    }
+
+    case XMS_FN_FREE: ok = xms_emb_free(r->dx, &err); ok_fail(r, ok, err); break;
+
+    case XMS_FN_MOVE: {
+        xms_move_t mv;
+        load_move_desc(r->ds, r->si, &mv);
+        ok = xms_emb_move(&mv, &err);
+        ok_fail(r, ok, err);
+        break;
+    }
+
+    case XMS_FN_LOCK: {
+        unsigned long lin = 0;
+        ok = xms_emb_lock(r->dx, &lin, &err);
+        if (ok) {                                      /* DX:BX = 32-bit linear */
+            r->ax = 1;
+            r->dx = (unsigned int)((lin >> 16) & 0xFFFFUL);
+            r->bx = (unsigned int)(lin & 0xFFFFUL);
+        } else { r->ax = 0; set_bl(r, err); }
+        break;
+    }
+
+    case XMS_FN_UNLOCK: ok = xms_emb_unlock(r->dx, &err); ok_fail(r, ok, err); break;
+
+    case XMS_FN_GET_INFO: {
+        unsigned char lk = 0;
+        unsigned int  freeh = 0;
+        unsigned long sz = 0;
+        ok = xms_emb_info(r->dx, &lk, &freeh, &sz, &err);
+        if (ok) {                                      /* BH=lock count, BL=free handles */
+            r->ax = 1;
+            r->bx = (unsigned int)(((unsigned int) lk << 8) | (freeh & 0xFFu));
+            r->dx = (unsigned int) sz;                 /* size in KB */
+        } else { r->ax = 0; set_bl(r, err); }
+        break;
+    }
+
+    case XMS_FN_REALLOC:
+        ok = xms_emb_realloc(r->dx, (unsigned long) r->bx, &err);
+        ok_fail(r, ok, err);
+        break;
+
+    default:
+        /* UMB (10h-12h) and the XMS 3.0 super-functions (88h/89h/8Eh/8Fh) are
+         * not wired yet -- see tasks #59 / #61. */
+        r->ax = 0;
+        set_bl(r, XMS_ERR_NOT_IMPL);
+        break;
+    }
+}
+
+/*--- INT 2Fh install check (AX=4300h) --------------------------------------*/
+unsigned char xms_install_check(void) { return 0x80; }
+
+/*--- driver integration ----------------------------------------------------
+ * Wire the managers together from the detected machine state. NOTE: when the
+ * DMA allocator (#63) lands, it reserves XDMABUF out-of-band here BEFORE
+ * xms_emb_init, and only the remainder is given to the EMB pool. */
+int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
+{
+    unsigned long kb = ext_mem_size_kb();
+    int hma_exists;
+
+    xms_a20_init();
+
+    hma_exists = (kb >= 64UL) ? 1 : 0;     /* need >=64 KB above 1 MB for the HMA */
+    xms_hma_init(hmamin_kb, hma_exists);
+
+    if (kb > 0UL) xms_emb_init(ext_mem_base_kb(), kb, num_handles);
+    else          xms_emb_init(1024UL, 0UL, num_handles);
+
+    return 1;
+}
