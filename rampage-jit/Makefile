@@ -15,13 +15,40 @@ LINK   = wlink
 # -ms small model, -0 8086 codegen, -s no stack checks, -zq quiet
 CFLAGS = -ms -0 -s -zq
 
-all : test.exe bench.exe provtest.exe ckdetect.exe mmprobe.exe umascan.exe umafill.exe shadtest.exe boardmap.exe mmtsr.com .SYMBOLIC
+all : test.exe bench.exe provtest.exe ckdetect.exe mmprobe.exe umascan.exe umafill.exe shadtest.exe boardmap.exe xmscheck.exe mmtsr.com .SYMBOLIC
 
 boardmap.exe : boardmap.obj board.obj jit.obj driver.obj
 	$(LINK) name boardmap.exe system dos file boardmap.obj file board.obj file jit.obj file driver.obj
 
 boardmap.obj : boardmap.c board.h rampage.h
 	$(CC) $(CFLAGS) -fo=boardmap.obj boardmap.c
+
+# ---- XMM286 (XMS for 286) engine + on-86Box validation harness ----
+xmscheck.exe : xmscheck.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj xms_umb_uma.obj ext_mem.obj xms_loadall.obj loadall.obj dma_alloc.obj mm_provider.obj mm_adapt_chipset.obj ck286.obj ck_io.obj umamap.obj uma_io.obj
+	$(LINK) name xmscheck.exe system dos op quiet file xmscheck.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,xms_umb_uma.obj,ext_mem.obj,xms_loadall.obj,loadall.obj,dma_alloc.obj,mm_provider.obj,mm_adapt_chipset.obj,ck286.obj,ck_io.obj,umamap.obj,uma_io.obj
+
+xmscheck.obj : xmscheck.c xms.h xms_loadall.h ext_mem.h
+	$(CC) $(CFLAGS) -fo=xmscheck.obj xmscheck.c
+xms_core.obj : xms_core.c xms.h ext_mem.h mm_provider.h
+	$(CC) $(CFLAGS) -fo=xms_core.obj xms_core.c
+xms_a20.obj : xms_a20.c xms.h mm_provider.h ck_hal.h
+	$(CC) $(CFLAGS) -fo=xms_a20.obj xms_a20.c
+xms_hma.obj : xms_hma.c xms.h
+	$(CC) $(CFLAGS) -fo=xms_hma.obj xms_hma.c
+xms_emb.obj : xms_emb.c xms.h
+	$(CC) $(CFLAGS) -fo=xms_emb.obj xms_emb.c
+xms_umb.obj : xms_umb.c xms.h
+	$(CC) $(CFLAGS) -fo=xms_umb.obj xms_umb.c
+xms_umb_uma.obj : xms_umb_uma.c xms.h umamap.h mm_provider.h
+	$(CC) $(CFLAGS) -fo=xms_umb_uma.obj xms_umb_uma.c
+ext_mem.obj : ext_mem.c ext_mem.h mm_provider.h
+	$(CC) $(CFLAGS) -fo=ext_mem.obj ext_mem.c
+xms_loadall.obj : xms_loadall.c xms_loadall.h
+	$(CC) $(CFLAGS) -fo=xms_loadall.obj xms_loadall.c
+dma_alloc.obj : dma_alloc.c dma.h
+	$(CC) $(CFLAGS) -fo=dma_alloc.obj dma_alloc.c
+loadall.obj : loadall.asm
+	$(AS) -f obj loadall.asm -o loadall.obj
 
 mmtsr.com : mmtsr.asm
 	$(AS) -f bin mmtsr.asm -o mmtsr.com
