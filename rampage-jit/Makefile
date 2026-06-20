@@ -24,8 +24,8 @@ boardmap.obj : boardmap.c board.h rampage.h
 	$(CC) $(CFLAGS) -fo=boardmap.obj boardmap.c
 
 # ---- XMM286 (XMS for 286) engine + on-86Box validation harness ----
-xmscheck.exe : xmscheck.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj xms_umb_uma.obj ext_mem.obj xms_loadall.obj loadall.obj dma_alloc.obj mm_provider.obj mm_adapt_chipset.obj ck286.obj ck_io.obj umamap.obj uma_io.obj
-	$(LINK) name xmscheck.exe system dos op quiet file xmscheck.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,xms_umb_uma.obj,ext_mem.obj,xms_loadall.obj,loadall.obj,dma_alloc.obj,mm_provider.obj,mm_adapt_chipset.obj,ck286.obj,ck_io.obj,umamap.obj,uma_io.obj
+xmscheck.exe : xmscheck.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj xms_umb_uma.obj ext_mem.obj xms_loadall.obj loadall.obj gxfer.obj unreal.obj dma_alloc.obj mm_provider.obj mm_adapt_chipset.obj ck286.obj ck_io.obj umamap.obj uma_io.obj
+	$(LINK) name xmscheck.exe system dos op quiet file xmscheck.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,xms_umb_uma.obj,ext_mem.obj,xms_loadall.obj,loadall.obj,gxfer.obj,unreal.obj,dma_alloc.obj,mm_provider.obj,mm_adapt_chipset.obj,ck286.obj,ck_io.obj,umamap.obj,uma_io.obj
 
 xmscheck.obj : xmscheck.c xms.h xms_loadall.h ext_mem.h
 	$(CC) $(CFLAGS) -fo=xmscheck.obj xmscheck.c
@@ -135,8 +135,8 @@ driver.obj : driver.asm
 # Built as a single-segment raw binary (dosseg merge => CS=DS=DGROUP, device
 # header at offset 0). WIP: builds clean; the resident init stack-switch has a
 # bug under interactive debug -- the standalone engine is validated (xmscheck).
-xmm286.sys : xmm286.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj ext_mem.obj mm_provider.obj ck_io.obj
-	$(LINK) op quiet,dosseg format raw bin name xmm286.sys libpath $(%WATCOM)/lib286/dos library clibs file xmm286.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,ext_mem.obj,mm_provider.obj,ck_io.obj
+xmm286.sys : xmm286.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj ext_mem.obj gxfer.obj xms_loadall.obj loadall.obj unreal.obj mm_provider.obj ck_io.obj
+	$(LINK) op quiet,dosseg format raw bin name xmm286.sys libpath $(%WATCOM)/lib286/dos library clibs file xmm286.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,ext_mem.obj,gxfer.obj,xms_loadall.obj,loadall.obj,unreal.obj,mm_provider.obj,ck_io.obj
 
 xmm286.obj : xmm286.asm
 	$(AS) -f obj xmm286.asm -o xmm286.obj
@@ -156,6 +156,9 @@ gxfer.obj : gxfer.c gxfer.h xms_loadall.h
 
 unreal.obj : unreal.asm
 	$(AS) -f obj unreal.asm -o unreal.obj
+
+xmem.obj : xmem.c dma.h gxfer.h
+	$(CC) $(CFLAGS) -fo=xmem.obj xmem.c
 
 clean : .SYMBOLIC
 	-del *.obj

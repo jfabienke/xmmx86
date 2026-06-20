@@ -17,11 +17,7 @@
  *============================================================================*/
 
 #include "xms.h"
-#include <string.h>           /* memmove / memset */
-
-#if defined(__WATCOMC__)
-#include <dos.h>
-#endif
+#include "gxfer.h"            /* g_xfer_copy_lin: the CPU-dispatched mover */
 
 #define EMB_NONE  0xFFFFFFFFUL
 
@@ -99,88 +95,13 @@ static emb_handle_t *handle_get(unsigned int h)
 }
 
 /*============================================================================
- * Block-move transfer backend (resolved 24-bit linear -> linear)
+ * Block-move transfer: routed through g_xfer (the CPU-dispatched substrate).
+ * On the host, EMB data lives in the single g_xfer model; xms_host_ext/conv
+ * expose its extended-pool and conventional windows to the verifier.
  *============================================================================*/
-#if defined(__WATCOMC__)
-
-/* Build a 286 INT 15h/87h descriptor (8 bytes): limit, base[0:15], base[16:23],
- * access 0x93, reserved word 0. */
-static void set_desc(unsigned char *d, unsigned long base, unsigned int limit)
-{
-    d[0] = (unsigned char)(limit & 0xFF);
-    d[1] = (unsigned char)((limit >> 8) & 0xFF);
-    d[2] = (unsigned char)(base & 0xFF);
-    d[3] = (unsigned char)((base >> 8) & 0xFF);
-    d[4] = (unsigned char)((base >> 16) & 0xFF);
-    d[5] = 0x93;
-    d[6] = 0;
-    d[7] = 0;
-}
-
-/* DOS bring-up mover: INT 15h AH=87h between two 24-bit linear addresses, in
- * <=32 KB chunks (descriptor limit is 16-bit). UNTESTED until 86Box. */
-static int xms_xfer(unsigned long dst, unsigned long src, unsigned long len, unsigned char *err)
-{
-    union REGS  r;
-    struct SREGS sr;
-    unsigned char gdt[48];
-    unsigned char far *p = gdt;
-
-    while (len > 0) {
-        unsigned int chunk = (len > 0x8000UL) ? 0x8000U : (unsigned int) len;
-        memset(gdt, 0, sizeof(gdt));
-        set_desc(gdt + 0x10, src, chunk - 1);     /* source descriptor      */
-        set_desc(gdt + 0x18, dst, chunk - 1);     /* destination descriptor */
-
-        segread(&sr);
-        sr.es     = FP_SEG(p);
-        r.x.si    = FP_OFF(p);
-        r.h.ah    = 0x87;
-        r.x.cx    = (unsigned int)(chunk >> 1);   /* word count */
-        int86x(0x15, &r, &r, &sr);
-        if (r.x.cflag || r.h.ah) {
-            if (err) *err = (r.h.ah == 0x03) ? XMS_ERR_A20 :
-                            (r.h.ah == 0x01) ? XMS_ERR_PARITY : XMS_ERR_GENERAL;
-            return 0;
-        }
-        src += chunk;
-        dst += chunk;
-        len -= chunk;
-    }
-    return 1;
-}
-
-#else  /* ---- host model: extended pool + conventional window, memmove ---- */
-
-#define HOST_EXT_CAP   (256UL * 1024UL)
-#define HOST_CONV_CAP  (128UL * 1024UL)
-static unsigned char g_host_ext[HOST_EXT_CAP];
-static unsigned char g_host_conv[HOST_CONV_CAP];
-
-unsigned char *xms_host_ext(void)  { return g_host_ext; }
-unsigned char *xms_host_conv(void) { return g_host_conv; }
-
-static unsigned char *host_ptr(unsigned long linear, unsigned long len)
-{
-    unsigned long pool_base = g_pool_base * 1024UL;
-    if (linear >= pool_base) {
-        unsigned long off = linear - pool_base;
-        if (off + len > HOST_EXT_CAP) return 0;
-        return &g_host_ext[off];
-    }
-    if (linear + len > HOST_CONV_CAP) return 0;
-    return &g_host_conv[linear];
-}
-
-static int xms_xfer(unsigned long dst, unsigned long src, unsigned long len, unsigned char *err)
-{
-    unsigned char *d = host_ptr(dst, len);
-    unsigned char *s = host_ptr(src, len);
-    if (!d || !s) { if (err) *err = XMS_ERR_GENERAL; return 0; }
-    memmove(d, s, (size_t) len);     /* memmove: correct even for overlap */
-    return 1;
-}
-
+#if !defined(__WATCOMC__)
+unsigned char *xms_host_ext(void)  { return gxfer_test_mem() + g_pool_base * 1024UL; }
+unsigned char *xms_host_conv(void) { return gxfer_test_mem(); }
 #endif
 
 /*============================================================================
@@ -364,7 +285,10 @@ int xms_emb_move(const xms_move_t *m, unsigned char *err)
     if (!resolve(m->dst_handle, m->dst_offset, m->length, &dst_lin,
                  XMS_ERR_DST_HANDLE, XMS_ERR_DST_OFFSET, err)) return 0;
 
-    if (!xms_xfer(dst_lin, src_lin, m->length, err)) return 0;
+    if (g_xfer_copy_lin((uint32_t) dst_lin, (uint32_t) src_lin, (uint32_t) m->length) != 0) {
+        if (err) *err = XMS_ERR_GENERAL;
+        return 0;
+    }
     if (err) *err = 0;
     return 1;
 }

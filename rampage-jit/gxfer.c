@@ -10,7 +10,8 @@
 #include "gxfer.h"
 
 #if defined(__WATCOMC__)
-#include <dos.h>                         /* MK_FP / FP_SEG / FP_OFF */
+#include <dos.h>                         /* MK_FP / FP_SEG / FP_OFF / int86x */
+#include <string.h>                      /* memset */
 #include "xms_loadall.h"                 /* loadall_xfer (286), ck_cpu_type */
 extern int g_xfer_unreal(const gxfer_op_t *op);   /* unreal.asm (386+) */
 #endif
@@ -19,6 +20,9 @@ extern int g_xfer_unreal(const gxfer_op_t *op);   /* unreal.asm (386+) */
 static gxfer_cpu_t g_cpu   = GXFER_CPU_386_PLUS;
 static unsigned    g_flags = 0;
 static const char *g_name  = "?";
+static int         g_fast  = 0;          /* use LOADALL/unreal vs INT 15h/87h */
+
+void g_xfer_set_fast(int on) { g_fast = on ? 1 : 0; }
 
 /*--- 386 unreal-mode flat GDT (host byte-verifiable) -----------------------*/
 void gxfer_build_flat_gdt(unsigned char *gdt)
@@ -39,8 +43,10 @@ void gxfer_build_flat_gdt(unsigned char *gdt)
  * Backend copy
  *============================================================================*/
 #if !defined(__WATCOMC__)
-/* ---- host model: a flat memory array; faithful forward chunked copy ---- */
-#define GXFER_MODEL_SIZE  (512UL * 1024UL)
+/* ---- host model: a flat memory array; faithful forward chunked copy ----
+ * 1.5 MB so it spans conventional (<1 MB) plus a 1 MB-based extended pool the
+ * EMB/DMA tests move through. */
+#define GXFER_MODEL_SIZE  (0x180000UL)
 static unsigned char g_model[GXFER_MODEL_SIZE];
 static gxfer_cpu_t   g_forced = GXFER_CPU_386_PLUS;
 
@@ -85,17 +91,61 @@ static int seg_copy(uint32_t dst, uint32_t src, uint32_t len)
     return 0;
 }
 
+/* Build a 286 INT 15h/87h descriptor (8 bytes): limit, base[0:15], base[16:23],
+ * access 0x93, reserved word 0. */
+static void set_desc(unsigned char *d, uint32_t base, unsigned int limit)
+{
+    d[0] = (unsigned char)(limit & 0xFF);
+    d[1] = (unsigned char)((limit >> 8) & 0xFF);
+    d[2] = (unsigned char)(base & 0xFF);
+    d[3] = (unsigned char)((base >> 8) & 0xFF);
+    d[4] = (unsigned char)((base >> 16) & 0xFF);
+    d[5] = 0x93;
+    d[6] = 0;
+    d[7] = 0;
+}
+
+/* Universal correctness-first mover: BIOS INT 15h AH=87h (block move) in
+ * <=32 KB chunks. Works on any 286+; the safe default until LOADALL/unreal are
+ * proven (g_xfer_set_fast). */
+static int int1587_xfer(uint32_t dst, uint32_t src, uint32_t len)
+{
+    union REGS   r;
+    struct SREGS sr;
+    unsigned char gdt[48];
+    unsigned char far *p = gdt;
+
+    while (len > 0) {
+        unsigned int chunk = (len > 0x8000UL) ? 0x8000U : (unsigned int) len;
+        memset(gdt, 0, sizeof(gdt));
+        set_desc(gdt + 0x10, src, chunk - 1);
+        set_desc(gdt + 0x18, dst, chunk - 1);
+        segread(&sr);
+        sr.es  = FP_SEG(p);
+        r.x.si = FP_OFF(p);
+        r.h.ah = 0x87;
+        r.x.cx = (unsigned int)(chunk >> 1);
+        int86x(0x15, &r, &r, &sr);
+        if (r.x.cflag || r.h.ah) return -1;
+        src += chunk;
+        dst += chunk;
+        len -= chunk;
+    }
+    return 0;
+}
+
 static int backend_copy(uint32_t dst, uint32_t src, uint32_t len)
 {
     gxfer_op_t op;
     switch (g_cpu) {
     case GXFER_CPU_386_PLUS:
-        op.dst = dst; op.src = src; op.len = len;
-        return g_xfer_unreal(&op);
+        if (g_fast) { op.dst = dst; op.src = src; op.len = len; return g_xfer_unreal(&op); }
+        return int1587_xfer(dst, src, len);
     case GXFER_CPU_286:
-        return loadall_xfer(dst, src, len);
+        if (g_fast) return loadall_xfer(dst, src, len);
+        return int1587_xfer(dst, src, len);
     default:
-        return seg_copy(dst, src, len);
+        return seg_copy(dst, src, len);   /* 8086: conventional only */
     }
 }
 #endif

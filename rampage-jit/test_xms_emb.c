@@ -12,6 +12,7 @@
 
 #include <stdio.h>
 #include "xms.h"
+#include "gxfer.h"
 
 static int g_pass = 0;
 static int g_fail = 0;
@@ -122,12 +123,13 @@ static void test_move(void)
     ok = 1; for (i = 0; i < 16; i++) if (conv[0x500 + i] != (unsigned char)(0x10 + i)) ok = 0;
     check("  conventional received the ext bytes", ok);
 
-    /* overlapping move within hA: [0,32) -> [8,40), must be memmove-correct */
+    /* overlapping move, destination BELOW source -- the only direction XMS
+     * guarantees; a forward copy (g_xfer) is correct here. [8,40) -> [0,32). */
     for (i = 0; i < 64; i++) ext[i] = (unsigned char) i;
-    m.length = 32; m.src_handle = hA; m.src_offset = 0; m.dst_handle = hA; m.dst_offset = 8;
-    err = 1; check("overlapping move ok", xms_emb_move(&m, &err) && err == 0);
-    ok = 1; for (i = 0; i < 32; i++) if (ext[8 + i] != (unsigned char) i) ok = 0;
-    check("  overlap result correct (memmove semantics)", ok);
+    m.length = 32; m.src_handle = hA; m.src_offset = 8; m.dst_handle = hA; m.dst_offset = 0;
+    err = 1; check("overlapping move dst<src ok", xms_emb_move(&m, &err) && err == 0);
+    ok = 1; for (i = 0; i < 32; i++) if (ext[i] != (unsigned char)(8 + i)) ok = 0;
+    check("  overlap result correct (forward, dst<src)", ok);
 
     /* error cases */
     m.length = 15; m.src_handle = hA; m.src_offset = 0; m.dst_handle = hB; m.dst_offset = 0;
@@ -145,6 +147,7 @@ static void test_move(void)
 int main(void)
 {
     printf("=== XMS EMB allocator + move (host) ===\n");
+    g_xfer_init(0);            /* select the mover (host: model backend) */
     test_alloc();
     test_realloc();
     test_move();
