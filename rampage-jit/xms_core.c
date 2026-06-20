@@ -14,6 +14,7 @@
 
 #include "xms.h"
 #include "ext_mem.h"
+#include "gxfer.h"
 #include <string.h>
 
 #if defined(__WATCOMC__)
@@ -189,6 +190,7 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
     unsigned long kb = ext_mem_size_kb();
     int hma_exists;
 
+    g_xfer_init(0);            /* select the CPU-dispatched mover (#68) */
     xms_a20_init();
 
     hma_exists = (kb >= 64UL) ? 1 : 0;     /* need >=64 KB above 1 MB for the HMA */

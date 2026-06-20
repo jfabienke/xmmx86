@@ -57,6 +57,11 @@ typedef struct {
 /* Detect the CPU, pick the backend, fill caps. Returns 0 on success. */
 int g_xfer_init(gxfer_caps_t *caps);
 
+/* Enable the CPU-native fast mover (286 LOADALL / 386 unreal). Default OFF: until
+ * the self-test (#64) proves it on this machine, the safe INT 15h/87h fallback
+ * is used on 286+. */
+void g_xfer_set_fast(int on);
+
 /* Linear-address core (0..16 MB on a 286, 0..4 GB on a 386): the substrate the
  * EMB Move and DMA primitives sit on. Returns 0 on success, -1 on a constraint
  * the selected backend can't meet (e.g. >1 MB on an 8086). */
