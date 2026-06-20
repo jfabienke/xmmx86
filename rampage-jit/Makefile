@@ -133,8 +133,8 @@ driver.obj : driver.asm
 
 # ---- XMM286.SYS resident device driver + INT 2Fh client validator ----
 # Built as a single-segment raw binary (dosseg merge => CS=DS=DGROUP, device
-# header at offset 0). WIP: builds clean; the resident init stack-switch has a
-# bug under interactive debug -- the standalone engine is validated (xmscheck).
+# header at offset 0). Validated on 86Box: loads, detected via INT 2Fh 4300h
+# (AL=80h), and serves XMS through the entry point (version/query/alloc/lock).
 xmm286.sys : xmm286.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj ext_mem.obj gxfer.obj xms_loadall.obj loadall.obj unreal.obj mm_provider.obj ck_io.obj
 	$(LINK) op quiet,dosseg format raw bin name xmm286.sys libpath $(%WATCOM)/lib286/dos library clibs file xmm286.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,ext_mem.obj,gxfer.obj,xms_loadall.obj,loadall.obj,unreal.obj,mm_provider.obj,ck_io.obj
 

@@ -79,7 +79,10 @@ int main(void)
             sprintf(b, "Lock handle  -> DX:BX=%04X:%04X\r\n", r.dx, r.bx);
             emit(b);
             ck("Lock (AX=1)", r.ax == 1);
-            ck("linear == 0x00100000", r.dx == 0x0010 && r.bx == 0x0000);
+            /* The locked block must live in extended memory (linear >= 1 MB).
+             * Not exactly 0x100000: a boot-time XMS client may already hold the
+             * pool base, so the handle legitimately lands higher. */
+            ck("locked linear in ext memory (>= 1 MB)", r.dx >= 0x0010);
         }
     }
 
