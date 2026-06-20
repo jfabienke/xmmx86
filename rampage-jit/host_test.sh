@@ -68,9 +68,21 @@ trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8"' EXIT
 "$T8"
 
 echo
+echo "### XMS UMB allocator test ###"
+T10="$(mktemp -t rampage_xmsumb_test.XXXXXX)"
+trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T10"' EXIT
+"$CC" -Wall -Wextra -std=c89 -o "$T10" \
+    xms_umb.c test_xms_umb.c
+"$T10"
+
+echo
 echo "### XMS dispatcher integration test ###"
 T9="$(mktemp -t rampage_xmscore_test.XXXXXX)"
-trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T9"' EXIT
+trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T9" "$T10"' EXIT
 "$CC" -Wall -Wextra -std=c89 -o "$T9" \
-    xms_core.c xms_a20.c xms_hma.c xms_emb.c ext_mem.c mm_provider.c ck_io.c test_xms_core.c
+    xms_core.c xms_a20.c xms_hma.c xms_emb.c xms_umb.c ext_mem.c mm_provider.c ck_io.c test_xms_core.c
 "$T9"
+
+echo
+echo "### UMB UMA-discovery glue (syntax check) ###"
+"$CC" -Wall -Wextra -std=c89 -fsyntax-only xms_umb_uma.c && echo "xms_umb_uma.c: OK"

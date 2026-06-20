@@ -175,6 +175,31 @@ int xms_emb_info(unsigned int handle, unsigned char *lock_count,
                  unsigned char *err);                                                /* 0Eh */
 int xms_emb_realloc(unsigned int handle, unsigned long new_size_kb, unsigned char *err); /* 0Fh */
 
+/*============================================================================
+ * UMB manager (xms_umb.c) - upper memory blocks
+ *
+ * A paragraph-granular first-fit allocator (with coalescing) over the upper-
+ * memory regions reclaimed from the UMA (uma_scan + mm_claim_umb; see
+ * xms_umb_uma.c). Sizes and segments are in paragraphs (16 bytes). Request
+ * returns the UMB segment; on 0xB0 the largest available size is returned so
+ * the caller can retry.
+ *============================================================================*/
+typedef struct {
+    unsigned int seg;        /* UMB segment (paragraph address) */
+    unsigned int size_para;  /* size in 16-byte paragraphs      */
+} xms_umb_region_t;
+
+int xms_umb_init(const xms_umb_region_t *regions, int n);            /* seed free list */
+int xms_umb_request(unsigned int size_para, unsigned int *seg,
+                    unsigned int *actual_para, unsigned char *err);   /* 10h */
+int xms_umb_release(unsigned int seg, unsigned char *err);           /* 11h */
+int xms_umb_realloc(unsigned int seg, unsigned int new_para, unsigned char *err); /* 12h */
+unsigned int xms_umb_largest(void);                                  /* largest free (para) */
+
+/* Reclaim empty UMA blocks as UMBs (uma_scan + mm_claim_umb RW) and seed the
+ * allocator. Returns total paragraphs made available. (xms_umb_uma.c) */
+unsigned int xms_umb_setup_from_uma(const unsigned int *excludes, int n_excludes);
+
 #if !defined(__WATCOMC__)
 /* Host-only: backing arrays for the move model (extended pool + a conventional
  * window), so EMB moves are byte-verifiable off-target. */
