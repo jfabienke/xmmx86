@@ -1,22 +1,30 @@
-# emm286 — a hardware-bypass JIT page-map engine for vintage x86 EMS boards
+# XMM286 — a hardware-bypass extended/expanded-memory toolkit for the 8088–286 era
 
-> Drive 1980s expanded-memory boards **directly from synthesized machine code** —
-> no vendor driver, no `INT 67h`, no software layer between the program and the
-> mapping ASIC. Reverse-engineered from the original drivers, validated on
+> Drive 1980s memory hardware **directly from synthesized machine code** — no
+> vendor driver, no `INT 67h` / `INT 2Fh` software layer between the program and
+> the silicon. Reverse-engineered from the original drivers, validated on
 > register-accurate emulated hardware.
 
-`emm286` is a real-mode memory manager that talks to EMS / UMB expansion boards
-the way the boards actually work — by writing window-select and page registers
-on the ISA bus — and it generates the code to do that **at run time**. Instead of
-calling `REMM.SYS`, `EMM.SYS`, or the LIM/EMS 4.0 `INT 67h` API, it JIT-emits a
-tiny branchless real-mode primitive for each (window → page) mapping and executes
-it on the bare card. The register encodings were lifted by disassembly from the
-vendors' own drivers and cross-checked against the boards' manuals and a
-register-accurate emulator.
+**XMM286** is two halves that share one philosophy — *bypass the driver, talk to
+the hardware directly*:
 
-Target hardware spans the whole 16-bit-and-below era: **8088, 8086, and 80286**.
-The codegen is 8086-clean (`-0`), so an engine built for an AT runs unchanged on
-a PC/XT.
+- **An XMS manager for the 286** (`XMM286.SYS`) — extended memory above 1 MB:
+  Get Version, HMA, the A20 line (KBC / fast-A20 port 92h / C&T NEAT chipset, all
+  reference-counted), UMBs, and extended-memory blocks (alloc/lock/move/realloc),
+  with a correctness-first INT 15h/87h mover and a **286 LOADALL** fast path. Plus
+  a **DMA-safe allocation layer** (`dma.h`) so an ISA bus-master NIC can DMA
+  straight into extended memory below 16 MB.
+- **A JIT EMS engine** (`rampage-jit`) — drives bank-switched EMS expansion
+  boards by emitting branchless real-mode `OUT` primitives at run time instead of
+  calling `REMM.SYS` / `EMM.SYS` / the LIM `INT 67h` API. Register encodings were
+  lifted by disassembly from the vendors' own drivers and cross-checked against
+  the manuals and a register-accurate emulator.
+
+Target hardware spans the whole 16-bit-and-below era: **8088, 8086, and 80286**
+(only the XMS / LOADALL paths require a 286; the EMS engine is 8086-clean, `-0`).
+The XMS engine is host byte-verified (281 tests) and validated on 86Box
+(`xmscheck` 9/9 against real extended memory); the rest below documents the EMS
+JIT engine. See `rampage-jit/docs/XMS_VALIDATION.md` for the XMS results.
 
 ---
 
@@ -24,7 +32,7 @@ a PC/XT.
 
 The conventional EMS stack is three layers deep: application → `INT 67h` → vendor
 TSR/driver → hardware. Each layer was written for a world of 4.77 MHz CPUs and
-defensive, table-walking dispatchers. `emm286` collapses all of it:
+defensive, table-walking dispatchers. The `rampage-jit` EMS engine collapses all of it:
 
 - **No driver resident in memory.** The board is programmed directly. There is no
   `EMMXXXX0` device to load, no 32-entry API dispatcher to walk, no NMI-guarded
@@ -183,20 +191,22 @@ the Above Board byte-lane and NEAT shadow carve-out cases, all documented in
 ## Repository layout
 
 ```
-emm286/
-├── rampage-jit/            the engine: JIT emitters, board + chipset model,
-│   ├── jit.c               provider seam, test harnesses, 86Box configs
-│   ├── board.{h,c}         descriptor-driven emitter (all board families)
-│   ├── boardmap.c          live bank-switch validator (runs on 86Box)
-│   ├── ck286.c / ck_io.c   C&T NEAT CS8221 chipset path
-│   ├── mm_provider.*       board ⇆ chipset source seam
-│   └── docs/               BOARD_VALIDATION, 86BOX_NEAT, QEMU_RUN, HW_INTERFACE
+xmm286/
+├── rampage-jit/            the engines + drivers (one flat dir):
+│   ├── xms*.{c,h}          XMS manager: core/dispatcher, A20, HMA, EMB, UMB
+│   ├── xmm286.asm          XMM286.SYS resident device driver (INT 2Fh)
+│   ├── xms_loadall.* loadall.asm   286 LOADALL fast mover
+│   ├── ext_mem.c           extended-memory sizing + MM_PROV_EXTENDED
+│   ├── dma.h / dma_alloc.c DMA-safe (XDMABUF) allocator for ISA bus-master NICs
+│   ├── jit.c board.{h,c}   EMS JIT emitters (descriptor-driven, all families)
+│   ├── boardmap.c xmscheck.c  live 86Box validators (EMS / XMS)
+│   ├── ck286.c ck_io.c     C&T NEAT CS8221 chipset path
+│   ├── mm_provider.*       board ⇆ chipset ⇆ extended source seam
+│   └── docs/               XMS_VALIDATION, BOARD_VALIDATION, DMA_NIC_ARCHITECTURE, …
 ├── remm-analysis/v431/     AST RAMpage 286 — REMM.SYS v4.31 RE
 ├── aboveboard-analysis/    Intel Above Board Plus 8 (8-bit) + Plus (16-bit) RE
 └── lotech-analysis/ltemm/  Lo-tech 2MB EMS — LTEMM source RE
 ```
-
-~5,400 lines of code (C, x86 asm) plus the disassembly annotations.
 
 ---
 
@@ -243,4 +253,4 @@ Vendor binaries are **not** redistributed here.
 
 ---
 
-_Last updated: 2026-06-19 22:11 CEST_
+_Last updated: 2026-06-20 10:56 CEST_
