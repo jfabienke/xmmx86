@@ -20,9 +20,11 @@
 #include <dos.h>          /* MK_FP */
 #endif
 
-/*--- selected raw method ---------------------------------------------------*/
-static int (*g_raw_set)(int)  = 0;
-static int (*g_raw_get)(void) = 0;
+/*--- selected raw method -----------------------------------------------------
+ * Stored as an ID (a value), not a function pointer, so the A20 state survives
+ * relocation of the engine into the HMA (#67) -- a copied function pointer would
+ * dangle at the new base; a method ID does not. Dispatched by a20_raw_set/get. */
+static int g_method = -1;   /* XMS_A20_FAST / _KBC / _CHIPSET; -1 = unselected */
 
 /*--- reference state -------------------------------------------------------*/
 static unsigned int g_local  = 0;   /* outstanding Local Enable count */
@@ -35,23 +37,39 @@ static int a20_chipset_get(void)       { int r = mm_a20_get();       return (r =
 int xms_a20_select(int method)
 {
     switch (method) {
-    case XMS_A20_FAST:
-        g_raw_set = generic_port92_a20_set; g_raw_get = generic_port92_a20_get; break;
-    case XMS_A20_KBC:
-        g_raw_set = generic_kbc_a20_set;    g_raw_get = generic_kbc_a20_get;    break;
-    case XMS_A20_CHIPSET:
-        g_raw_set = a20_chipset_set;        g_raw_get = a20_chipset_get;        break;
+    case XMS_A20_FAST:    g_method = XMS_A20_FAST;    break;
+    case XMS_A20_KBC:     g_method = XMS_A20_KBC;     break;
+    case XMS_A20_CHIPSET: g_method = XMS_A20_CHIPSET; break;
     case XMS_A20_AUTO:
     default:
-        if (mm_a20_get() != MM_UNSUP) {      /* a chipset/machine adapter registered one */
-            g_raw_set = a20_chipset_set;     g_raw_get = a20_chipset_get;
-        } else {                             /* universal fallback */
-            g_raw_set = generic_kbc_a20_set; g_raw_get = generic_kbc_a20_get;
-        }
+        /* chipset/machine adapter registered one? else universal KBC fallback */
+        g_method = (mm_a20_get() != MM_UNSUP) ? XMS_A20_CHIPSET : XMS_A20_KBC;
         break;
     }
     return 0;
 }
+
+/*--- dispatch the raw line by method ID (relative calls only -> relocatable) -*/
+static int a20_raw_set(int on)
+{
+    switch (g_method) {
+    case XMS_A20_FAST:    return generic_port92_a20_set(on);
+    case XMS_A20_KBC:     return generic_kbc_a20_set(on);
+    case XMS_A20_CHIPSET: return a20_chipset_set(on);
+    default:              return HAL_ERR_UNSUP;
+    }
+}
+#if !defined(__WATCOMC__)
+static int a20_raw_get(void)    /* host a20_phys_test only; target probes the wrap */
+{
+    switch (g_method) {
+    case XMS_A20_FAST:    return generic_port92_a20_get();
+    case XMS_A20_KBC:     return generic_kbc_a20_get();
+    case XMS_A20_CHIPSET: return a20_chipset_get();
+    default:              return 0;
+    }
+}
+#endif
 
 #if defined(__WATCOMC__)
 #pragma code_seg ("_ITEXT", "ITEXT")    /* copydown (#66): init-only */
@@ -82,8 +100,8 @@ static int a20_apply(int on)
      * is suppressed. */
     if (!on && running_high()) return HAL_OK;
 #endif
-    if (!g_raw_set) xms_a20_select(XMS_A20_AUTO);
-    return g_raw_set ? g_raw_set(on) : HAL_ERR_UNSUP;
+    if (g_method < 0) xms_a20_select(XMS_A20_AUTO);
+    return a20_raw_set(on);
 }
 
 /*--- physical line query: 1 MB address-wrap probe --------------------------
@@ -110,8 +128,8 @@ static int a20_phys_test(void)
 #else
 static int a20_phys_test(void)
 {
-    if (!g_raw_get) xms_a20_select(XMS_A20_AUTO);
-    return g_raw_get ? g_raw_get() : 0;
+    if (g_method < 0) xms_a20_select(XMS_A20_AUTO);
+    return a20_raw_get();
 }
 #endif
 
