@@ -86,3 +86,11 @@ trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T9" "$T10"' EXIT
 echo
 echo "### UMB UMA-discovery glue (syntax check) ###"
 "$CC" -Wall -Wextra -std=c89 -fsyntax-only xms_umb_uma.c && echo "xms_umb_uma.c: OK"
+
+echo
+echo "### XDMABUF DMA allocator test ###"
+T11="$(mktemp -t rampage_dma_test.XXXXXX)"
+trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T9" "$T10" "$T11"' EXIT
+"$CC" -Wall -Wextra -std=c89 -o "$T11" \
+    dma_alloc.c test_dma.c
+"$T11"
