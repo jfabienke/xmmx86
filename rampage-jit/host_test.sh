@@ -94,3 +94,20 @@ trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T9" "$T10" "$T11"'
 "$CC" -Wall -Wextra -std=c89 -o "$T11" \
     dma_alloc.c test_dma.c
 "$T11"
+
+echo
+echo "### 286 LOADALL buffer construction test ###"
+T12="$(mktemp -t rampage_loadall_test.XXXXXX)"
+trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T9" "$T10" "$T11" "$T12"' EXIT
+"$CC" -Wall -Wextra -std=c89 -o "$T12" \
+    xms_loadall.c test_loadall.c
+"$T12"
+
+echo
+echo "### LOADALL executor (NASM assemble check) ###"
+if command -v nasm >/dev/null 2>&1; then
+    nasm -f obj loadall.asm -o /tmp/rampage_loadall.obj && echo "loadall.asm: assembles OK"
+    rm -f /tmp/rampage_loadall.obj
+else
+    echo "loadall.asm: skipped (nasm not on PATH)"
+fi
