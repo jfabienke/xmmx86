@@ -65,6 +65,8 @@ static void ok_fail(xms_regs_t *r, int ok, unsigned char err)
  * g_xfer_self_test enables g_fast iff the round trip verifies byte-for-byte;
  * otherwise the safe INT 15h/87h mover stays selected. Attempted once. */
 #if defined(__WATCOMC__)
+extern int running_high(void);                      /* ckhigh.asm: CS >= 0xA000 */
+
 static int g_fast_tested = 0;
 
 static void fast_path_ensure(void)
@@ -75,6 +77,10 @@ static void fast_path_ensure(void)
 
     if (g_fast_tested) return;
     g_fast_tested = 1;                              /* attempt exactly once */
+
+    /* Relocated into the HMA/UMB? The CPU-native movers can't run at CS=0xFFFF;
+     * keep the INT 15h/87h mover (correct, just slower). */
+    if (running_high()) return;
 
     if (xms_emb_alloc(1UL, &sh, &e)) {              /* 1 KB scratch from the pool */
         if (xms_emb_lock(sh, &lin, &e)) {
