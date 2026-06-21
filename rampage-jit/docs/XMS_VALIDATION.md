@@ -219,6 +219,55 @@ no runtime-reachable code was misfiled into the discarded segment.
 This split is also the prerequisite for #67 (load-high): self-relocation copies
 only `[0, init_base)` into a UMB/HMA.
 
+## Load-high (#67): UMB-at-INIT implemented; full validation environment-blocked
+
+_Status as of 2026-06-21 10:26 CEST._
+
+**Architecture (built, see `build_loadhigh.sh`).** The driver is split into a
+relocatable base-0 engine blob (`xmmeng.asm` + the C engine + movers, linked CODE/
+ITEXT/DATA/BSS so the lazy `xms_driver_init` stays resident) and a low stub
+(`xmm286.asm`) that incbin's the blob plus an in-place reloc table. At DEVICE=
+INIT the stub places the engine one of two ways:
+
+- **`-dLOADHIGH` (opt-in):** `uma_find` verifies free UMA RAM (write/read/restore
+  probe, D000h–EFFFh, each paragraph bracketed CLI/STI), copies the engine
+  directly into a claimed UMB at offset 0 (no reloc, no INT 21h 48h — the manager
+  owns the RAM), points the resident INT 2Fh trampoline at it, and reports a
+  stub-only resident-end. DOS keeps only the stub; the engine lives in UMA.
+- **default (low):** relocate the engine in place via the reloc table and run it
+  resident low. No conventional saving, but boots everywhere — so the *default*
+  build never runs a destructive UMA probe at boot.
+
+**Reloc table.** Derived by linking the engine at three bases (0/0x800/0x1000)
+and recording every word that shifts by the base delta in *both* steps — 358
+entries, complete coverage. Engine ~9098 B, `ENG_END`/DGROUP `0x31f4`.
+
+**De-risked + validated mechanism (committed earlier):** the relocatable engine
+runs from an arbitrary offset and the in-place-relocated engine drives `DOS=HIGH`
+(kernel buffers into the HMA) — i.e. relocation works and coexists with DOS in
+the HMA.
+
+**Three environment/tooling walls that block *full* validation here:**
+1. **No usable UMA on the dev `ami286`** — shadow RAM is disabled, so C000h–EFFFh
+   is open bus. The `-dLOADHIGH` verify-and-claim can't run on this machine;
+   validating it needs a UMA-capable rig (ami286 with CMOS shadow enabled, or a
+   NEAT board the driver programs). Hence load-high ships opt-in, not default.
+2. **Post-`DOS=HIGH` hang (separate from load-high).** With `DOS=HIGH`, boot
+   reaches "Kernel: allocated NN Diskbuffers in HMA" then hangs — on the low
+   in-place path too, and *not* the fast-mover self-test (a `-dNO_SELFTEST` build
+   hung identically). This looks like an engine/HMA-interaction bug surfaced by
+   DOS=HIGH, independent of relocation; tracked for follow-up. The default-low
+   driver boots and serves XMS *without* DOS=HIGH (the de-risked path).
+3. **No flush-on-hang trace channel.** 86Box's `char_file` serial device buffers
+   `fwrite` and only flushes on clean close (`char_file_close`); a hung guest is
+   `kill`ed, so `com1.txt` is empty regardless of how much was transmitted.
+   Tracing the hung call needs a flushing channel (a one-line `fflush` in
+   `char_file.c`, or per-call `INT 13h` floppy writes).
+
+**TODO (next, when a UMA rig is available):** runtime `/CLAIM=` `/EXCLUDE=`
+`/VERIFY` parsing + a `55 AA` ROM-signature pre-check in `uma_find`; root-cause
+wall #2; then promote load-high from opt-in to auto-detect.
+
 ## Harness notes
 
 - `mem_size=2048` (not 4096): the AMI 286 memory test of 4 MB ran long enough

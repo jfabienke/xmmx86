@@ -1,21 +1,21 @@
 ;============================================================================
-; xmmeng.asm - XMM286 engine side, built to run from the HMA (#67)
+; xmmeng.asm - XMM286 relocatable engine side (#67)
 ;
-; This + the C engine (xms_core/...) + the movers are linked into a raw-bin blob
-; based at offset 0xC000 (wlink ORDER CLNAME CODE OFFSET=0xC000 ...), so every
-; absolute reference is 0xC000-based. The low stub (xmm286.asm) copies the blob
-; to 0xFFFF:0xC000 at init and far-jmps clients here (A20 on); no relocation.
+; This + the C engine (xms_core/...) + the movers are linked into a base-0
+; raw-bin blob (wlink ORDER CLNAME CODE ...), so every absolute reference is
+; 0-based. The low stub (xmm286.asm) places the engine one of two ways:
+;   - UMB (load-high): copy the blob to UMB:0 -- offset 0, NO relocation.
+;   - low fallback:    relocate the blob in place via the reloc table, run low.
+; Either way clients reach the engine through the resident far trampoline.
 ;
-; One far entry sits at the blob base, reached via the low A20 trampoline:
-;   0xFFFF:0xC000  xms_entry  - client XMS calls
+; One far entry sits at the blob base (offset 0):
+;   xms_entry  - client XMS calls
 ;
 ; The engine is initialised LAZILY on the first XMS call (xms_driver_init runs
 ; in normal runtime context, NOT during CONFIG.SYS device load -- a boot-time
-; init in the HMA hangs the kernel, exactly as the #64/#66 boot context did).
-; g_inited lives in the blob's initialised DATA (copied as 0), so it survives
-; the BSS-zero and reliably gates the one-time init.
-;
-; The engine runs at CS=DS=SS=0xFFFF; A20 stays on the whole time it is resident.
+; init hangs the kernel, exactly as the #64/#66 boot context did). g_inited
+; lives in the blob's initialised DATA (copied as 0), so it survives the
+; BSS-zero and reliably gates the one-time init.
 ;============================================================================
         bits 16
         cpu 286
