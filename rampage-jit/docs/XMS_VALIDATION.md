@@ -402,6 +402,63 @@ engine misses by ~11 KB on *both* versions. Because `BUFFERS=` is the user's
 HMA-carve has no reliable operating room even on its only two candidates —
 reinforcing UMB-at-INIT.
 
+## 8088/8086 degenerate path (#69): validated on a real 8088 (GLaBIOS)
+
+_Validated 2026-06-22 22:45 CEST · 86Box `glabios` (Intel 8088 @ 4.77 MHz, 640 KB,
+CGA) · MS-DOS 6.22 (720 KB DD floppy) · `XMMX86.SYS` + `xmscheck`._
+
+An 8088/8086 has 20 address lines and no A20 gate, so **nothing above 1 MB is
+reachable** — no HMA, no extended-memory blocks. XMMx86 stays a real XMS manager
+on such a machine but must advertise that limit **honestly**: UMB-only.
+
+**Two fixes made this real, not just nominal:**
+
+1. **Honest advertisement (`xms_core.c`).** `xms_driver_init` now gates the HMA
+   and the entire EMB pool on the CPU-dispatched mover's actual >1 MB reach
+   (`GXFER_F_OVER1MB`), *not* the BIOS/CMOS extended-size byte. On an 8086 the
+   mover reports no >1 MB reach, so the driver claims no HMA and carves no EMB,
+   regardless of what the size byte says.
+
+2. **8086-fatal opcode removal (`xmmx86.asm`, `xmmeng.asm`).** A static audit
+   found `PUSHA`/`POPA` (80186/286+ opcodes) on the resident INT 2Fh device
+   handler and the engine entry — paths that run on *every* XMS interaction. A
+   real 8088 has **no invalid-opcode trap**, so those would execute as garbage
+   and crash. Replaced all four sites with 8086-safe explicit `push`/`pop` (the
+   saved frame is bracketing-only, never read positionally). Host tests cannot
+   catch this (the host is native); only the audit + on-8088 boot could.
+
+**On-8088 result (`A:\RESULT.TXT`, GLaBIOS):**
+
+```
+CPU type      : 0 (0=8086/88, 2=286, 3=386+)     <- ck_cpu_type() == 0 on the 8088
+Extended mem  : 65535 KB above 1 MB              <- garbage: XT has no INT 15h/88h, no RTC/CMOS
+Mode          : 8088/8086 UMB-only (no HMA, no EMB)
+  PASS  8086: no HMA advertised
+  PASS  8086: HMA request refused
+  PASS  8086: zero EMB free
+  PASS  8086: EMB alloc refused
+RESULT: 4 passed, 0 failed
+```
+
+The standout line is `Extended mem : 65535 KB`: the XT BIOS/CMOS reports a bogus
+size (it has neither `INT 15h/88h` nor an RTC), yet the driver correctly
+advertised **no EMB and no HMA** — exactly the case the `GXFER_F_OVER1MB` gate
+exists for. `XMMX86.SYS` also loaded via `DEVICE=` and the machine booted clean
+to AUTOEXEC, proving the device-init push/pop fix does not fault a real 8088.
+
+**Validation coverage matrix.**
+
+| Concern | Where validated |
+|---|---|
+| Honest advertisement logic (forced 8086 + 286 contrast) | host `test_xms_8086.c` (13 assertions) |
+| `ck_cpu_type()==0` + UMB-only on real 8088 | GLaBIOS run above (4/4) |
+| Device-init push/pop on a real 8088 (no crash) | GLaBIOS: driver loads, boots to AUTOEXEC |
+| Engine-entry (`xms_entry`) push/pop preserves regs | 386+ XMSTools regression (real clients via the resident entry: alloc/info/lock/hma/free all `ok`) |
+| Only `PUSHA`/`POPA` were 8086-fatal on the resident path | static opcode sweep of `xmmx86.asm`/`xmmeng.asm`/`xmscli.asm`/`ckhigh.asm` |
+
+`xmscheck` itself gained an 8086 branch: it names the tier (`0=8086/88`) and asserts
+the honest negatives instead of emitting spurious FAILs on the 286/386 EMB path.
+
 ## Harness notes
 
 - `mem_size=2048` (not 4096): the AMI 286 memory test of 4 MB ran long enough
@@ -424,3 +481,16 @@ reinforcing UMB-at-INIT.
   timeout and killed; `RESULT.TXT` is already committed line-by-line.
 - Build: `wmake xmscheck.exe` (Open Watcom 16-bit + NASM). The whole XMS/DMA/
   LOADALL stack compiles clean under `wcc -ms -0` and assembles under NASM.
+- **8088 profile (`/tmp/xmm286xt`, machine `glabios`).** GLaBIOS is an 8088 BIOS
+  with no CMOS (`nvrmask=0`), so it takes floppy config straight from `86box.cfg`
+  (no `nvr` quirk to fight). Its discrete XT FDC is **double-density only** — a
+  1.44 MB (HD) image gives "Disk Boot Fail", which is period-correct (a real
+  8088 couldn't read 1.44 MB either). Use a **720 KB** floppy (`fdd_01_type =
+  35_2dd`).
+- **Building a bootable 720 KB DOS floppy on the host** (no emulator/`SYS` dance,
+  no AMI-CMOS B: drive needed): `mformat -f 720` **without** `-v` (a volume label
+  becomes root entry 0 and the DOS boot sector then reports "Non-System disk"),
+  graft the real MS-DOS boot code onto mformat's 720 KB BPB (keep bytes
+  `0x00–0x02` JMP + `0x3E…` code from `msdos622.img`, keep `0x03–0x3D` BPB from
+  mformat), then `mcopy` `IO.SYS`, `MSDOS.SYS`, `COMMAND.COM` **first/in order**
+  (IO.SYS must be root entry 0 at cluster 2) before the driver/tools.

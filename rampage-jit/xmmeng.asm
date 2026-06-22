@@ -51,8 +51,17 @@ xms_entry:
         jne     .ready
 
         ; --- one-time init (first XMS call): preserve the client regs across it ---
+        ; PUSHA/POPA are 186+; the engine entry runs on every XMS call and must
+        ; not fault on a real 8088 (no #UD trap). Save the GP regs the 8086-safe
+        ; way -- the saved frame is bracketing-only, never read positionally. #69
         pushf
-        pusha
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
         push    ds
         push    es
         ; zero the engine BSS [_edata, _end) (ES=CS=0xFFFF; not present in the blob)
@@ -83,7 +92,13 @@ xms_entry:
         mov     byte [cs:g_inited], 1
         pop     es
         pop     ds
-        popa
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
         popf
 
 .ready:

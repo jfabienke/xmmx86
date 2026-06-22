@@ -64,7 +64,7 @@ echo "### XMS EMB allocator + move test ###"
 T8="$(mktemp -t rampage_xmsemb_test.XXXXXX)"
 trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8"' EXIT
 "$CC" -Wall -Wextra -std=c89 -o "$T8" \
-    xms_emb.c gxfer.c test_xms_emb.c
+    xms_emb.c gxfer.c xms_a20.c mm_provider.c ck_io.c test_xms_emb.c
 "$T8"
 
 echo
@@ -82,6 +82,14 @@ trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T9" "$T10"' EXIT
 "$CC" -Wall -Wextra -std=c89 -o "$T9" \
     xms_core.c xms_a20.c xms_hma.c xms_emb.c xms_umb.c ext_mem.c mm_provider.c ck_io.c gxfer.c test_xms_core.c
 "$T9"
+
+echo
+echo "### XMS 8088/8086 degenerate-path test ###"
+T15="$(mktemp -t rampage_xms8086_test.XXXXXX)"
+"$CC" -Wall -Wextra -std=c89 -o "$T15" \
+    xms_core.c xms_a20.c xms_hma.c xms_emb.c xms_umb.c ext_mem.c mm_provider.c ck_io.c gxfer.c test_xms_8086.c
+"$T15"
+rm -f "$T15"
 
 echo
 echo "### UMB UMA-discovery glue (syntax check) ###"

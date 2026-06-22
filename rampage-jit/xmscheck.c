@@ -75,7 +75,7 @@ int main(void)
     emit("------------------------\r\n");
 
     cpu = ck_cpu_type();
-    sprintf(line, "CPU type      : %d (2=286, 3=386)\r\n", cpu);
+    sprintf(line, "CPU type      : %d (0=8086/88, 2=286, 3=386+)\r\n", cpu);
     emit(line);
 
     extkb = ext_mem_size_kb();
@@ -83,6 +83,25 @@ int main(void)
     emit(line);
 
     xms_driver_init(0u, 32u);
+
+    /* 8088/8086 degenerate path (#69): 20 address lines, no A20 gate -> nothing
+     * above 1 MB is reachable, so the honest contract is UMB-only (no HMA, no
+     * EMB). Assert those NEGATIVES as the expected result rather than running the
+     * 286/386 EMB+mover exercise below, which would emit spurious FAILs here. */
+    if (cpu < CPU_286) {
+        unsigned long largest = 1UL, total = 1UL;
+        emit("Mode          : 8088/8086 UMB-only (no HMA, no EMB)\r\n");
+        ck("8086: no HMA advertised",       !xms_hma_exists());
+        err = 0;
+        ck("8086: HMA request refused",     !xms_hma_request(XMS_HMA_REQUEST_ALL, &err));
+        xms_emb_query_free(&largest, &total);
+        ck("8086: zero EMB free",           largest == 0UL && total == 0UL);
+        err = 0;
+        ck("8086: EMB alloc refused",       !xms_emb_alloc(4UL, &h, &err));
+        sprintf(line, "RESULT: %d passed, %d failed\r\n", g_pass, g_fail);
+        emit(line);
+        return g_fail ? 1 : 0;
+    }
 
     /* Drive the fast-mover self-test directly (the resident driver defers it to
      * the first XMS Move; here we exercise the primitive with A20 up, scratch at

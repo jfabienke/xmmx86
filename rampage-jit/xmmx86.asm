@@ -61,7 +61,16 @@ strategy:
         retf
 
 interrupt:
-        pusha
+        ; PUSHA/POPA are 186+; this device handler must stay 8086-safe (a real
+        ; 8088 has no #UD trap, so a 286-only opcode would execute as garbage and
+        ; crash). Save/restore the GP regs explicitly. #69
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
         push    ds
         push    es
         mov     ax, cs
@@ -75,7 +84,13 @@ interrupt:
         mov     word [es:bx+3], 0100h
         pop     es
         pop     ds
-        popa
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
         retf
 
 ;----------------------------------------------------------------------------
