@@ -218,13 +218,86 @@ void xms_dispatch(xms_regs_t *r)
 
     default:
         /* Unimplemented function -> the conformant XMS response (AX=0, BL=80h).
-         * The XMS 3.0 32-bit super-functions (88h/89h/8Eh/8Fh) land here: they
-         * return KB sizes/addresses in EAX/ECX/EDX, which needs 32-bit register
-         * marshaling in the entry path (this 16-bit engine restores DX, not EDX).
-         * Deferred to #70; BL=80h is correct meanwhile -- clients fall back to the
-         * 16-bit 08h/09h/0Eh calls (as XMSTools' XMSINFO does). */
+         * The XMS 3.0 32-bit super-functions (88h/89h/8Eh/8Fh) are handled on a
+         * 386+ by xms_dispatch32 (the engine entry routes them there with full
+         * EAX/EBX/ECX/EDX). On a 286/8086 they have no 32-bit registers, so the
+         * entry never routes them and they fall through to here -> BL=80h, which
+         * is correct (clients then use the 16-bit 08h/09h/0Eh calls). #70 */
         r->ax = 0;
         set_bl(r, XMS_ERR_NOT_IMPL);
+        break;
+    }
+}
+
+/*--- 32-bit "super" register helpers (overwrite a sub-register of a field) --*/
+static void put_ax32(xms_regs32_t *r, unsigned int ax)
+{
+    r->eax = (r->eax & 0xFFFF0000UL) | (unsigned long)(ax & 0xFFFFu);
+}
+static void put_bl32(xms_regs32_t *r, unsigned char bl)
+{
+    r->ebx = (r->ebx & 0xFFFFFF00UL) | (unsigned long) bl;
+}
+
+/*--- the 32-bit "super" dispatch (XMS 3.0 88h/89h/8Eh/8Fh) -------------------
+ * The 32-bit analogues of 08h/09h/0Eh/0Fh: sizes/addresses ride in EAX/EBX/ECX/
+ * EDX so a block (or the free total) can exceed the 65535-KB / 64-MB ceiling the
+ * 16-bit fields impose. Reached only from the engine's 386+ entry gate (the
+ * registers don't exist on a 286/8086, where these route to the 16-bit
+ * dispatcher's default -> BL=80h). The managers already track KB sizes as 32-bit
+ * unsigned long, so this just plumbs the wide registers in/out -- and it is
+ * ordinary 8086 C operating on the register block in memory; only the asm
+ * marshalling needs 386 register ops. */
+void xms_dispatch32(xms_regs32_t *r)
+{
+    unsigned char fn  = (unsigned char)((r->eax >> 8) & 0xFFu);   /* AH */
+    unsigned char err = 0;
+    int           ok;
+
+    switch (fn) {
+
+    case XMS_FN_QUERY_FREE_ANY: {                  /* 88h */
+        unsigned long largest = 0, total = 0;
+        xms_emb_query_free(&largest, &total);
+        r->eax = largest;                          /* EAX = largest free block (KB)    */
+        r->edx = total;                            /* EDX = total free extended (KB)   */
+        r->ecx = xms_emb_highest_addr();           /* ECX = highest ending addr (bytes) */
+        put_bl32(r, (unsigned char)(largest == 0 ? XMS_ERR_NO_EXT_MEM : 0));
+        break;
+    }
+
+    case XMS_FN_ALLOC_ANY: {                       /* 89h: EDX = KB requested */
+        unsigned int handle = 0;
+        ok = xms_emb_alloc(r->edx, &handle, &err);
+        if (ok) {
+            put_ax32(r, 1); put_bl32(r, 0);
+            r->edx = (r->edx & 0xFFFF0000UL) | (unsigned long) handle;   /* DX = handle */
+        } else { put_ax32(r, 0); put_bl32(r, err); }
+        break;
+    }
+
+    case XMS_FN_GET_INFO_ANY: {                    /* 8Eh: DX = handle */
+        unsigned char lk = 0;
+        unsigned int  freeh = 0;
+        unsigned long sz = 0;
+        ok = xms_emb_info((unsigned int)(r->edx & 0xFFFFu), &lk, &freeh, &sz, &err);
+        if (ok) {                                  /* BH=lock, CX=free handles, EDX=size */
+            put_ax32(r, 1);
+            r->ebx = (r->ebx & 0xFFFF0000UL) | ((unsigned long) lk << 8);
+            r->ecx = (r->ecx & 0xFFFF0000UL) | (unsigned long)(freeh & 0xFFFFu);
+            r->edx = sz;
+        } else { put_ax32(r, 0); put_bl32(r, err); }
+        break;
+    }
+
+    case XMS_FN_REALLOC_ANY:                       /* 8Fh: EBX = new KB, DX = handle */
+        ok = xms_emb_realloc((unsigned int)(r->edx & 0xFFFFu), r->ebx, &err);
+        if (ok) { put_ax32(r, 1); put_bl32(r, 0); }
+        else    { put_ax32(r, 0); put_bl32(r, err); }
+        break;
+
+    default:                                       /* not a super-fn (defensive) */
+        put_ax32(r, 0); put_bl32(r, XMS_ERR_NOT_IMPL);
         break;
     }
 }

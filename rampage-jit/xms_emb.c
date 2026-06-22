@@ -39,6 +39,7 @@ static unsigned int  g_nh = 0;
 static emb_extent_t  g_free[XMS_MAX_HANDLES + 1];
 static int           g_freen = 0;
 static unsigned long g_pool_base = 0;   /* KB (used by the host move model) */
+static unsigned long g_pool_end  = 0;   /* KB: base + installed size (fn 88h ECX) */
 
 /*--- free-extent allocator -------------------------------------------------*/
 static unsigned long extent_alloc(unsigned long kb)
@@ -119,6 +120,7 @@ int xms_emb_init(unsigned long base_kb, unsigned long size_kb, unsigned int num_
         g_h[i].used = 0; g_h[i].lock = 0; g_h[i].base_kb = 0; g_h[i].size_kb = 0;
     }
     g_pool_base = base_kb;
+    g_pool_end  = base_kb + size_kb;
     g_freen = 0;
     if (size_kb > 0) {
         g_free[0].base_kb = base_kb;
@@ -130,6 +132,13 @@ int xms_emb_init(unsigned long base_kb, unsigned long size_kb, unsigned int num_
 #if defined(__WATCOMC__)
 #pragma code_seg ("_TEXT", "CODE")
 #endif
+
+/* Highest ending linear/physical address of the managed extended pool, in bytes
+ * (fn 88h ECX). No paging on a 286/386 in real/unreal mode, so linear == phys. */
+unsigned long xms_emb_highest_addr(void)
+{
+    return g_pool_end * 1024UL;
+}
 
 int xms_emb_query_free(unsigned long *largest_kb, unsigned long *total_kb)
 {

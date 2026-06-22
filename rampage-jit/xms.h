@@ -174,6 +174,7 @@ int xms_emb_info(unsigned int handle, unsigned char *lock_count,
                  unsigned int *free_handles, unsigned long *size_kb,
                  unsigned char *err);                                                /* 0Eh */
 int xms_emb_realloc(unsigned int handle, unsigned long new_size_kb, unsigned char *err); /* 0Fh */
+unsigned long xms_emb_highest_addr(void);   /* highest ending pool address, bytes (88h ECX) */
 
 /*============================================================================
  * UMB manager (xms_umb.c) - upper memory blocks
@@ -221,7 +222,17 @@ typedef struct {
     unsigned int ax, bx, cx, dx, si, di, ds, es;
 } xms_regs_t;
 
+/* XMS 3.0 "super" functions (88h/89h/8Eh/8Fh) pass 32-bit sizes/addresses in
+ * EAX/EBX/ECX/EDX. The engine entry marshals these into this block and calls
+ * xms_dispatch32 ONLY on a 386+ (the asm gate); on a 286/8086 those functions
+ * never route here and the 16-bit dispatcher returns BL=80h. The block lives in
+ * memory and is manipulated with ordinary (8086) C -- no 386 codegen needed. */
+typedef struct {
+    unsigned long eax, ebx, ecx, edx;
+} xms_regs32_t;
+
 void          xms_dispatch(xms_regs_t *r);
+void          xms_dispatch32(xms_regs32_t *r);   /* 386+ super-fns: 88h/89h/8Eh/8Fh */
 int           xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles);
 unsigned char xms_install_check(void);   /* INT 2Fh AX=4300h -> AL = 0x80 */
 

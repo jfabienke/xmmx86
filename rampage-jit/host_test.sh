@@ -92,6 +92,14 @@ T15="$(mktemp -t rampage_xms8086_test.XXXXXX)"
 rm -f "$T15"
 
 echo
+echo "### XMS 3.0 super-functions (88h/89h/8Eh/8Fh) test ###"
+T16="$(mktemp -t rampage_xmssuper_test.XXXXXX)"
+"$CC" -Wall -Wextra -std=c89 -o "$T16" \
+    xms_core.c xms_a20.c xms_hma.c xms_emb.c xms_umb.c ext_mem.c mm_provider.c ck_io.c gxfer.c test_xms_super.c
+"$T16"
+rm -f "$T16"
+
+echo
 echo "### UMB UMA-discovery glue (syntax check) ###"
 "$CC" -Wall -Wextra -std=c89 -fsyntax-only xms_umb_uma.c && echo "xms_umb_uma.c: OK"
 
