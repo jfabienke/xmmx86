@@ -296,10 +296,15 @@ reach the buffer message; the *shell* is what dies. Under `DOS=HIGH` the kernel 
 its INT 6 vector live in the HMA, so the fault surfaces as a silent hang rather
 than a printed message — which is what produced the earlier mis-attribution.
 
-**The real positive signal:** MS-DOS 6.22 (286-clean COMMAND.COM) + XMMx86 +
-`DOS=HIGH` booted clean to `A:\>` earlier in the project. XMMx86's `DOS=HIGH` path
-works; FreeDOS 1.3 simply cannot run on a 286 with its shipped 386 shell. To run
-FreeDOS on a 286 you need an 8086/286 FreeCOM build, not the 386 one.
+**The real positive signal (re-confirmed 2026-06-22):** MS-DOS 6.22 (286-clean
+COMMAND.COM) + XMMx86 + `DOS=HIGH` boots clean to `A:\>` **and execs a child
+program fine** — a child `.COM` wrote a sentinel and control returned, validating
+program-exec while DOS lives in the HMA. (MS-DOS needs `SWITCHES=/N` as the first
+CONFIG.SYS line under the headless harness, to skip the F5/F8 startup-key wait that
+the auto-Enter injection trips — that was the *only* thing blocking the MS-DOS
+boot; not a ROM/env/driver issue.) XMMx86's `DOS=HIGH` + program-exec path is sound
+on its primary target; FreeDOS 1.3 simply cannot run on a 286 with its shipped 386
+shell (an 8086/286 FreeCOM build would be needed for FreeDOS-on-286).
 
 **What the earlier (superseded) A20 analysis got right vs wrong.** The FreeDOS
 kernel really does vector interrupts into `0xFFFF:` and disable A20 on every exec
@@ -314,11 +319,22 @@ the caller's A20 state). Also confirmed sound: the LOADALL mover (its AX/ES/FLAG
 clobbers are masked by the `xms_entry` wrapper for resident clients) and the
 `0Bh` Move (stub-trace: returns `AX=1`).
 
-**How it surfaced (XMSTools).** Building + running Baron-von-Riedesel's XMSTools
-(JWasm-assembled) under FreeDOS exposed the FreeCOM `Invalid Opcode`; the HIMEM
-substitution then proved it driver-independent. **XMSTools conformance itself is
-still unrun** — it needs a 286-clean shell (MS-DOS COMMAND.COM, or an 8086/286
-FreeCOM), since FreeDOS 1.3's 386 FreeCOM crashes on the 286.
+**XMSTools (third-party) validation.** Baron-von-Riedesel's XMSTools (JWasm-built)
+are themselves **386-only** (pervasive 386 instructions), so they cannot run on the
+ami286 — run under FreeDOS they also hit the FreeCOM `Invalid Opcode` (HIMEM
+substitution confirmed it driver-independent). Run on the **p65up5 Pentium board
+(386+)** with MS-DOS 6.22, they **PASS** against XMMx86: install check, Get Version
+(`XMS 3.0`), `XMSALLOC` (handles 1/2), `XMSINFO` (size/lock/free-handles),
+`XMSLOCK` (`physical address=100000`), `XMSULOCK`, `XMSHMA 1/0`, `XMSFREE` — all
+`ok`, 0 reboots. This exercises the **unreal-mode mover** (386+); the 286 LOADALL
+path stays covered by `xmscheck`.
+
+**One conformant gap.** `XMSINFO`'s `AH=8Eh` (XMS 3.0 *super* "Get Any Extended EMB
+Info") returns `BL=80h` (function not implemented) — the standard `AH=0Eh` works, so
+`XMSINFO` falls back cleanly. `BL=80h` is the correct XMS response for an
+unsupported function. The 32-bit super-XMS family (`88h/89h/8Eh/8Fh`) needs 32-bit
+register marshaling in the entry path (the 16-bit engine restores `DX`, not `EDX`),
+so it's deferred — tracked as **#70**.
 
 **Method note (reusable).** To attribute a DOS-on-286 failure, swap the XMS driver
 (XMMx86 ↔ MS-DOS HIMEM.SYS) on the same image — identical failure ⇒ not the driver.

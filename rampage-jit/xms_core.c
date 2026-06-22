@@ -217,7 +217,12 @@ void xms_dispatch(xms_regs_t *r)
     }
 
     default:
-        /* the XMS 3.0 super-functions (88h/89h/8Eh/8Fh) are not wired yet -- #61 */
+        /* Unimplemented function -> the conformant XMS response (AX=0, BL=80h).
+         * The XMS 3.0 32-bit super-functions (88h/89h/8Eh/8Fh) land here: they
+         * return KB sizes/addresses in EAX/ECX/EDX, which needs 32-bit register
+         * marshaling in the entry path (this 16-bit engine restores DX, not EDX).
+         * Deferred to #70; BL=80h is correct meanwhile -- clients fall back to the
+         * 16-bit 08h/09h/0Eh calls (as XMSTools' XMSINFO does). */
         r->ax = 0;
         set_bl(r, XMS_ERR_NOT_IMPL);
         break;
