@@ -1,7 +1,7 @@
 /*============================================================================
- * xmsload.c - validate the LOADED XMM286.SYS through the INT 2Fh interface
+ * xmsload.c - validate the LOADED XMMX86.SYS through the INT 2Fh interface
  *
- * Run after DEVICE=XMM286.SYS: detect the XMM (INT 2Fh 4300h -> 80h), fetch the
+ * Run after DEVICE=XMMX86.SYS: detect the XMM (INT 2Fh 4300h -> 80h), fetch the
  * entry point (4310h), and call XMS functions through it -- Get Version (00h),
  * Query Free (08h), Allocate (09h), Lock (0Ch) -- verifying the resident driver
  * + register trampoline end to end. Results are committed line-by-line to
@@ -64,7 +64,7 @@ int main(void)
     f = fopen("RESULT.TXT", "w");
     if (f) fclose(f);
 
-    emit("XMM286.SYS client check (via INT 2Fh)\r\n");
+    emit("XMMX86.SYS client check (via INT 2Fh)\r\n");
     emit("-------------------------------------\r\n");
 
     al = xms_detect();

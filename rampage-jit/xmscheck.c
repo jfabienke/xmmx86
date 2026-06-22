@@ -1,5 +1,5 @@
 /*============================================================================
- * xmscheck.c - on-86Box validation of the XMM286 engine + LOADALL execution
+ * xmscheck.c - on-86Box validation of the XMMx86 engine + LOADALL execution
  *
  * The DOS analogue of boardmap/umafill for the XMS stack. Runs on a real (or
  * emulated) 286: detects the CPU, sizes extended memory, initialises the
@@ -71,7 +71,7 @@ int main(void)
     f = fopen(RESULT_FILE, "w");
     if (f) fclose(f);
 
-    emit("XMM286 on-hardware check\r\n");
+    emit("XMMx86 on-hardware check\r\n");
     emit("------------------------\r\n");
 
     cpu = ck_cpu_type();

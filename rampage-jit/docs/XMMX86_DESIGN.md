@@ -51,9 +51,9 @@ code and less fragile than the 286 LOADALL buffer dance.
 
 ## On naming
 
-The project/repo is **xmm286** (the 286 is the floor that makes XMS meaningful).
+The project/repo is **xmmx86** (the 286 is the floor that makes XMS meaningful).
 The unified driver build is **XMMX86.SYS**; a 286-only build can ship as
-**XMM286.SYS**. The DOS device name stays `XMSXXXX0` regardless. (No repo
+**XMMX86.SYS**. The DOS device name stays `XMSXXXX0` regardless. (No repo
 re-rename implied.)
 
 ## What's built vs what's next
@@ -62,7 +62,7 @@ Built and validated (host 281 tests; 86Box `xmscheck` 9/9):
 - The entire shared surface — dispatcher, A20 (KBC/fast/NEAT, ref-counted), HMA,
   EMB (alloc/lock/move/realloc), UMB, the XDMABUF DMA allocator.
 - The **286 LOADALL** buffer builder (byte-verified) + INT 15h/87h mover.
-- `XMM286.SYS` resident driver — builds, loads, is detected; a residual init
+- `XMMX86.SYS` resident driver — builds, loads, is detected; a residual init
   fault is under interactive debug (#65).
 
 Next, in order:
@@ -116,9 +116,9 @@ Two findings revised the plan above:
    into the HMA but the low engine is already locked in — the win is cosmetic.
 
 2. **Relocate at INIT instead — we own the HMA then.** At `DEVICE=` time DOS has
-   not requested the HMA yet (DOS goes high *after* all device loads), so XMM286,
+   not requested the HMA yet (DOS goes high *after* all device loads), so XMMx86,
    the HMA provider, can place its engine in the HMA at init and report a tiny
-   resident-end. This **precludes `DOS=HIGH`** (one 64 KB HMA, one tenant); XMM286
+   resident-end. This **precludes `DOS=HIGH`** (one 64 KB HMA, one tenant); XMMx86
    serves the HMA *below* its slice to XMS clients.
 
 **The offset problem is solved by the linker, not runtime relocation.** HMA code
