@@ -329,12 +329,12 @@ substitution confirmed it driver-independent). Run on the **p65up5 Pentium board
 `ok`, 0 reboots. This exercises the **unreal-mode mover** (386+); the 286 LOADALL
 path stays covered by `xmscheck`.
 
-**One conformant gap.** `XMSINFO`'s `AH=8Eh` (XMS 3.0 *super* "Get Any Extended EMB
-Info") returns `BL=80h` (function not implemented) — the standard `AH=0Eh` works, so
-`XMSINFO` falls back cleanly. `BL=80h` is the correct XMS response for an
-unsupported function. The 32-bit super-XMS family (`88h/89h/8Eh/8Fh`) needs 32-bit
-register marshaling in the entry path (the 16-bit engine restores `DX`, not `EDX`),
-so it's deferred — tracked as **#70**.
+**Super-functions implemented (#70, was the one conformant gap).** Earlier
+`XMSINFO`'s `AH=8Eh` returned `BL=80h` (not implemented). The 32-bit super-XMS
+family (`88h/89h/8Eh/8Fh`) is now implemented for 386+ — see the dedicated section
+below. Re-run on the p65up5 board, `XMSINFO`'s `AH=8Eh` now **succeeds**:
+`AH=8E, size(EDX): 64 kB, lock count (BH): 0, free handles (CX): 30` (matching the
+`0Eh` values), alongside the still-working 16-bit `XMSALLOC`/`XMSINFO`/`XMSFREE`.
 
 **Method note (reusable).** To attribute a DOS-on-286 failure, swap the XMS driver
 (XMMx86 ↔ MS-DOS HIMEM.SYS) on the same image — identical failure ⇒ not the driver.
@@ -458,6 +458,37 @@ to AUTOEXEC, proving the device-init push/pop fix does not fault a real 8088.
 
 `xmscheck` itself gained an 8086 branch: it names the tier (`0=8086/88`) and asserts
 the honest negatives instead of emitting spurious FAILs on the 286/386 EMB path.
+
+## XMS 3.0 super-functions (#70): implemented for 386+, validated on the p65up5
+
+_Validated 2026-06-22 23:05 CEST · 86Box `p65up5` (Pentium/386+) · MS-DOS 6.22 ·
+`XMMX86.SYS` + Baron-von-Riedesel XMSTools `XMSINFO`._
+
+`88h` (Query Any Free), `89h` (Allocate Any), `8Eh` (Get Any EMB Info), `8Fh`
+(Reallocate Any) are the 32-bit analogues of `08h/09h/0Eh/0Fh`: sizes/addresses
+ride in `EAX/EBX/ECX/EDX`, so a block (or the free total) can exceed the
+65535-KB / 64-MB ceiling the 16-bit fields impose.
+
+**Design — a separate 386+ path, the 16-bit path untouched.** The engine entry
+detects the CPU once (8086-safe FLAGS probe at init → `g_is386`). On a 386+, an
+`AH ∈ {88,89,8E,8F}` is routed to a parallel `.d32` block that marshals the full
+`EAX/EBX/ECX/EDX` into a 32-bit register block and calls `xms_dispatch32`; the
+results are marshalled back wide. Only those 4 stores + 4 loads use 386
+operand-size ops (gated behind `g_is386`, so a 286/8086 never executes them — it
+takes the unchanged 16-bit path, where these functions fall through to `BL=80h`).
+The C dispatcher is plain 8086 code operating on the register block *in memory* —
+the managers already keep KB sizes as 32-bit `unsigned long`, so the 16-bit
+functions were merely truncating a value the super-functions now expose in full.
+
+**Validation.**
+- Host `test_xms_super.c` (15/15): drives `xms_dispatch32` over a 100,000-KB
+  (~97 MB) pool — `88h` returns `EAX/EDX = 100000` (> 16-bit) and `ECX =
+  (1024+100000)·1024`; `89h` allocates 70,000 KB (impossible via `09h`); `8Eh`
+  returns `EDX = 70000`, `CX = free handles`; `8Fh` grows it to 80,000 KB.
+- **On real 386 (p65up5):** `XMSINFO`'s `AH=8Eh` now succeeds end-to-end through
+  the resident entry — `AH=8E, size(EDX): 64 kB, lock count (BH): 0, free handles
+  (CX): 30`, matching the `0Eh` values. This exercises the new `.d32` 32-bit
+  marshalling on real hardware; `88h/89h/8Fh` share that identical path.
 
 ## Harness notes
 

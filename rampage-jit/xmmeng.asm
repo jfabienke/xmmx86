@@ -18,7 +18,10 @@
 ; BSS-zero and reliably gates the one-time init.
 ;============================================================================
         bits 16
-        cpu 286
+        cpu 386                         ; permits the 386-only 32-bit super-fn
+                                        ; marshalling (#70); the 8086/286 paths
+                                        ; still assemble as 16-bit and only the
+                                        ; g_is386-gated .d32 arm executes 386 ops
 
         segment _TEXT  public class=CODE  use16
         segment _ITEXT public class=ITEXT use16
@@ -29,6 +32,7 @@
         segment _TEXT
 
         extern xms_dispatch_            ; void xms_dispatch(xms_regs_t *r)
+        extern xms_dispatch32_          ; void xms_dispatch32(xms_regs32_t *r)  (386+ super-fns)
         extern xms_driver_init_         ; int  xms_driver_init(unsigned hmamin, unsigned nh)
         extern _edata                   ; start of engine BSS (0xC000-based)
         extern _end                     ; end   of engine BSS
@@ -85,6 +89,34 @@ xms_entry:
         xor     ax, ax                  ; xms_driver_init(0 /*hmamin*/, 32 /*nh*/)
         mov     dx, 32
         call    xms_driver_init_
+
+        ; --- detect 386+ once (8086-safe FLAGS probe); gates the 32-bit super-fns.
+        ; 8086/88: FLAGS bits 12-15 stuck high. 286 (real mode): stuck low. 386+:
+        ; bits 12-15 are writable. ax/cx are saved (pushed above), so clobber freely. #70
+        pushf
+        pop     ax
+        mov     cx, ax                  ; cx = original FLAGS
+        and     ax, 0FFFh               ; clear bits 12-15 ...
+        push    ax
+        popf                            ; ... and load them
+        pushf
+        pop     ax
+        and     ax, 0F000h
+        cmp     ax, 0F000h              ; still set? -> 8086/88 (not 386)
+        je      .cpudone
+        mov     ax, cx
+        or      ax, 0F000h              ; try to set bits 12-15 ...
+        push    ax
+        popf
+        pushf
+        pop     ax
+        and     ax, 0F000h
+        jz      .cpudone                ; forced to 0 -> 286 (not 386)
+        mov     byte [cs:g_is386], 1    ; bits writable -> 386+
+.cpudone:
+        push    cx
+        popf                            ; restore original FLAGS
+
         cli
         mov     ss, [cs:save_ss]
         mov     sp, [cs:save_sp]
@@ -102,6 +134,20 @@ xms_entry:
         popf
 
 .ready:
+        ; 386+ super-function gate (#70): route 88h/89h/8Eh/8Fh to the 32-bit
+        ; path. All 286/8086 calls (g_is386=0) and every other AH fall through to
+        ; the unchanged 16-bit path below.
+        cmp     byte [cs:g_is386], 0
+        je      .d16
+        cmp     ah, 88h
+        je      .d32
+        cmp     ah, 89h
+        je      .d32
+        cmp     ah, 8Eh
+        je      .d32
+        cmp     ah, 8Fh
+        je      .d32
+.d16:
         mov     [cs:g_regs+0], ax
         mov     [cs:g_regs+2], bx
         mov     [cs:g_regs+4], cx
@@ -140,10 +186,48 @@ xms_entry:
         retf
 
 ;----------------------------------------------------------------------------
+; 32-bit super-function path (#70, 386+ only): marshal the full EAX/EBX/ECX/EDX
+; into g_eregs, run xms_dispatch32 on the private stack, restore the wide regs.
+; Reached only when g_is386 && AH in {88,89,8E,8F}; the 16-bit path is untouched.
+; (Only 4 stores + 4 loads here use 386 operand-size ops; everything else is
+; 8086-form. The C side is plain 8086 code over the in-memory register block.)
+;----------------------------------------------------------------------------
+.d32:
+        mov     [cs:g_eregs+0], eax     ; capture client EAX/EBX/ECX/EDX (still live)
+        mov     [cs:g_eregs+4], ebx
+        mov     [cs:g_eregs+8], ecx
+        mov     [cs:g_eregs+12], edx
+        push    ds                      ; preserve caller DS/ES across the C call
+        push    es
+        mov     [cs:save_ss], ss
+        mov     [cs:save_sp], sp
+        mov     ax, cs                  ; = 0xFFFF (HMA)
+        cli
+        mov     ss, ax
+        mov     sp, drv_stack_top
+        sti
+        mov     ds, ax
+        mov     es, ax
+        mov     ax, g_eregs             ; &g_eregs (near) -> AX (register calling)
+        call    xms_dispatch32_
+        cli
+        mov     ss, [cs:save_ss]
+        mov     sp, [cs:save_sp]
+        sti
+        pop     es                      ; restore caller ES
+        pop     ds                      ; restore caller DS
+        mov     eax, [cs:g_eregs+0]     ; return the wide results
+        mov     ebx, [cs:g_eregs+4]
+        mov     ecx, [cs:g_eregs+8]
+        mov     edx, [cs:g_eregs+12]
+        retf
+
+;----------------------------------------------------------------------------
 ; Initialised DATA (copied with the blob; survives the BSS-zero)
 ;----------------------------------------------------------------------------
         segment _DATA
 g_inited        db 0                    ; 0 until the first XMS call inits the engine
+g_is386         db 0                    ; 1 iff CPU is 386+ (gates the 32-bit super-fns, #70)
 
 ;----------------------------------------------------------------------------
 ; Engine BSS (0xC000-based; zeroed by the one-time init)
@@ -151,6 +235,7 @@ g_inited        db 0                    ; 0 until the first XMS call inits the e
         segment _BSS
         alignb 2
 g_regs:         resw 8                  ; xms_regs_t: ax,bx,cx,dx,si,di,ds,es
+g_eregs:        resd 4                  ; xms_regs32_t: eax,ebx,ecx,edx (386+ super-fns, #70)
 save_ss:        resw 1
 save_sp:        resw 1
 drv_stack:      resb 1024
