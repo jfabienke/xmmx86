@@ -94,10 +94,13 @@ extern int running_high(void);          /* ckhigh.asm: CS >= 0xA000 */
 static int a20_apply(int on)
 {
 #if defined(__WATCOMC__)
-    /* When the engine is relocated into the HMA it executes from FFFF:xxxx, so
-     * A20 must stay on -- physically dropping it would unmap our own code. The
-     * ref-count is still tracked (Query reflects it); only the physical disable
-     * is suppressed. */
+    /* When the engine itself is relocated into the HMA it executes from FFFF:xxxx,
+     * so A20 must stay on -- physically dropping it would unmap our own code. The
+     * ref-count is still tracked (Query reflects it); only the physical disable is
+     * suppressed. NOTE: do NOT extend this to "HMA allocated by a client" -- a
+     * client (MS-DOS go-high) tests A20 by enabling AND disabling it (05/06/05); if
+     * Disable is a no-op while DOS owns the HMA, that test sees A20 stuck on and
+     * the boot hangs. Real XMS managers honour Local Disable; so do we. */
     if (!on && running_high()) return HAL_OK;
 #endif
     if (g_method < 0) xms_a20_select(XMS_A20_AUTO);

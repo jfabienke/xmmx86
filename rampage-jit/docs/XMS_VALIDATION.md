@@ -221,7 +221,7 @@ only `[0, init_base)` into a UMB/HMA.
 
 ## Load-high (#67): UMB-at-INIT implemented; full validation environment-blocked
 
-_Status as of 2026-06-21 10:26 CEST._
+_Status as of 2026-06-22 13:00 CEST (post-`DOS=HIGH` hang now root-caused — see below)._
 
 **Architecture (built, see `build_loadhigh.sh`).** The driver is split into a
 relocatable base-0 engine blob (`xmmeng.asm` + the C engine + movers, linked CODE/
@@ -252,21 +252,84 @@ the HMA.
    is open bus. The `-dLOADHIGH` verify-and-claim can't run on this machine;
    validating it needs a UMA-capable rig (ami286 with CMOS shadow enabled, or a
    NEAT board the driver programs). Hence load-high ships opt-in, not default.
-2. **Post-`DOS=HIGH` hang (separate from load-high).** With `DOS=HIGH`, boot
-   reaches "Kernel: allocated NN Diskbuffers in HMA" then hangs — on the low
-   in-place path too, and *not* the fast-mover self-test (a `-dNO_SELFTEST` build
-   hung identically). This looks like an engine/HMA-interaction bug surfaced by
-   DOS=HIGH, independent of relocation; tracked for follow-up. The default-low
-   driver boots and serves XMS *without* DOS=HIGH (the de-risked path).
-3. **No flush-on-hang trace channel.** 86Box's `char_file` serial device buffers
-   `fwrite` and only flushes on clean close (`char_file_close`); a hung guest is
-   `kill`ed, so `com1.txt` is empty regardless of how much was transmitted.
-   Tracing the hung call needs a flushing channel (a one-line `fflush` in
-   `char_file.c`, or per-call `INT 13h` floppy writes).
+2. **Post-`DOS=HIGH` hang — ROOT-CAUSED (FreeDOS-specific; not a load-high or
+   engine bug).** With `DOS=HIGH` on **FreeDOS**, boot reaches "Kernel: allocated
+   NN Diskbuffers in HMA" then hangs. Full diagnosis below ("Post-`DOS=HIGH` hang:
+   root cause"). Summary: it is **not** relocation, **not** the mover, and **not**
+   the Move (which returns success) — it is FreeDOS re-entering its HMA-resident
+   kernel via `int 21h` with A20 dropped. **MS-DOS 5.0/6.22 are unaffected** (they
+   use a low `int 21h` entry stub). The default-low driver serves XMS fine
+   *without* DOS=HIGH regardless.
+3. ~~No flush-on-hang trace channel.~~ **RESOLVED.** 86Box's `char_file` serial
+   buffers and is empty after a `kill`, but the ISA POST card (`postcard_enabled=1`)
+   logs each port-80h write to **stderr** (`[POST80] XX`, flush-on-write), and the
+   patched build also dumps screen text + CPU/BDA state there. Drivers emit trace
+   via `out 80h, al`. Capture 86Box **stdout** (`2>&1`), not the `-L` logfile.
 
 **TODO (next, when a UMA rig is available):** runtime `/CLAIM=` `/EXCLUDE=`
-`/VERIFY` parsing + a `55 AA` ROM-signature pre-check in `uma_find`; root-cause
-wall #2; then promote load-high from opt-in to auto-detect.
+`/VERIFY` parsing + a `55 AA` ROM-signature pre-check in `uma_find`; then promote
+load-high from opt-in to auto-detect. For FreeDOS+DOS=HIGH support, see the fix
+direction in "Post-`DOS=HIGH` hang" below.
+
+## Post-`DOS=HIGH` hang: root cause (2026-06-22)
+
+The `DOS=HIGH` hang from wall #2 is **FreeDOS-specific** and fully traced. It is
+*not* a load-high, relocation, mover, or Move-correctness bug — it is FreeDOS
+re-entering its HMA-resident kernel through `int 21h` after A20 has been dropped.
+
+**The chain (FreeDOS 1.3 kernel 2042, `DEVICE=XMM286.SYS` + `DOS=HIGH`, ami286):**
+
+1. **Go-high succeeds.** The kernel requests the HMA (XMS `01h`), `fmemcpy`s
+   `HMA_TEXT` to `0xFFFF:` (`inithma.c MoveKernel`), and fills the HMA with disk
+   buffers — printing "Kernel: allocated 43 Diskbuffers = 22876 Bytes in HMA".
+   Every kernel interrupt vector now points **straight into `0xFFFF:xxxx`**
+   (`kernel.asm` relocation trampolines). `forceEnableA20` only self-heals A20
+   *after* the entry-point fetch, so A20 must already be on at entry.
+2. **The kernel execs the shell with A20 disabled.** `load_transfer →
+   exec_user(irp,1) → _DISABLEA20` (`task.c:394`) issues XMS Local Disable A20
+   (`06h`) before transferring to COMMAND.COM — FreeDOS does this for *every*
+   program exec. A standards-honouring XMS manager (ours) drops A20.
+3. **FreeCOM swaps out — and our Move succeeds.** At startup FreeCOM's `kswap`
+   allocates an EMB (`09h`) and moves its transient out (`0Bh`, `cswap.asm
+   XMSexec`). **Stub-trace confirmed our `0Bh` returns `AX=1` (success)** with
+   correct data (A20 is bracketed on around the copy). FreeCOM does *not* check the
+   result (`;;TODO: test of result`, `cswap.asm:345`).
+4. **The hang.** FreeCOM's resident stub then does `int 21h` (resize `4Ah` + exec
+   `4Bh`) into the kernel. The vector points at `0xFFFF:xxxx`; with A20 off (from
+   step 2) the fetch wraps to low memory → garbage → hang. Last screen line is the
+   buffer message; the CPU then wanders the BIOS timer ISR / low segments.
+
+**Why MS-DOS 5.0/6.22 are immune:** their `int 21h` entry stub stays in **low**
+memory and re-enables A20 there before jumping into the HMA, so the exec-time
+disable is harmless. FreeDOS has no such shim (it vectors direct to `0xFFFF:`).
+(MS-DOS 6.22 + XMM286 + DOS=HIGH booted clean earlier in the project; re-confirming
+it is currently environment-blocked — MS-DOS won't boot in the post-`/tmp`-cleanup
+86Box env, unrelated to the driver.)
+
+**Ruled out along the way:**
+- *The LOADALL mover.* `loadall_move` does clobber AX/ES/FLAGS, but the `xms_entry`
+  wrapper restores all caller regs from `g_regs`, so resident clients (FreeCOM via
+  the entry point) are unaffected; only *direct* callers (xmscheck) see it.
+- *The Move data / A20-during-move.* Bracketing the Move with Local Enable/Disable
+  A20 (a correct, spec-compliant fix — `xms_emb.c`, kept) did not change the hang;
+  the Move already had A20 on and returns success.
+- *A blanket "keep A20 on while the HMA is allocated" guard.* This **regressed
+  MS-DOS** — its go-high A20 self-test (`05/06/05` = enable, *disable*, enable)
+  sees A20 stuck-on and fails. Reverted. The real fix cannot suppress Disable
+  globally.
+
+**Fix direction (design, not yet implemented):** A20 must remain *toggleable* for
+client self-tests yet be guaranteed on whenever the HMA-resident kernel is
+entered. The proven pattern is a **low `int 21h` entry shim that re-enables A20**
+(as MS-DOS and HIMEM do), rather than forcing A20 permanently on. This is a real
+design change for FreeDOS+DOS=HIGH coexistence; MS-DOS 5.0/6.22 (the primary
+targets) need nothing. Default-low XMS without DOS=HIGH is unaffected.
+
+**Method note (reusable):** instrument the **resident stub** (`xmm286.asm`
+`xms_entry_tramp`, `-dSTUBTRACE`), never the relocatable engine — adding code to
+the engine perturbs the diff-derived reloc table and corrupts it. The stub is not
+relocated, so a far-CALL wrapper that emits the Move result via `out 80h, al` is
+safe. The trace stream is `[POST80] XX` on 86Box stdout.
 
 ## HMA budget across DOS versions (#67 evidence)
 
