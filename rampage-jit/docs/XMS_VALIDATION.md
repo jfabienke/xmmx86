@@ -310,6 +310,23 @@ the start and leave DOS its known slice" is at best a razor-thin
 MS-DOS-5.0/6.22-only fallback and is impossible elsewhere — confirming
 **UMB-at-INIT** as the load-high strategy, with HMA execution a demoted option.
 
+**BUFFERS sensitivity (the margin has no safe envelope).** _Measured 2026-06-22
+06:01 CEST._ The free-HMA figures above use default `BUFFERS` (~15). DOS places
+each ~528 B disk buffer in the HMA, so a buffer-heavy config collapses the free
+space — re-running 5.0/6.22 with `BUFFERS=40`:
+
+| Version | free @ default | free @ `BUFFERS=40` | Δ |
+|---|---|---|---|
+| MS-DOS 5.0 | `0x3C10` 15,376 B | `0x0820` **2,080 B** | −13,296 B |
+| MS-DOS 6.22 | `0x3810` 14,352 B | `0x0420` **1,056 B** | −13,296 B |
+
+Both lose exactly `0x33F0` = 13,296 B (~25 extra buffers × 528 B; all 40 still fit
+in the HMA, so `pooltop` still reaches the ceiling). At `BUFFERS=40` the 12,788 B
+engine misses by ~11 KB on *both* versions. Because `BUFFERS=` is the user's
+`CONFIG.SYS` choice and not something a driver can constrain, the 286-only
+HMA-carve has no reliable operating room even on its only two candidates —
+reinforcing UMB-at-INIT.
+
 ## Harness notes
 
 - `mem_size=2048` (not 4096): the AMI 286 memory test of 4 MB ran long enough
