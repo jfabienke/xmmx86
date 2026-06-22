@@ -221,7 +221,7 @@ only `[0, init_base)` into a UMB/HMA.
 
 ## Load-high (#67): UMB-at-INIT implemented; full validation environment-blocked
 
-_Status as of 2026-06-22 13:00 CEST (post-`DOS=HIGH` hang now root-caused — see below)._
+_Status as of 2026-06-22 15:30 CEST (post-`DOS=HIGH` hang shown XMS-driver-INDEPENDENT — a FreeDOS-1.3/286 shell bug, not XMM286 — see below; corrects the earlier A20 attribution)._
 
 **Architecture (built, see `build_loadhigh.sh`).** The driver is split into a
 relocatable base-0 engine blob (`xmmeng.asm` + the C engine + movers, linked CODE/
@@ -252,14 +252,16 @@ the HMA.
    is open bus. The `-dLOADHIGH` verify-and-claim can't run on this machine;
    validating it needs a UMA-capable rig (ami286 with CMOS shadow enabled, or a
    NEAT board the driver programs). Hence load-high ships opt-in, not default.
-2. **Post-`DOS=HIGH` hang — ROOT-CAUSED (FreeDOS-specific; not a load-high or
-   engine bug).** With `DOS=HIGH` on **FreeDOS**, boot reaches "Kernel: allocated
-   NN Diskbuffers in HMA" then hangs. Full diagnosis below ("Post-`DOS=HIGH` hang:
-   root cause"). Summary: it is **not** relocation, **not** the mover, and **not**
-   the Move (which returns success) — it is FreeDOS re-entering its HMA-resident
-   kernel via `int 21h` with A20 dropped. **MS-DOS 5.0/6.22 are unaffected** (they
-   use a low `int 21h` entry stub). The default-low driver serves XMS fine
-   *without* DOS=HIGH regardless.
+2. **Post-`DOS=HIGH` hang — NOT XMM286 (XMS-driver-independent; corrected
+   2026-06-22).** With `DOS=HIGH` on **FreeDOS 1.3**, boot reaches "Kernel:
+   allocated NN Diskbuffers in HMA" then hangs. A HIMEM discriminator proves this
+   is **not the XMS manager**: substituting MS-DOS 6.22's (286-capable) HIMEM.SYS
+   reproduces the *identical* hang at the *identical* point. The cause is
+   **FreeDOS 1.3's FreeCOM (a 386/WATCOMC build) faulting on the 286** — the kernel
+   runs far enough to print the buffer message, but the shell dies regardless of
+   the memory manager. MS-DOS's 286-clean COMMAND.COM + XMM286 + DOS=HIGH boots
+   fine. Full analysis below. The default-low driver serves XMS without DOS=HIGH
+   regardless.
 3. ~~No flush-on-hang trace channel.~~ **RESOLVED.** 86Box's `char_file` serial
    buffers and is empty after a `kill`, but the ISA POST card (`postcard_enabled=1`)
    logs each port-80h write to **stderr** (`[POST80] XX`, flush-on-write), and the
@@ -268,68 +270,62 @@ the HMA.
 
 **TODO (next, when a UMA rig is available):** runtime `/CLAIM=` `/EXCLUDE=`
 `/VERIFY` parsing + a `55 AA` ROM-signature pre-check in `uma_find`; then promote
-load-high from opt-in to auto-detect. For FreeDOS+DOS=HIGH support, see the fix
-direction in "Post-`DOS=HIGH` hang" below.
+load-high from opt-in to auto-detect. (FreeDOS+DOS=HIGH on a 286 is blocked by
+FreeDOS's own 386-build shell, not XMM286 — see below.)
 
-## Post-`DOS=HIGH` hang: root cause (2026-06-22)
+## Post-`DOS=HIGH` hang: NOT XMM286 — a FreeDOS-1.3/286 shell bug (2026-06-22)
 
-The `DOS=HIGH` hang from wall #2 is **FreeDOS-specific** and fully traced. It is
-*not* a load-high, relocation, mover, or Move-correctness bug — it is FreeDOS
-re-entering its HMA-resident kernel through `int 21h` after A20 has been dropped.
+The `DOS=HIGH` hang (wall #2) and a related no-DOS=HIGH crash are **independent of
+the XMS manager**, so XMM286 is exonerated. _This corrects an earlier section here
+that blamed an XMM286 A20-at-HMA-entry interaction._
 
-**The chain (FreeDOS 1.3 kernel 2042, `DEVICE=XMM286.SYS` + `DOS=HIGH`, ami286):**
+**Discriminator (decisive).** On the *same* FreeDOS 1.3 image, substitute MS-DOS
+6.22's HIMEM.SYS (286-capable) for `DEVICE=XMM286.SYS` and re-run:
 
-1. **Go-high succeeds.** The kernel requests the HMA (XMS `01h`), `fmemcpy`s
-   `HMA_TEXT` to `0xFFFF:` (`inithma.c MoveKernel`), and fills the HMA with disk
-   buffers — printing "Kernel: allocated 43 Diskbuffers = 22876 Bytes in HMA".
-   Every kernel interrupt vector now points **straight into `0xFFFF:xxxx`**
-   (`kernel.asm` relocation trampolines). `forceEnableA20` only self-heals A20
-   *after* the entry-point fetch, so A20 must already be on at entry.
-2. **The kernel execs the shell with A20 disabled.** `load_transfer →
-   exec_user(irp,1) → _DISABLEA20` (`task.c:394`) issues XMS Local Disable A20
-   (`06h`) before transferring to COMMAND.COM — FreeDOS does this for *every*
-   program exec. A standards-honouring XMS manager (ours) drops A20.
-3. **FreeCOM swaps out — and our Move succeeds.** At startup FreeCOM's `kswap`
-   allocates an EMB (`09h`) and moves its transient out (`0Bh`, `cswap.asm
-   XMSexec`). **Stub-trace confirmed our `0Bh` returns `AX=1` (success)** with
-   correct data (A20 is bracketed on around the copy). FreeCOM does *not* check the
-   result (`;;TODO: test of result`, `cswap.asm:345`).
-4. **The hang.** FreeCOM's resident stub then does `int 21h` (resize `4Ah` + exec
-   `4Bh`) into the kernel. The vector points at `0xFFFF:xxxx`; with A20 off (from
-   step 2) the fetch wraps to low memory → garbage → hang. Last screen line is the
-   buffer message; the CPU then wanders the BIOS timer ISR / low segments.
+| Scenario | XMM286 | MS-DOS HIMEM.SYS |
+|---|---|---|
+| `DOS=HIGH` | hang at "allocated 43 Diskbuffers in HMA" | **identical hang, identical point** |
+| no `DOS=HIGH`, exec programs | FreeCOM `Invalid Opcode` | **same `Invalid Opcode`** |
 
-**Why MS-DOS 5.0/6.22 are immune:** their `int 21h` entry stub stays in **low**
-memory and re-enables A20 there before jumping into the HMA, so the exec-time
-disable is harmless. FreeDOS has no such shim (it vectors direct to `0xFFFF:`).
-(MS-DOS 6.22 + XMM286 + DOS=HIGH booted clean earlier in the project; re-confirming
-it is currently environment-blocked — MS-DOS won't boot in the post-`/tmp`-cleanup
-86Box env, unrelated to the driver.)
+Both failures reproduce on HIMEM ⇒ the XMS manager is not involved.
 
-**Ruled out along the way:**
-- *The LOADALL mover.* `loadall_move` does clobber AX/ES/FLAGS, but the `xms_entry`
-  wrapper restores all caller regs from `g_regs`, so resident clients (FreeCOM via
-  the entry point) are unaffected; only *direct* callers (xmscheck) see it.
-- *The Move data / A20-during-move.* Bracketing the Move with Local Enable/Disable
-  A20 (a correct, spec-compliant fix — `xms_emb.c`, kept) did not change the hang;
-  the Move already had A20 on and returns success.
-- *A blanket "keep A20 on while the HMA is allocated" guard.* This **regressed
-  MS-DOS** — its go-high A20 self-test (`05/06/05` = enable, *disable*, enable)
-  sees A20 stuck-on and fails. Reverted. The real fix cannot suppress Disable
-  globally.
+**Root cause.** FreeDOS 1.3's shell, **FreeCOM 0.85a (XMS_Swap, WATCOMC), is a 386
+build**: it executes a 386-only instruction in its XMS-swap path and faults with
+`Invalid Opcode` (INT 6) on the 286. The FreeDOS *kernel* is 286-clean enough to
+reach the buffer message; the *shell* is what dies. Under `DOS=HIGH` the kernel and
+its INT 6 vector live in the HMA, so the fault surfaces as a silent hang rather
+than a printed message — which is what produced the earlier mis-attribution.
 
-**Fix direction (design, not yet implemented):** A20 must remain *toggleable* for
-client self-tests yet be guaranteed on whenever the HMA-resident kernel is
-entered. The proven pattern is a **low `int 21h` entry shim that re-enables A20**
-(as MS-DOS and HIMEM do), rather than forcing A20 permanently on. This is a real
-design change for FreeDOS+DOS=HIGH coexistence; MS-DOS 5.0/6.22 (the primary
-targets) need nothing. Default-low XMS without DOS=HIGH is unaffected.
+**The real positive signal:** MS-DOS 6.22 (286-clean COMMAND.COM) + XMM286 +
+`DOS=HIGH` booted clean to `A:\>` earlier in the project. XMM286's `DOS=HIGH` path
+works; FreeDOS 1.3 simply cannot run on a 286 with its shipped 386 shell. To run
+FreeDOS on a 286 you need an 8086/286 FreeCOM build, not the 386 one.
 
-**Method note (reusable):** instrument the **resident stub** (`xmm286.asm`
-`xms_entry_tramp`, `-dSTUBTRACE`), never the relocatable engine — adding code to
-the engine perturbs the diff-derived reloc table and corrupts it. The stub is not
-relocated, so a far-CALL wrapper that emits the Move result via `out 80h, al` is
-safe. The trace stream is `[POST80] XX` on 86Box stdout.
+**What the earlier (superseded) A20 analysis got right vs wrong.** The FreeDOS
+kernel really does vector interrupts into `0xFFFF:` and disable A20 on every exec
+(`task.c`), and that *is* why the FreeCOM fault manifests as a hang rather than a
+message under DOS=HIGH — but it is a *consequence* of the FreeCOM fault, not the
+cause. Two code changes from that investigation stand on their own merits and are
+kept: (1) `a20_apply` reverted to the `running_high()`-only guard — a trial "keep
+A20 on while the HMA is allocated" guard **regressed MS-DOS** (its `05/06/05` A20
+self-test needs Disable to actually disable); (2) `xms_emb_move` now brackets the
+copy with Local Enable/Disable A20 (spec-compliant — Move must work regardless of
+the caller's A20 state). Also confirmed sound: the LOADALL mover (its AX/ES/FLAGS
+clobbers are masked by the `xms_entry` wrapper for resident clients) and the
+`0Bh` Move (stub-trace: returns `AX=1`).
+
+**How it surfaced (XMSTools).** Building + running Baron-von-Riedesel's XMSTools
+(JWasm-assembled) under FreeDOS exposed the FreeCOM `Invalid Opcode`; the HIMEM
+substitution then proved it driver-independent. **XMSTools conformance itself is
+still unrun** — it needs a 286-clean shell (MS-DOS COMMAND.COM, or an 8086/286
+FreeCOM), since FreeDOS 1.3's 386 FreeCOM crashes on the 286.
+
+**Method note (reusable).** To attribute a DOS-on-286 failure, swap the XMS driver
+(XMM286 ↔ MS-DOS HIMEM.SYS) on the same image — identical failure ⇒ not the driver.
+To trace runtime state, instrument the **resident stub** (`xmm286.asm`
+`xms_entry_tramp`, `-dSTUBTRACE`), never the relocatable engine (adding engine code
+perturbs the diff-derived reloc table and corrupts it). Trace stream: `[POST80] XX`
+on 86Box **stdout** (postcard → stderr), not the `-L` logfile.
 
 ## HMA budget across DOS versions (#67 evidence)
 
