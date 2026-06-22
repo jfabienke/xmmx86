@@ -24,8 +24,8 @@ boardmap.obj : boardmap.c board.h rampage.h
 	$(CC) $(CFLAGS) -fo=boardmap.obj boardmap.c
 
 # ---- XMMx86 (XMS for 286) engine + on-86Box validation harness ----
-xmscheck.exe : xmscheck.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj xms_umb_uma.obj ext_mem.obj xms_loadall.obj loadall.obj gxfer.obj unreal.obj dma_alloc.obj mm_provider.obj mm_adapt_chipset.obj ck286.obj ck_io.obj umamap.obj uma_io.obj
-	$(LINK) name xmscheck.exe system dos op quiet file xmscheck.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,xms_umb_uma.obj,ext_mem.obj,xms_loadall.obj,loadall.obj,gxfer.obj,unreal.obj,dma_alloc.obj,mm_provider.obj,mm_adapt_chipset.obj,ck286.obj,ck_io.obj,umamap.obj,uma_io.obj
+xmscheck.exe : xmscheck.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj xms_umb_uma.obj ext_mem.obj xms_loadall.obj loadall.obj ckhigh.obj gxfer.obj unreal.obj dma_alloc.obj mm_provider.obj mm_adapt_chipset.obj ck286.obj ck_io.obj umamap.obj uma_io.obj
+	$(LINK) name xmscheck.exe system dos op quiet file xmscheck.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,xms_umb_uma.obj,ext_mem.obj,xms_loadall.obj,loadall.obj,ckhigh.obj,gxfer.obj,unreal.obj,dma_alloc.obj,mm_provider.obj,mm_adapt_chipset.obj,ck286.obj,ck_io.obj,umamap.obj,uma_io.obj
 
 xmscheck.obj : xmscheck.c xms.h xms_loadall.h ext_mem.h
 	$(CC) $(CFLAGS) -fo=xmscheck.obj xmscheck.c
@@ -49,6 +49,8 @@ dma_alloc.obj : dma_alloc.c dma.h
 	$(CC) $(CFLAGS) -fo=dma_alloc.obj dma_alloc.c
 loadall.obj : loadall.asm
 	$(AS) -f obj loadall.asm -o loadall.obj
+ckhigh.obj : ckhigh.asm
+	$(AS) -f obj ckhigh.asm -o ckhigh.obj
 
 mmtsr.com : mmtsr.asm
 	$(AS) -f bin mmtsr.asm -o mmtsr.com

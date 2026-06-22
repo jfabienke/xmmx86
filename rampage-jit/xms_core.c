@@ -244,12 +244,25 @@ unsigned char xms_install_check(void) { return 0x80; }
 int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
 {
     unsigned long kb = ext_mem_size_kb();
-    int hma_exists;
+    gxfer_caps_t  caps;
+    int           can_reach_ext;
+    int           hma_exists;
 
-    g_xfer_init(0);            /* select the CPU-dispatched mover (#68) */
+    g_xfer_init(&caps);        /* detect CPU + select the dispatched mover (#68) */
+    can_reach_ext = (caps.flags & GXFER_F_OVER1MB) ? 1 : 0;
     xms_a20_init();
 
-    hma_exists = (kb >= 64UL) ? 1 : 0;     /* need >=64 KB above 1 MB for the HMA */
+    /* Honest 8088/8086 degenerate path (#69): the HMA and the entire EMB pool live
+     * above 1 MB, reachable only with A20 plus a >1 MB-capable mover. An 8086/8088
+     * has just 20 address lines and no A20 gate, so the CPU-dispatched mover reports
+     * no >1 MB reach (GXFER_F_OVER1MB clear). Advertise that truthfully -- claim no
+     * HMA and carve no EMB -- regardless of what the BIOS/CMOS extended-size byte
+     * says (a stale value, or a downgraded board, must not make us promise memory we
+     * cannot address). UMBs live below 1 MB and are provided separately, so this
+     * stays a real, UMB-only XMS manager on an 8086. */
+    if (!can_reach_ext) kb = 0UL;
+
+    hma_exists = (can_reach_ext && kb >= 64UL) ? 1 : 0;   /* >=64 KB above 1 MB */
     xms_hma_init(hmamin_kb, hma_exists);
 
     if (kb > 0UL) xms_emb_init(ext_mem_base_kb(), kb, num_handles);
