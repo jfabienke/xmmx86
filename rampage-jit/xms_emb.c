@@ -291,9 +291,20 @@ int xms_emb_move(const xms_move_t *m, unsigned char *err)
     if (!resolve(m->dst_handle, m->dst_offset, m->length, &dst_lin,
                  XMS_ERR_DST_HANDLE, XMS_ERR_DST_OFFSET, err)) return 0;
 
-    if (g_xfer_copy_lin((uint32_t) dst_lin, (uint32_t) src_lin, (uint32_t) m->length) != 0) {
-        if (err) *err = XMS_ERR_GENERAL;
-        return 0;
+    /* The move reads/writes extended memory (>=1 MB), so A20 MUST be on for its
+     * duration -- and the XMS spec requires Move to work regardless of the
+     * caller's A20 state. A client can call Move right after the DOS kernel
+     * disabled A20 for a program exec (FreeCOM does exactly this at shell start),
+     * so we cannot assume A20 is up. Bracket the copy with Local Enable/Disable;
+     * the ref-count restores the caller's intent afterward (and a20_apply keeps
+     * A20 physically up while the HMA is in use). */
+    {
+        unsigned char a20err;
+        int rc;
+        xms_a20_local_enable(&a20err);
+        rc = g_xfer_copy_lin((uint32_t) dst_lin, (uint32_t) src_lin, (uint32_t) m->length);
+        xms_a20_local_disable(&a20err);
+        if (rc != 0) { if (err) *err = XMS_ERR_GENERAL; return 0; }
     }
     if (err) *err = 0;
     return 1;
