@@ -268,13 +268,64 @@ the HMA.
 `/VERIFY` parsing + a `55 AA` ROM-signature pre-check in `uma_find`; root-cause
 wall #2; then promote load-high from opt-in to auto-detect.
 
+## HMA budget across DOS versions (#67 evidence)
+
+_Measured 2026-06-22 05:52 CEST._
+
+To decide whether the engine could live in the HMA *alongside* `DOS=HIGH` (the
+"carve the HMA, leave DOS its known slice" idea), each DOS was booted with a
+minimal `CONFIG.SYS` (`DEVICE=HIMEM.SYS` + `DOS=HIGH`, default `BUFFERS`) and a
+probe (`hmamap.com`) queried the DOS HMA manager: `INT 2Fh AX=4A01h` returns
+`BX` = largest free HMA block and `ES:DI` = its start. `ES=FFFF`, so `DI` is DOS's
+kernel HMA high-water and `DI+BX` is the top of DOS's free pool. The HMA is
+65,520 B (~64 KB).
+
+| Version | Machine | kstart (`DI`) | free (`BX`) | DOS uses | pool to `0xFFF0`? |
+|---|---|---|---|---|---|
+| MS-DOS 5.0 | ami286 | `0xC3F0` | `0x3C10` (~15.0 KB) | ~49 KB | yes |
+| MS-DOS 6.22 | ami286 | `0xC7F0` | `0x3810` (~14.0 KB) | ~50 KB | yes |
+| FreeDOS 7.10 + HIMEMX | Pentium | `0xCE60` | `0x319F` (~12.4 KB) | ~52 KB | yes |
+| MS-DOS 7.0 / Win95 | Pentium | `0xCDD0` | `0x0240` (576 B) | ~63 KB | no — top also used |
+| MS-DOS 7.1 / Win98 | Pentium | `0xE480` | `0x0240` (576 B) | ~63 KB | no — top also used |
+
+Notes:
+- **FreeDOS without an XMS driver** keeps its HMA private (no `INT 2Fh 4300h`, no
+  `4A01` pool); it needs HIMEMX/JEMMEX loaded to expose XMS. HimemX (v3.40) is
+  386+, so FreeDOS+HIMEMX was measured on the Pentium.
+- **MS-DOS 7.0/7.1 require a 386+** ("This version of Windows requires a 386 or
+  better processor") — they cannot boot the 286, so they were measured on the
+  p65up5 Pentium board.
+- **Machine-independent.** 5.0/6.22 re-run on the Pentium matched the ami286 to
+  within ≤192 B (≤0.3% of the HMA), both reaching the ceiling (5.0 Pentium
+  `kstart=0xC330`, 6.22 `0xC870`; deltas run both directions = RAM-dependent noise,
+  2 MB vs 32 MB). So HMA layout is set by DOS+HIMEM, not the CPU — the Pentium
+  7.0/7.1 figures are valid stand-ins for any machine.
+
+**Conclusion (why HMA-carve is demoted, UMB-at-INIT preferred).** The engine is
+`ENG_END = 0x31F4` = 12,788 B. It fits the free HMA only on MS-DOS 5.0/6.22, and
+only barely — a ~1.5–2.6 KB margin that vanishes the moment `BUFFERS=` is raised.
+It is 85 B too big for FreeDOS+HIMEMX (12,703 B free), and Win9x leaves just 576 B
+with its kernel occupying the *top* of the HMA as well. So "allocate the HMA from
+the start and leave DOS its known slice" is at best a razor-thin
+MS-DOS-5.0/6.22-only fallback and is impossible elsewhere — confirming
+**UMB-at-INIT** as the load-high strategy, with HMA execution a demoted option.
+
 ## Harness notes
 
 - `mem_size=2048` (not 4096): the AMI 286 memory test of 4 MB ran long enough
   that the post-POST "EXIT FOR BOOT" menu appeared *after* the headless
   Enter-injection window (qt_main.cpp dumps 2–14), so the guest never booted.
   2 MB finishes the mem test inside the window → the injection dismisses the
-  menu → DOS boots. (Clearing `nvr/` each run avoids a CMOS-mismatch setup trap.)
+  menu → DOS boots.
+- **Do NOT `rm -f nvr/*`.** A blank/half-written `ami286.nvr` (e.g. after a
+  `kill -9`'d run) makes the AMI NEAT BIOS flag a keyboard error and halt at the
+  `EXIT FOR BOOT` menu — which then ignores the injected Enter, so the guest is
+  stuck forever. Keep a valid CMOS between runs (clear only `com1.txt`/`RESULT.TXT`).
+  To repair a broken one headlessly, patch the standard CMOS: `0x0E=00` (diag OK),
+  `0x10=40` (floppy A=1.44 MB), `0x14=21` (equip), `0x15/16=80 02` (640K base),
+  `0x17/18=00 04` (1024K ext), zero `0x19–0x2D`, then checksum = `sum(0x10..0x2D)`
+  big-endian at `0x2E/0x2F`. One clean FreeDOS boot then lets 86Box rewrite a
+  fully-valid nvr.
 - `fdd_host_buffering = 0` + per-line append-open/close in `xmscheck` make each
   result line hit the floppy image immediately, surviving a mid-run reset.
 - `fdapm poweroff` no-ops on a 286 (no APM), so the run is bounded by a host
