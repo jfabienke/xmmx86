@@ -10,8 +10,7 @@
 #include "gxfer.h"
 
 #if defined(__WATCOMC__)
-#include <dos.h>                         /* MK_FP / FP_SEG / FP_OFF / int86x */
-#include <string.h>                      /* memset */
+#include <dos.h>                         /* MK_FP / FP_SEG / FP_OFF */
 #include "xms_loadall.h"                 /* loadall_xfer (286), ck_cpu_type */
 extern int g_xfer_unreal(const gxfer_op_t *op);   /* unreal.asm (386+) */
 #endif
@@ -20,7 +19,7 @@ extern int g_xfer_unreal(const gxfer_op_t *op);   /* unreal.asm (386+) */
 static gxfer_cpu_t g_cpu   = GXFER_CPU_386_PLUS;
 static unsigned    g_flags = 0;
 static const char *g_name  = "?";
-static int         g_fast  = 0;          /* use LOADALL/unreal vs INT 15h/87h */
+static int         g_fast  = 0;          /* 1 once the CPU-native mover is proven */
 
 void g_xfer_set_fast(int on) { g_fast = on ? 1 : 0; }
 int  g_xfer_fast(void)       { return g_fast; }
@@ -98,59 +97,16 @@ static int seg_copy(uint32_t dst, uint32_t src, uint32_t len)
     return 0;
 }
 
-/* Build a 286 INT 15h/87h descriptor (8 bytes): limit, base[0:15], base[16:23],
- * access 0x93, reserved word 0. */
-static void set_desc(unsigned char *d, uint32_t base, unsigned int limit)
-{
-    d[0] = (unsigned char)(limit & 0xFF);
-    d[1] = (unsigned char)((limit >> 8) & 0xFF);
-    d[2] = (unsigned char)(base & 0xFF);
-    d[3] = (unsigned char)((base >> 8) & 0xFF);
-    d[4] = (unsigned char)((base >> 16) & 0xFF);
-    d[5] = 0x93;
-    d[6] = 0;
-    d[7] = 0;
-}
-
-/* Universal correctness-first mover: BIOS INT 15h AH=87h (block move) in
- * <=32 KB chunks. Works on any 286+; the safe default until LOADALL/unreal are
- * proven (g_xfer_set_fast). */
-static int int1587_xfer(uint32_t dst, uint32_t src, uint32_t len)
-{
-    union REGS   r;
-    struct SREGS sr;
-    unsigned char gdt[48];
-    unsigned char far *p = gdt;
-
-    while (len > 0) {
-        unsigned int chunk = (len > 0x8000UL) ? 0x8000U : (unsigned int) len;
-        memset(gdt, 0, sizeof(gdt));
-        set_desc(gdt + 0x10, src, chunk - 1);
-        set_desc(gdt + 0x18, dst, chunk - 1);
-        segread(&sr);
-        sr.es  = FP_SEG(p);
-        r.x.si = FP_OFF(p);
-        r.h.ah = 0x87;
-        r.x.cx = (unsigned int)(chunk >> 1);
-        int86x(0x15, &r, &r, &sr);
-        if (r.x.cflag || r.h.ah) return -1;
-        src += chunk;
-        dst += chunk;
-        len -= chunk;
-    }
-    return 0;
-}
-
 static int backend_copy(uint32_t dst, uint32_t src, uint32_t len)
 {
     gxfer_op_t op;
     switch (g_cpu) {
     case GXFER_CPU_386_PLUS:
         if (g_fast) { op.dst = dst; op.src = src; op.len = len; return g_xfer_unreal(&op); }
-        return int1587_xfer(dst, src, len);
+        return -1;                        /* fast path unproven -> MOVE unavailable */
     case GXFER_CPU_286:
         if (g_fast) return loadall_xfer(dst, src, len);
-        return int1587_xfer(dst, src, len);
+        return -1;
     default:
         return seg_copy(dst, src, len);   /* 8086: conventional only */
     }
@@ -202,9 +158,10 @@ int g_xfer_copy_far(void __far *dst, const void __far *src, uint32_t len)
 /*============================================================================
  * Fast-path self-test (#64): prove the CPU-native mover before trusting it.
  * Round-trips a 16-byte pattern conv -> ext(scratch) -> conv via the CPU-native
- * mover (forced on) and compares. Enables g_fast iff it verifies; otherwise the
- * INT 15h/87h fallback stays selected. A 16-byte pattern with both A20-line bits
- * (offset 4 / 0x10) and high bytes set catches a wrap or a stuck-low mover.
+ * mover (forced on) and compares. Enables g_fast iff it verifies; otherwise
+ * g_fast stays 0 and EMB MOVE returns an error (there is no BIOS fallback). A
+ * 16-byte pattern with both A20-line bits (offset 4 / 0x10) and high bytes set
+ * catches a wrap or a stuck-low mover.
  *============================================================================*/
 static const unsigned char g_selftest_pat[16] = {
     0x55, 0xAA, 0x01, 0xFE, 0x10, 0xEF, 0x7C, 0x83,

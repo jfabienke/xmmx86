@@ -94,7 +94,7 @@ int main(void)
         xms_a20_local_disable(&a20e);
     }
     sprintf(line, "Fast mover    : %s\r\n",
-            g_xfer_fast() ? "ENABLED (self-test passed)" : "off (INT 15h/87h)");
+            g_xfer_fast() ? "ENABLED (self-test passed)" : "off (Move disabled)");
     emit(line);
     if (cpu >= CPU_286 && extkb > 0UL)
         ck("fast-mover self-test enabled it", g_xfer_fast() == 1);
@@ -127,7 +127,7 @@ int main(void)
         ck("EMB alloc 4 KB ok", 0);
     }
 
-    /* Portable mover (INT 15h AH=87h): conventional -> ext(h) -> conventional. */
+    /* EMB Move via the active CPU-native mover: conventional -> ext(h) -> conventional. */
     if (h != 0) {
         xms_move_t m;
         for (i = 0; i < 64; i++) src[i] = (unsigned char)(0x40 + i);
@@ -141,7 +141,7 @@ int main(void)
         xms_emb_move(&m, &err);
         ok = 1;
         for (i = 0; i < 64; i++) if (dst[i] != (unsigned char)(0x40 + i)) ok = 0;
-        ck("EMB move via INT 15h/87h (conv<->ext)", ok);
+        ck("EMB move (conv<->ext)", ok);
     }
 
     /* 286 LOADALL round trip -- gated behind A:\LOADALL.GO, since the bring-up
@@ -152,7 +152,7 @@ int main(void)
         if (g) {
             int a20;
             fclose(g);
-            /* INT 15h/87h leaves A20 indeterminate (often off); force it on. */
+            /* ensure A20 is enabled before the LOADALL round trip. */
             err = 0;
             xms_a20_local_enable(&err);
             a20 = xms_a20_query();

@@ -3,8 +3,8 @@
  *
  * The CPU-side xmem/xpkt accessors from dma.h are thin wrappers around the
  * g_xfer substrate: a conventional far pointer becomes a linear address and the
- * transfer rides whatever mover g_xfer selected (INT 15h/87h, 286 LOADALL, or
- * 386 unreal). This is the DMA half of "one substrate beneath every mover."
+ * transfer rides whatever mover g_xfer selected (286 LOADALL or 386 unreal).
+ * This is the DMA half of "one substrate beneath every mover."
  *
  * Host-buildable: a conventional far pointer is modelled as an offset into the
  * g_xfer model memory, so the round trips are verifiable off-target.

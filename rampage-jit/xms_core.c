@@ -63,10 +63,9 @@ static void ok_fail(xms_regs_t *r, int ok, unsigned char err)
  * a boot-time LOADALL hangs the kernel. Scratch is a throwaway 1 KB EMB block
  * (no pool-layout or HMA assumptions); A20 is guaranteed up by the Move handler.
  * g_xfer_self_test enables g_fast iff the round trip verifies byte-for-byte;
- * otherwise the safe INT 15h/87h mover stays selected. Attempted once. */
+ * otherwise the fast path stays off and Move returns an error -- there is no
+ * BIOS fallback. Attempted once. */
 #if defined(__WATCOMC__)
-extern int running_high(void);                      /* ckhigh.asm: CS >= 0xA000 */
-
 static int g_fast_tested = 0;
 
 static void fast_path_ensure(void)
@@ -78,10 +77,9 @@ static void fast_path_ensure(void)
     if (g_fast_tested) return;
     g_fast_tested = 1;                              /* attempt exactly once */
 
-    /* Relocated high (UMB/HMA)? The CPU-native movers can't run at CS>=0xA000;
-     * keep the INT 15h/87h mover (correct, just slower). */
-    if (running_high()) return;
-
+    /* The CPU-native movers run correctly even from the HMA/UMB -- validated:
+     * LOADALL and unreal both work at CS=0xFFFF with A20 pinned -- so we prove
+     * and use the fast path wherever the engine lives (no high/low gate). */
     if (xms_emb_alloc(1UL, &sh, &e)) {              /* 1 KB scratch from the pool */
         if (xms_emb_lock(sh, &lin, &e)) {
             g_xfer_self_test((uint32_t) lin);       /* sets g_fast iff proven */

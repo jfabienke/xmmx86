@@ -4,16 +4,16 @@
  * A KB-granular first-fit allocator with coalescing over the linear extended
  * pool, plus the handle table and the EMB API (fn 08h-0Fh). Block moves (0Bh)
  * validate uniformly, resolve both endpoints to 24-bit linear addresses, and
- * transfer through a backend that is INT 15h AH=87h on the DOS target and a
- * memmove over host model arrays off-target (so the move logic is
+ * transfer through the g_xfer backend -- the CPU-native LOADALL/unreal mover on
+ * the DOS target, a memmove over host model arrays off-target (so the move logic is
  * byte-verifiable). Handles are 1-based; handle 0 in a move = conventional
  * memory (offset is a far pointer). Lock returns the linear == physical address
  * (286: no paging).
  *
  * Bring-up scope (correctness-first): no compaction yet -- a grow-realloc that
  * cannot extend in place fails 0xA0 even if total free is sufficient but
- * fragmented; the LOADALL mover (Phase 4) will add relocation. The INT 15h/87h
- * DOS backend is written to spec but UNTESTED until 86Box validation.
+ * fragmented. The DOS backend is the CPU-native mover (286 LOADALL / 386 unreal),
+ * proven per-machine by the self-test; there is no INT 15h/87h fallback.
  *============================================================================*/
 
 #include "xms.h"
