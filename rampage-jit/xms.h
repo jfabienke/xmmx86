@@ -1,7 +1,7 @@
 /*============================================================================
  * xms.h - eXtended Memory Specification (XMS) contract for 80286 machines
  *
- * The public surface of the XMM286 extended-memory manager: the XMS 3.0
+ * The public surface of the XMMx86 extended-memory manager: the XMS 3.0
  * function codes, the full error-code set, version/HMA constants, the driver
  * configuration, and the manager-layer C APIs (A20, HMA; EMB/UMB to come).
  *

@@ -1,9 +1,9 @@
 ;============================================================================
-; xmmeng.asm - XMM286 relocatable engine side (#67)
+; xmmeng.asm - XMMx86 relocatable engine side (#67)
 ;
 ; This + the C engine (xms_core/...) + the movers are linked into a base-0
 ; raw-bin blob (wlink ORDER CLNAME CODE ...), so every absolute reference is
-; 0-based. The low stub (xmm286.asm) places the engine one of two ways:
+; 0-based. The low stub (xmmx86.asm) places the engine one of two ways:
 ;   - UMB (load-high): copy the blob to UMB:0 -- offset 0, NO relocation.
 ;   - low fallback:    relocate the blob in place via the reloc table, run low.
 ; Either way clients reach the engine through the resident far trampoline.

@@ -1,5 +1,5 @@
 ;============================================================================
-; xmm286.asm - XMM286 low stub: UMB-at-INIT load-high (#67.1, primary path)
+; xmmx86.asm - XMMx86 low stub: UMB-at-INIT load-high (#67.1, primary path)
 ;
 ; The bulk of the driver -- xms_entry + the C engine + state + stack -- is built
 ; into a base-0 raw-bin blob (xmmeng.asm + the C objs) and incbin'd here. The
@@ -19,7 +19,7 @@
 ;     validated on a UMA-capable machine (the dev ami286 has no usable UMA, and
 ;     a destructive UMA probe at boot must not ship as the default).
 ;
-; Build: nasm -dENG_END=<engine _end> [-dLOADHIGH] xmm286.asm
+; Build: nasm -dENG_END=<engine _end> [-dLOADHIGH] xmmx86.asm
 ;        (incbin xmmeng.bin + reloc.bin);
 ;        wlink ORDER CLNAME CODE CLNAME ITEXT format raw bin.
 ;============================================================================

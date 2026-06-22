@@ -1,7 +1,7 @@
 /*============================================================================
  * dma.h - DMA-safe extended-memory allocation contract (NIC <-> MM ABI)
  *
- * The private, frozen ABI between the XMM286 memory manager and a co-designed
+ * The private, frozen ABI between the XMMx86 memory manager and a co-designed
  * ISA bus-master NIC driver. Because one party owns BOTH the extended-memory
  * pool and the device driver, DMA buffers are NOT ordinary XMS handles: they
  * are a distinct allocation class, reserved OUT-OF-BAND from the XMS allocator

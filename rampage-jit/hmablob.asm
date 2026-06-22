@@ -4,7 +4,7 @@
 ;   wlink ... ORDER CLNAME CODE OFFSET=0xC000 ... format raw bin
 ; so every absolute (CS-relative) reference is 0xC000-based. Copied verbatim to
 ; 0xFFFF:0xC000 and far-called there (A20 on), it must run correctly with NO
-; runtime relocation -- this is exactly what the relocated XMM286 engine does.
+; runtime relocation -- this is exactly what the relocated XMMx86 engine does.
 ;
 ; hma_entry is far-called; it reads its own 0xC000-based data and returns the
 ; sum in AX (expect 0x1234) and its own linked offset in BX (expect 0xC000).

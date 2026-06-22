@@ -2,7 +2,7 @@
 
 _Last updated: 2026-06-20 00:01 CEST_
 
-The contract between the **XMM286 memory manager** and a co-designed **ISA
+The contract between the **XMMx86 memory manager** and a co-designed **ISA
 bus-master NIC driver** for a zero-copy-ish 286 network fast path: the NIC DMAs
 Ethernet frames **directly into extended-memory packet buffers** (physical
 addresses < 16 MB), and the CPU reaches those buffers from real mode through
@@ -27,7 +27,7 @@ memory **out-of-band** from the XMS allocator.
 ```
                  80286 real-mode DOS
         +----------------------------------+
-        | XMM286 memory manager            |
+        | XMMx86 memory manager            |
         |  - owns the extended-memory pool |
         |  - reserves DMA-safe buffers     |
         |    BEFORE publishing XMS free    |
@@ -183,7 +183,7 @@ now and future-proof for 386/486 variants.
 
 ## Mapping onto the existing stack
 
-| DMA concept | Existing rampage-jit / XMM286 piece |
+| DMA concept | Existing rampage-jit / XMMx86 piece |
 |---|---|
 | XDMABUF source pool | `MM_CAP_EXTENDED` provider via `mm_extended()` |
 | `dma_sync_*` coherency | `MM_CAP_NONCACHE` + `nc_set()` |

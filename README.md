@@ -1,14 +1,14 @@
-# XMM286 — a hardware-bypass extended/expanded-memory toolkit for the 8088–286 era
+# XMMx86 — a hardware-bypass extended/expanded-memory toolkit for the 8088–286 era
 
 > Drive 1980s memory hardware **directly from synthesized machine code** — no
 > vendor driver, no `INT 67h` / `INT 2Fh` software layer between the program and
 > the silicon. Reverse-engineered from the original drivers, validated on
 > register-accurate emulated hardware.
 
-**XMM286** is two halves that share one philosophy — *bypass the driver, talk to
+**XMMx86** is two halves that share one philosophy — *bypass the driver, talk to
 the hardware directly*:
 
-- **An XMS manager for the 286** (`XMM286.SYS`) — extended memory above 1 MB:
+- **An XMS manager for the 286** (`XMMX86.SYS`) — extended memory above 1 MB:
   Get Version, HMA, the A20 line (KBC / fast-A20 port 92h / C&T NEAT chipset, all
   reference-counted), UMBs, and extended-memory blocks (alloc/lock/move/realloc),
   with a correctness-first INT 15h/87h mover and a **286 LOADALL** fast path. Plus
@@ -191,10 +191,10 @@ the Above Board byte-lane and NEAT shadow carve-out cases, all documented in
 ## Repository layout
 
 ```
-xmm286/
+xmmx86/
 ├── rampage-jit/            the engines + drivers (one flat dir):
 │   ├── xms*.{c,h}          XMS manager: core/dispatcher, A20, HMA, EMB, UMB
-│   ├── xmm286.asm          XMM286.SYS resident device driver (INT 2Fh)
+│   ├── xmmx86.asm          XMMX86.SYS resident device driver (INT 2Fh)
 │   ├── xms_loadall.* loadall.asm   286 LOADALL fast mover
 │   ├── ext_mem.c           extended-memory sizing + MM_PROV_EXTENDED
 │   ├── dma.h / dma_alloc.c DMA-safe (XDMABUF) allocator for ISA bus-master NICs

@@ -1,4 +1,4 @@
-# XMM286 emulator validation (86Box + QEMU)
+# XMMx86 emulator validation (86Box + QEMU)
 
 _86Box runs: 2026-06-20 06:02 → 18:18 CEST · 86Box v6.0 (source build) ·
 FreeDOS 1.3 · machine `ami286`, `mem_size=2048` (1 MB extended), `gfxcard=cga`,
@@ -10,10 +10,10 @@ path, since no 386 machine ROM is available for 86Box here (only `ami286`)._
 
 Two complementary validations on the emulated 286:
 
-1. **`xmscheck.exe`** — drives the XMM286 engine **directly** (linked in) against
+1. **`xmscheck.exe`** — drives the XMMx86 engine **directly** (linked in) against
    real extended memory. Proves the engine logic.
-2. **`xmsload.exe`** — exercises the **resident `XMM286.SYS` driver** through the
-   real **INT 2Fh** XMS interface (`DEVICE=XMM286.SYS` in `CONFIG.SYS`). Proves
+2. **`xmsload.exe`** — exercises the **resident `XMMX86.SYS` driver** through the
+   real **INT 2Fh** XMS interface (`DEVICE=XMMX86.SYS` in `CONFIG.SYS`). Proves
    the device-driver packaging + register trampoline end to end, exactly as a
    real DOS XMS client would see it.
 
@@ -23,7 +23,7 @@ immediately, so a fault/reset still leaves a trail). Config: `box_xms.cfg`.
 ## Result
 
 ```
-XMM286 on-hardware check
+XMMx86 on-hardware check
 ------------------------
 CPU type      : 2 (2=286, 3=386)
 Extended mem  : 1024 KB above 1 MB
@@ -44,7 +44,7 @@ LOADALL ext->conv ...
 RESULT: 10 passed, 0 failed
 ```
 
-**The XMM286 engine is functionally validated on a real 286 environment**, end
+**The XMMx86 engine is functionally validated on a real 286 environment**, end
 to end:
 
 | Capability | Validated on 86Box |
@@ -64,12 +64,12 @@ mover — a conventional→extended→conventional round trip verified byte-for-
 
 ## Resident driver validation (the `xmsload` run, via INT 2Fh)
 
-`DEVICE=XMM286.SYS` loads at boot; `xmsload.exe` then detects and calls it
+`DEVICE=XMMX86.SYS` loads at boot; `xmsload.exe` then detects and calls it
 purely through the public XMS interface (INT 2Fh `4300h`/`4310h` + the far-call
 entry point) — no engine linkage. This is the real packaging path.
 
 ```
-XMM286.SYS client check (via INT 2Fh)
+XMMX86.SYS client check (via INT 2Fh)
 -------------------------------------
 INT 2Fh 4300h -> AL=80
   PASS  XMM installed (AL=80h)
@@ -85,7 +85,7 @@ Lock handle  -> DX:BX=0011:7400
 RESULT: 7 passed, 0 failed
 ```
 
-**The resident `XMM286.SYS` driver loads, is detected, and serves XMS through
+**The resident `XMMX86.SYS` driver loads, is detected, and serves XMS through
 INT 2Fh end to end** — install check, Get Version (`0x0300` + HMA flag), Query
 Free, Allocate, and Lock into extended memory all pass against the live driver.
 
@@ -176,7 +176,7 @@ default. Validated three ways:
 - **`xmscheck`** drives it explicitly post-init: `Fast mover: ENABLED
   (self-test passed)` on both the 286 (86Box, LOADALL) and the 386 (QEMU,
   unreal). (11/11 each.)
-- **Resident `XMM286.SYS`** runs it through the real INT 2Fh dispatch (below).
+- **Resident `XMMX86.SYS`** runs it through the real INT 2Fh dispatch (below).
 
 **Deferred to the first XMS Move, not run at init.** A boot-time LOADALL *hangs*
 the kernel: the self-test completes (verified by video markers — A20 up,
@@ -221,12 +221,12 @@ only `[0, init_base)` into a UMB/HMA.
 
 ## Load-high (#67): UMB-at-INIT implemented; full validation environment-blocked
 
-_Status as of 2026-06-22 15:30 CEST (post-`DOS=HIGH` hang shown XMS-driver-INDEPENDENT — a FreeDOS-1.3/286 shell bug, not XMM286 — see below; corrects the earlier A20 attribution)._
+_Status as of 2026-06-22 15:30 CEST (post-`DOS=HIGH` hang shown XMS-driver-INDEPENDENT — a FreeDOS-1.3/286 shell bug, not XMMx86 — see below; corrects the earlier A20 attribution)._
 
 **Architecture (built, see `build_loadhigh.sh`).** The driver is split into a
 relocatable base-0 engine blob (`xmmeng.asm` + the C engine + movers, linked CODE/
 ITEXT/DATA/BSS so the lazy `xms_driver_init` stays resident) and a low stub
-(`xmm286.asm`) that incbin's the blob plus an in-place reloc table. At DEVICE=
+(`xmmx86.asm`) that incbin's the blob plus an in-place reloc table. At DEVICE=
 INIT the stub places the engine one of two ways:
 
 - **`-dLOADHIGH` (opt-in):** `uma_find` verifies free UMA RAM (write/read/restore
@@ -252,14 +252,14 @@ the HMA.
    is open bus. The `-dLOADHIGH` verify-and-claim can't run on this machine;
    validating it needs a UMA-capable rig (ami286 with CMOS shadow enabled, or a
    NEAT board the driver programs). Hence load-high ships opt-in, not default.
-2. **Post-`DOS=HIGH` hang — NOT XMM286 (XMS-driver-independent; corrected
+2. **Post-`DOS=HIGH` hang — NOT XMMx86 (XMS-driver-independent; corrected
    2026-06-22).** With `DOS=HIGH` on **FreeDOS 1.3**, boot reaches "Kernel:
    allocated NN Diskbuffers in HMA" then hangs. A HIMEM discriminator proves this
    is **not the XMS manager**: substituting MS-DOS 6.22's (286-capable) HIMEM.SYS
    reproduces the *identical* hang at the *identical* point. The cause is
    **FreeDOS 1.3's FreeCOM (a 386/WATCOMC build) faulting on the 286** — the kernel
    runs far enough to print the buffer message, but the shell dies regardless of
-   the memory manager. MS-DOS's 286-clean COMMAND.COM + XMM286 + DOS=HIGH boots
+   the memory manager. MS-DOS's 286-clean COMMAND.COM + XMMx86 + DOS=HIGH boots
    fine. Full analysis below. The default-low driver serves XMS without DOS=HIGH
    regardless.
 3. ~~No flush-on-hang trace channel.~~ **RESOLVED.** 86Box's `char_file` serial
@@ -271,18 +271,18 @@ the HMA.
 **TODO (next, when a UMA rig is available):** runtime `/CLAIM=` `/EXCLUDE=`
 `/VERIFY` parsing + a `55 AA` ROM-signature pre-check in `uma_find`; then promote
 load-high from opt-in to auto-detect. (FreeDOS+DOS=HIGH on a 286 is blocked by
-FreeDOS's own 386-build shell, not XMM286 — see below.)
+FreeDOS's own 386-build shell, not XMMx86 — see below.)
 
-## Post-`DOS=HIGH` hang: NOT XMM286 — a FreeDOS-1.3/286 shell bug (2026-06-22)
+## Post-`DOS=HIGH` hang: NOT XMMx86 — a FreeDOS-1.3/286 shell bug (2026-06-22)
 
 The `DOS=HIGH` hang (wall #2) and a related no-DOS=HIGH crash are **independent of
-the XMS manager**, so XMM286 is exonerated. _This corrects an earlier section here
-that blamed an XMM286 A20-at-HMA-entry interaction._
+the XMS manager**, so XMMx86 is exonerated. _This corrects an earlier section here
+that blamed an XMMx86 A20-at-HMA-entry interaction._
 
 **Discriminator (decisive).** On the *same* FreeDOS 1.3 image, substitute MS-DOS
-6.22's HIMEM.SYS (286-capable) for `DEVICE=XMM286.SYS` and re-run:
+6.22's HIMEM.SYS (286-capable) for `DEVICE=XMMX86.SYS` and re-run:
 
-| Scenario | XMM286 | MS-DOS HIMEM.SYS |
+| Scenario | XMMx86 | MS-DOS HIMEM.SYS |
 |---|---|---|
 | `DOS=HIGH` | hang at "allocated 43 Diskbuffers in HMA" | **identical hang, identical point** |
 | no `DOS=HIGH`, exec programs | FreeCOM `Invalid Opcode` | **same `Invalid Opcode`** |
@@ -296,8 +296,8 @@ reach the buffer message; the *shell* is what dies. Under `DOS=HIGH` the kernel 
 its INT 6 vector live in the HMA, so the fault surfaces as a silent hang rather
 than a printed message — which is what produced the earlier mis-attribution.
 
-**The real positive signal:** MS-DOS 6.22 (286-clean COMMAND.COM) + XMM286 +
-`DOS=HIGH` booted clean to `A:\>` earlier in the project. XMM286's `DOS=HIGH` path
+**The real positive signal:** MS-DOS 6.22 (286-clean COMMAND.COM) + XMMx86 +
+`DOS=HIGH` booted clean to `A:\>` earlier in the project. XMMx86's `DOS=HIGH` path
 works; FreeDOS 1.3 simply cannot run on a 286 with its shipped 386 shell. To run
 FreeDOS on a 286 you need an 8086/286 FreeCOM build, not the 386 one.
 
@@ -321,8 +321,8 @@ still unrun** — it needs a 286-clean shell (MS-DOS COMMAND.COM, or an 8086/286
 FreeCOM), since FreeDOS 1.3's 386 FreeCOM crashes on the 286.
 
 **Method note (reusable).** To attribute a DOS-on-286 failure, swap the XMS driver
-(XMM286 ↔ MS-DOS HIMEM.SYS) on the same image — identical failure ⇒ not the driver.
-To trace runtime state, instrument the **resident stub** (`xmm286.asm`
+(XMMx86 ↔ MS-DOS HIMEM.SYS) on the same image — identical failure ⇒ not the driver.
+To trace runtime state, instrument the **resident stub** (`xmmx86.asm`
 `xms_entry_tramp`, `-dSTUBTRACE`), never the relocatable engine (adding engine code
 perturbs the diff-derived reloc table and corrupts it). Trace stream: `[POST80] XX`
 on 86Box **stdout** (postcard → stderr), not the `-L` logfile.

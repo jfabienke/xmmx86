@@ -1,11 +1,11 @@
 #!/bin/sh
 # ============================================================================
-# build_loadhigh.sh - reproducible build of the #67 load-high XMM286.SYS
+# build_loadhigh.sh - reproducible build of the #67 load-high XMMX86.SYS
 #
 # The driver is two parts:
 #   1. a relocatable ENGINE blob (xmmeng.asm + the C engine + movers), linked as
 #      a base-0 raw bin -- every absolute reference is 0-based;
-#   2. a low STUB (xmm286.asm) that incbin's the blob + an in-place reloc table
+#   2. a low STUB (xmmx86.asm) that incbin's the blob + an in-place reloc table
 #      and, at DEVICE= INIT, either copies the engine into a verified UMB
 #      (-dLOADHIGH) or relocates it in place and runs it low (default).
 #
@@ -72,7 +72,7 @@ echo "ENG_END = $ENG_END"
 # 5. assemble + link the low stub (incbin xmmeng.bin + reloc.bin)
 HIGH=""
 [ "$1" = "LOADHIGH" ] && HIGH="-dLOADHIGH"
-nasm -f obj -dENG_END=$ENG_END $HIGH xmm286.asm -o xmm286.obj
-wlink op quiet ORDER CLNAME CODE CLNAME ITEXT format raw bin name xmm286.sys file xmm286.obj
+nasm -f obj -dENG_END=$ENG_END $HIGH xmmx86.asm -o xmmx86.obj
+wlink op quiet ORDER CLNAME CODE CLNAME ITEXT format raw bin name xmmx86.sys file xmmx86.obj
 
-echo "built xmm286.sys ($(wc -c < xmm286.sys) bytes)  mode=${1:-LOW}"
+echo "built xmmx86.sys ($(wc -c < xmmx86.sys) bytes)  mode=${1:-LOW}"

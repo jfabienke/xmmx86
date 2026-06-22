@@ -23,7 +23,7 @@ boardmap.exe : boardmap.obj board.obj jit.obj driver.obj
 boardmap.obj : boardmap.c board.h rampage.h
 	$(CC) $(CFLAGS) -fo=boardmap.obj boardmap.c
 
-# ---- XMM286 (XMS for 286) engine + on-86Box validation harness ----
+# ---- XMMx86 (XMS for 286) engine + on-86Box validation harness ----
 xmscheck.exe : xmscheck.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj xms_umb_uma.obj ext_mem.obj xms_loadall.obj loadall.obj gxfer.obj unreal.obj dma_alloc.obj mm_provider.obj mm_adapt_chipset.obj ck286.obj ck_io.obj umamap.obj uma_io.obj
 	$(LINK) name xmscheck.exe system dos op quiet file xmscheck.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,xms_umb_uma.obj,ext_mem.obj,xms_loadall.obj,loadall.obj,gxfer.obj,unreal.obj,dma_alloc.obj,mm_provider.obj,mm_adapt_chipset.obj,ck286.obj,ck_io.obj,umamap.obj,uma_io.obj
 
@@ -131,7 +131,7 @@ jit.obj : jit.c rampage.h
 driver.obj : driver.asm
 	$(AS) -f obj driver.asm -o driver.obj
 
-# ---- XMM286.SYS resident device driver + INT 2Fh client validator ----
+# ---- XMMX86.SYS resident device driver + INT 2Fh client validator ----
 # Built as a single-segment raw binary (one DGROUP => CS=DS=DGROUP, device
 # header at offset 0). Copydown split (#66): the explicit ORDER places the
 # init-only _ITEXT class AFTER _BSS, so the driver reports its resident end at
@@ -139,11 +139,11 @@ driver.obj : driver.asm
 # _BSS into the image as zeros. Validated on 86Box: loads, detected via INT 2Fh
 # 4300h (AL=80h), serves XMS through the entry point, and the resident image
 # excludes the discarded init code.
-xmm286.sys : xmm286.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj ext_mem.obj gxfer.obj xms_loadall.obj loadall.obj unreal.obj mm_provider.obj ck_io.obj
-	$(LINK) op quiet ORDER CLNAME CODE CLNAME DATA CLNAME BSS CLNAME ITEXT format raw bin name xmm286.sys libpath $(%WATCOM)/lib286/dos library clibs file xmm286.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,ext_mem.obj,gxfer.obj,xms_loadall.obj,loadall.obj,unreal.obj,mm_provider.obj,ck_io.obj
+xmmx86.sys : xmmx86.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj ext_mem.obj gxfer.obj xms_loadall.obj loadall.obj unreal.obj mm_provider.obj ck_io.obj
+	$(LINK) op quiet ORDER CLNAME CODE CLNAME DATA CLNAME BSS CLNAME ITEXT format raw bin name xmmx86.sys libpath $(%WATCOM)/lib286/dos library clibs file xmmx86.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,ext_mem.obj,gxfer.obj,xms_loadall.obj,loadall.obj,unreal.obj,mm_provider.obj,ck_io.obj
 
-xmm286.obj : xmm286.asm
-	$(AS) -f obj xmm286.asm -o xmm286.obj
+xmmx86.obj : xmmx86.asm
+	$(AS) -f obj xmmx86.asm -o xmmx86.obj
 
 xmsload.exe : xmsload.obj xmscli.obj
 	$(LINK) name xmsload.exe system dos op quiet file xmsload.obj,xmscli.obj
