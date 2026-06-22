@@ -7,7 +7,7 @@
  * route to it. This is the JIT-the-exact-primitive thesis at the mover level.
  *
  *   8086/8088  -> segmented real-mode copy (conventional only; no >1 MB path)
- *   80286      -> 286 LOADALL (hidden descriptor base >1 MB) + INT 15h/87h
+ *   80286      -> 286 LOADALL (hidden descriptor base >1 MB)
  *   80386+     -> unreal-mode rep movsd (flat 4 GB-limit segment, 32-bit offs)
  *
  * Contract: copies arbitrary byte counts; >64 KB single transfers need a 386+
@@ -57,9 +57,9 @@ typedef struct {
 /* Detect the CPU, pick the backend, fill caps. Returns 0 on success. */
 int g_xfer_init(gxfer_caps_t *caps);
 
-/* Enable the CPU-native fast mover (286 LOADALL / 386 unreal). Default OFF: until
- * the self-test (#64) proves it on this machine, the safe INT 15h/87h fallback
- * is used on 286+. */
+/* Enable the CPU-native fast mover (286 LOADALL / 386 unreal). Default OFF until
+ * the self-test (#64) proves it on this machine; if it can't be proven, EMB MOVE
+ * returns an error (there is no BIOS fallback). */
 void g_xfer_set_fast(int on);
 
 /* Is the CPU-native fast mover currently selected? (reflects the self-test.) */
@@ -68,8 +68,8 @@ int g_xfer_fast(void);
 /* Prove the CPU-native fast mover on THIS machine: round-trip a known pattern
  * through scratch_lin (a >1 MB linear address that is free to clobber) and
  * compare byte-for-byte. Enables the fast path (g_fast) iff it verifies;
- * otherwise leaves the safe INT 15h/87h fallback selected. The caller must
- * guarantee A20 is enabled. Returns 1 if the fast path is now on, else 0
+ * otherwise the fast path stays off and EMB MOVE returns an error. The caller
+ * must guarantee A20 is enabled. Returns 1 if the fast path is now on, else 0
  * (including 8086, which has no >1 MB mover). */
 int g_xfer_self_test(uint32_t scratch_lin);
 
