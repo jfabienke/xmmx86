@@ -31,8 +31,18 @@
 %endif
 %define ENG_PARA ((ENG_END + 15) / 16)
 
-UMA_LO  equ 0D000h                       ; scan floor (skip A000-CFFF: video / VGA option ROM)
-UMA_HI  equ 0F000h                       ; scan ceiling (F000+ = system ROM)
+%ifndef UMA_LO
+%define UMA_LO 0D000h                     ; scan floor (skip A000-CFFF: video / VGA option ROM)
+%endif
+%ifndef UMA_HI
+; Scan ceiling D000-DFFF. NOT E000-FFFF: E000-EFFF is commonly the system-BIOS
+; shadow -- writable RAM but IN USE. Demonstrated on QEMU/SeaBIOS (#67): the old
+; D000-EFFF range made uma_find claim a 0xE800 run that was the live BIOS; copying
+; the engine over it hung the machine after INIT returned. Raw writability != free,
+; so restrict to the conservative D000-DFFF window. A /CLAIM= override (TODO) can
+; widen it on hardware where E000-EFFF is genuinely free UMA.
+%define UMA_HI 0E000h
+%endif
 
         segment _TEXT  public align=1 class=CODE  use16
         segment _ITEXT public align=1 class=ITEXT use16
@@ -129,6 +139,54 @@ do_init:
 %ifdef LOADHIGH
         ; --- verify + claim a free UMA window >= ENG_PARA paragraphs ---
         call    uma_find                ; -> AX = UMB segment (0 if none)
+%ifdef LHTRACE
+        ; #67 trace: emit to port 80h (86Box postcard) AND port E9h (QEMU debugcon).
+        ; 0x67 + uma_find result hi, then a per-16K writability map of C000-F000
+        ; (<seg_hi>,<01=RW/00=not>), then staged markers 68..6B in the HIGH path.
+        push    ax
+        push    bx
+        push    cx
+        push    es
+        mov     al, 067h
+        out     080h, al
+        out     0E9h, al
+        mov     al, ah                  ; uma_find result hi
+        out     080h, al
+        out     0E9h, al
+        mov     bx, 0C000h              ; map the whole adapter area C000-EFFF
+.tloop:
+        cmp     bx, 0F000h
+        jae     .tdone
+        mov     es, bx
+        cli
+        mov     ah, [es:0]
+        mov     al, ah
+        not     al
+        mov     [es:0], al              ; write complement
+        mov     ch, [cs:0]              ; guard read
+        mov     cl, [es:0]              ; readback
+        mov     [es:0], ah              ; restore
+        sti
+        mov     al, bh                  ; 16K block id
+        out     080h, al
+        out     0E9h, al
+        mov     al, ah
+        not     al
+        cmp     cl, al                  ; writable?
+        mov     al, 0
+        jne     .twr
+        mov     al, 1
+.twr:
+        out     080h, al
+        out     0E9h, al
+        add     bx, 0400h
+        jmp     .tloop
+.tdone:
+        pop     es
+        pop     cx
+        pop     bx
+        pop     ax
+%endif
         test    ax, ax
         jz      .low
 
@@ -143,18 +201,38 @@ do_init:
         cld
         rep     movsb
         pop     ds
+%ifdef LHTRACE
+        mov     al, 068h                ; stage: blob copied to UMB
+        out     080h, al
+        out     0E9h, al
+%endif
 
         ; --- eng_entry -> UMB:0 ---
         mov     ax, [cs:umb_seg]
         mov     word [cs:eng_entry], 0
         mov     [cs:eng_entry+2], ax
+%ifdef LHTRACE
+        mov     al, 069h                ; stage: eng_entry repointed
+        out     080h, al
+        out     0E9h, al
+%endif
 
         call    hook_2f
+%ifdef LHTRACE
+        mov     al, 06Ah                ; stage: INT 2Fh hooked
+        out     080h, al
+        out     0E9h, al
+%endif
 
         ; --- resident-end = init_base: DOS reclaims _ITEXT (engine now in UMA) ---
         les     bx, [rh_off]
         mov     word [es:bx+14], init_base
         mov     word [es:bx+16], cs
+%ifdef LHTRACE
+        mov     al, 06Bh                ; stage: resident-end set, returning
+        out     080h, al
+        out     0E9h, al
+%endif
         ret
 %endif
 
