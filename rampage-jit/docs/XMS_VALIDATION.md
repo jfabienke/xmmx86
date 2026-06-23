@@ -295,12 +295,21 @@ the HMA.
   emits to both (gated `-dLHTRACE`); since the stub is never relocated, this is
   immune to the engine-trace fragility noted for the relocatable blob.
 
-**TODO (positive HIGH demo + hardening):** a positive relocation demo needs a rig
-that presents genuinely-free writable UMA at INIT — real NEAT hardware with the
-384K hole exposed as DRAM, or a chipset the driver programs to enable free shadow.
-Plus: runtime `/CLAIM=` `/EXCLUDE=` `/VERIFY` parsing (so a user can widen the safe
-window where E000h–EFFFh is genuinely free) + a `55 AA` ROM-signature pre-check in
-`uma_find`; then promote load-high from opt-in to auto-detect.
+**`55 AA` ROM-signature pre-check — DONE (#71, 2026-06-23).** `uma_find` now
+detects an option-ROM header (`55 AA` on a 2 KB boundary) and skips the whole ROM
+(length from the size byte × 512), so it never claims a *writable ROM shadow* (RAM
+the BIOS copied a ROM into — passes the write/read probe but is in use). The check
+is a non-destructive read, runs before the write probe, and is 8086-safe. Validated
+on QEMU by pointing the scan at C000h: it detected + skipped the real video BIOS and
+its extensions (`55 C0`, `55 CA`, `55 CB` trace) and booted clean; the default
+D000h–DFFFh build still boots + serves XMS (no regression).
+
+**TODO (remaining hardening + positive demo):** runtime `/CLAIM=` `/EXCLUDE=`
+`/VERIFY` parsing (#72 — so a user can widen the window where E000h–EFFFh is
+genuinely free); then a positive relocation demo (#73) on a rig that presents
+genuinely-free writable UMA at INIT — real NEAT hardware with the 384K hole exposed
+as DRAM, or a chipset the driver programs to enable free shadow — and promote
+load-high from opt-in to auto-detect.
 
 **Init-code disposal — verified open, not pursued (2026-06-23).** The engine
 inits *lazily* (first XMS call), so its `_ITEXT` (the `xms_*_init` functions,
