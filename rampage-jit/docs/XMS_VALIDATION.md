@@ -304,12 +304,23 @@ on QEMU by pointing the scan at C000h: it detected + skipped the real video BIOS
 its extensions (`55 C0`, `55 CA`, `55 CB` trace) and booted clean; the default
 D000h–DFFFh build still boots + serves XMS (no regression).
 
-**TODO (remaining hardening + positive demo):** runtime `/CLAIM=` `/EXCLUDE=`
-`/VERIFY` parsing (#72 — so a user can widen the window where E000h–EFFFh is
-genuinely free); then a positive relocation demo (#73) on a rig that presents
+**DEVICE= option parsing — DONE (#72, 2026-06-23).** The stub parses its `DEVICE=`
+command line (request packet `+0x12` far ptr) for `/CLAIM=lo-hi` (set the scan
+window — e.g. widen to where E000h–EFFFh is genuinely free), `/EXCLUDE=lo-hi` (carve
+a hole the scan skips), `/ADAPTERRAM=lo-hi` / `/ADAPTERROM=lo-hi` (declare a card's
+window off-limits — aliases of EXCLUDE for the claimer), and `/VERIFY` (extra
+write/read probe pass). Segments are 4 hex digits; parser is 8086-safe + init-only.
+Validated on QEMU: `/CLAIM=C000-E000` moved the scan floor to C000 (it then detected
+the video BIOS via #71), `/EXCLUDE=CA00-CC00` carved out the CA00–CBFF ROMs (skipped
+before the ROM check fired), `/VERIFY` flag set — parse trace `50 C0 E0 CA CC 01`;
+default (no options) still boots + serves XMS (no regression). The build-time
+`-dUMA_LO=`/`-dUMA_HI=` overrides still set the defaults the runtime options start from.
+
+**TODO (positive demo):** a positive relocation demo (#73) on a rig that presents
 genuinely-free writable UMA at INIT — real NEAT hardware with the 384K hole exposed
-as DRAM, or a chipset the driver programs to enable free shadow — and promote
-load-high from opt-in to auto-detect.
+as DRAM, or a chipset the driver programs to enable free shadow — then promote
+load-high from opt-in to auto-detect. See the QEMM386 RE (`qemm386/re/`) for the
+reference classifier architecture (priority-predicate type map).
 
 **Init-code disposal — verified open, not pursued (2026-06-23).** The engine
 inits *lazily* (first XMS call), so its `_ITEXT` (the `xms_*_init` functions,
