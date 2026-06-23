@@ -72,6 +72,8 @@ echo "ENG_END = $ENG_END"
 # 5. assemble + link the low stub (incbin xmmeng.bin + reloc.bin)
 HIGH=""
 [ "$1" = "LOADHIGH" ] && HIGH="-dLOADHIGH"
+[ -n "$LHTRACE" ] && HIGH="$HIGH -dLHTRACE"   # optional #67 stub trace (ports 80h/E9h)
+[ -n "$NASMEXTRA" ] && HIGH="$HIGH $NASMEXTRA" # optional extra stub defines (e.g. UMA bounds)
 nasm -f obj -dENG_END=$ENG_END $HIGH xmmx86.asm -o xmmx86.obj
 wlink op quiet ORDER CLNAME CODE CLNAME ITEXT format raw bin name xmmx86.sys file xmmx86.obj
 

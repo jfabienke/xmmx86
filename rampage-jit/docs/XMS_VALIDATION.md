@@ -219,9 +219,13 @@ no runtime-reachable code was misfiled into the discarded segment.
 This split is also the prerequisite for #67 (load-high): self-relocation copies
 only `[0, init_base)` into a UMB/HMA.
 
-## Load-high (#67): UMB-at-INIT implemented; full validation environment-blocked
+## Load-high (#67): UMB-at-INIT implemented + made safe; positive demo env-blocked
 
-_Status as of 2026-06-22 15:30 CEST (post-`DOS=HIGH` hang shown XMS-driver-INDEPENDENT — a FreeDOS-1.3/286 shell bug, not XMMx86 — see below; corrects the earlier A20 attribution)._
+_Status as of 2026-06-23 00:30 CEST. Mechanism + safety validated across two
+emulators (86Box, QEMU); a serious UMA-claim safety bug found and fixed; a positive
+HIGH-relocation demo remains environment-blocked (no free writable UMA at INIT).
+The post-`DOS=HIGH` analysis below is unchanged (XMS-driver-INDEPENDENT — a
+FreeDOS-1.3/286 shell bug, not XMMx86)._
 
 **Architecture (built, see `build_loadhigh.sh`).** The driver is split into a
 relocatable base-0 engine blob (`xmmeng.asm` + the C engine + movers, linked CODE/
@@ -230,48 +234,73 @@ ITEXT/DATA/BSS so the lazy `xms_driver_init` stays resident) and a low stub
 INIT the stub places the engine one of two ways:
 
 - **`-dLOADHIGH` (opt-in):** `uma_find` verifies free UMA RAM (write/read/restore
-  probe, D000h–EFFFh, each paragraph bracketed CLI/STI), copies the engine
+  probe, **D000h–DFFFh**, each paragraph bracketed CLI/STI), copies the engine
   directly into a claimed UMB at offset 0 (no reloc, no INT 21h 48h — the manager
   owns the RAM), points the resident INT 2Fh trampoline at it, and reports a
-  stub-only resident-end. DOS keeps only the stub; the engine lives in UMA.
+  stub-only resident-end. DOS keeps only the stub; the engine lives in UMA. The
+  ceiling is D000h–DFFFh (not –EFFFh): E000h–FFFFh is commonly the system-BIOS
+  shadow — writable RAM but *in use* — see the safety fix below.
 - **default (low):** relocate the engine in place via the reloc table and run it
   resident low. No conventional saving, but boots everywhere — so the *default*
   build never runs a destructive UMA probe at boot.
 
 **Reloc table.** Derived by linking the engine at three bases (0/0x800/0x1000)
-and recording every word that shifts by the base delta in *both* steps — 358
-entries, complete coverage. Engine ~9098 B, `ENG_END`/DGROUP `0x31f4`.
+and recording every word that shifts by the base delta in *both* steps — 378
+entries, complete coverage. Engine ~9490 B, `ENG_END`/DGROUP `0x338c`.
 
 **De-risked + validated mechanism (committed earlier):** the relocatable engine
 runs from an arbitrary offset and the in-place-relocated engine drives `DOS=HIGH`
 (kernel buffers into the HMA) — i.e. relocation works and coexists with DOS in
 the HMA.
 
-**Three environment/tooling walls that block *full* validation here:**
-1. **No usable UMA on the dev `ami286`** — shadow RAM is disabled, so C000h–EFFFh
-   is open bus. The `-dLOADHIGH` verify-and-claim can't run on this machine;
-   validating it needs a UMA-capable rig (ami286 with CMOS shadow enabled, or a
-   NEAT board the driver programs). Hence load-high ships opt-in, not default.
-2. **Post-`DOS=HIGH` hang — NOT XMMx86 (XMS-driver-independent; corrected
-   2026-06-22).** With `DOS=HIGH` on **FreeDOS 1.3**, boot reaches "Kernel:
-   allocated NN Diskbuffers in HMA" then hangs. A HIMEM discriminator proves this
-   is **not the XMS manager**: substituting MS-DOS 6.22's (286-capable) HIMEM.SYS
-   reproduces the *identical* hang at the *identical* point. The cause is
-   **FreeDOS 1.3's FreeCOM (a 386/WATCOMC build) faulting on the 286** — the kernel
-   runs far enough to print the buffer message, but the shell dies regardless of
-   the memory manager. MS-DOS's 286-clean COMMAND.COM + XMMx86 + DOS=HIGH boots
-   fine. Full analysis below. The default-low driver serves XMS without DOS=HIGH
-   regardless.
-3. ~~No flush-on-hang trace channel.~~ **RESOLVED.** 86Box's `char_file` serial
-   buffers and is empty after a `kill`, but the ISA POST card (`postcard_enabled=1`)
-   logs each port-80h write to **stderr** (`[POST80] XX`, flush-on-write), and the
-   patched build also dumps screen text + CPU/BDA state there. Drivers emit trace
-   via `out 80h, al`. Capture 86Box **stdout** (`2>&1`), not the `-L` logfile.
+**Validated this session (2026-06-23, 86Box + QEMU).**
 
-**TODO (next, when a UMA rig is available):** runtime `/CLAIM=` `/EXCLUDE=`
-`/VERIFY` parsing + a `55 AA` ROM-signature pre-check in `uma_find`; then promote
-load-high from opt-in to auto-detect. (FreeDOS+DOS=HIGH on a 286 is blocked by
-FreeDOS's own 386-build shell, not XMMx86 — see below.)
+- **`do_init`'s HIGH-path logic is correct.** A staged stub trace (emitting to
+  port 80h *and* QEMU's debug port E9h via `-debugcon`, gated `-dLHTRACE`) shows
+  the full sequence completing on QEMU: `uma_find` → blob copy → `eng_entry`
+  repoint → INT 2Fh hook → resident-end set → return (markers `67 → 68 → 69 →
+  6A → 6B`). The relocation step itself works.
+
+- **Serious UMA-claim safety bug found + fixed.** The old scan ceiling (`–EFFFh`)
+  made `uma_find` claim *writable-but-in-use* UMA. On QEMU/SeaBIOS, D000h–DFFFh is
+  open bus (not writable) and the first writable 825-paragraph run is at **0xE800
+  — the live system BIOS**; copying the engine over it hung the machine *after*
+  INIT returned (the trace reaches `6B`, then FreeDOS wedges on the next BIOS call).
+  Raw writability ≠ free. **Fix:** restrict the default scan to D000h–DFFFh
+  (`UMA_HI=0E000h`), excluding the E000h–FFFFh system-BIOS region. Re-validated:
+  the default `-dLOADHIGH` build now **boots clean on QEMU** (`uma_find`→0, LOW
+  fallback, `XMSALLOC`/`XMSINFO` work) instead of hanging.
+
+- **The old "no usable UMA" wall was imprecise — corrected.** Both dev machines
+  *do* have writable UMA, but not *free + writable at INIT* in the safe window:
+  - 86Box `ami286`/`p65up5`: D000h–EFFFh is **RO shadow at INIT** — a per-16K
+    write/read probe at DEVICE-init shows every block non-writable, though
+    `umascan` at AUTOEXEC reports it writable. A conventional-RAM sanity probe
+    (2000h:0 → writable) confirms the probe itself is correct, and a guard-access
+    variant (umascan-style) makes no difference. So `uma_find` correctly finds
+    nothing → LOW fallback (no hang).
+  - QEMU i440FX: D000h–DFFFh open bus; the only writable 825-run is the in-use
+    BIOS at E800h (now excluded).
+  Net: **no available emulator presents free, claimable, writable UMA at the moment
+  a DOS device driver INITs**, so the relocation can't be positively demonstrated
+  here — but the mechanism is logic-validated and now *safe* (it will never clobber
+  the BIOS; it falls back to LOW whenever no free UMA is found).
+
+- **Post-`DOS=HIGH` hang — NOT XMMx86 (unchanged).** HIMEM discriminator: MS-DOS
+  6.22's HIMEM.SYS reproduces the identical FreeDOS-1.3 hang → it's FreeDOS's
+  386-build FreeCOM faulting on the 286, not the XMS manager. Full analysis below.
+
+- **Trace channels.** 86Box: ISA POST card logs each `out 80h` to stderr
+  (`[POST80] XX`, flush-on-write). QEMU: `out 0E9h` → `-debugcon file:`. The stub
+  emits to both (gated `-dLHTRACE`); since the stub is never relocated, this is
+  immune to the engine-trace fragility noted for the relocatable blob.
+
+**TODO (positive HIGH demo + hardening):** a positive relocation demo needs a rig
+that presents genuinely-free writable UMA at INIT — real NEAT hardware with the
+384K hole exposed as DRAM, or a chipset the driver programs to enable free shadow.
+Plus: runtime `/CLAIM=` `/EXCLUDE=` `/VERIFY` parsing (so a user can widen the safe
+window where E000h–EFFFh is genuinely free) + a `55 AA` ROM-signature pre-check in
+`uma_find`; then promote load-high from opt-in to auto-detect.
 
 ## Post-`DOS=HIGH` hang: NOT XMMx86 — a FreeDOS-1.3/286 shell bug (2026-06-22)
 
