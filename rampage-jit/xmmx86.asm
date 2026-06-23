@@ -304,6 +304,35 @@ uma_find:
 .scan:
         cmp     bx, UMA_HI
         jae     .none
+        ; --- option-ROM (55 AA) pre-check (#71): option ROMs sit on 2 KB
+        ;     boundaries. A writable ROM *shadow* (BIOS-copied RAM) would pass the
+        ;     RAM probe below yet be in use, so detect the header (a non-destructive
+        ;     read) and skip the whole ROM -- we must never claim it. ---
+        test    bx, 007Fh               ; 2 KB-aligned? (2 KB = 0x80 paragraphs)
+        jnz     .probe
+        mov     es, bx
+        cmp     word [es:0], 0AA55h     ; 55h AAh option-ROM signature
+        jne     .probe
+%ifdef LHTRACE
+        mov     al, 055h                ; trace: option ROM found + skipped ...
+        out     080h, al
+        out     0E9h, al
+        mov     al, bh                  ; ... at this segment (hi byte)
+        out     080h, al
+        out     0E9h, al
+%endif
+        mov     al, [es:2]              ; ROM size in 512-byte blocks
+        xor     ah, ah
+        mov     cl, 5
+        shl     ax, cl                  ; x 32 paragraphs (512/16) = ROM length
+        jnz     .skiprom
+        mov     ax, 0020h               ; bogus 0 size -> skip one 512B block
+.skiprom:
+        add     bx, ax                  ; advance past the ROM
+        mov     dx, bx                  ; restart the run after it
+        xor     cx, cx
+        jmp     .scan
+.probe:
         mov     es, bx
         cli                             ; no handler may observe the probed byte
         mov     al, [es:0]              ; save original
