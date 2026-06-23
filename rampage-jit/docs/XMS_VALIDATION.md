@@ -302,6 +302,23 @@ Plus: runtime `/CLAIM=` `/EXCLUDE=` `/VERIFY` parsing (so a user can widen the s
 window where E000h–EFFFh is genuinely free) + a `55 AA` ROM-signature pre-check in
 `uma_find`; then promote load-high from opt-in to auto-detect.
 
+**Init-code disposal — verified open, not pursued (2026-06-23).** The engine
+inits *lazily* (first XMS call), so its `_ITEXT` (the `xms_*_init` functions,
+~483 B) and the stub's INIT code (`do_init`/`uma_find` + reloc table, ~892 B) stay
+resident — the default LOW build carries ~1.4 KB of spent init code. Tested whether
+`xms_driver_init` can instead run at DEVICE-init (so the #66 copydown could reclaim
+it): a stub variant that forces the lazy init during INIT (`-dINITTEST`, far-calls
+Get Version) **boots clean and serves XMS post-boot on both QEMU/386 and the
+ami286/286** — so INIT-time init is safe; the lazy gate is conservative (it only
+needs to defer the LOADALL self-test, which is already separate). Reclamation was
+*not* implemented, though: the engine `_ITEXT` (483 B) sits mid-blob and the
+resident tail is end-of-BSS, a runtime-only gap absent from the raw bin — putting
+it at the reclaimable tail would cost +3.7 KB of BSS zeros on disk or a full
+compaction. Only the stub-side 892 B is cleanly reclaimable (relocate-to-low +
+copydown), LOW-path only, and not worth the copydown risk on a working driver for
+~6%. Recorded so a future maintainer knows INIT-time init is proven safe and the
+copydown path is open if conventional footprint ever becomes critical.
+
 ## Post-`DOS=HIGH` hang: NOT XMMx86 — a FreeDOS-1.3/286 shell bug (2026-06-22)
 
 The `DOS=HIGH` hang (wall #2) and a related no-DOS=HIGH crash are **independent of
