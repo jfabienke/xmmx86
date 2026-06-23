@@ -137,6 +137,7 @@ init_base:
 
 do_init:
 %ifdef LOADHIGH
+        call    parse_opts              ; /CLAIM= /EXCLUDE= /ADAPTER* /VERIFY (#72)
         ; --- verify + claim a free UMA window >= ENG_PARA paragraphs ---
         call    uma_find                ; -> AX = UMB segment (0 if none)
 %ifdef LHTRACE
@@ -298,12 +299,25 @@ uma_find:
         push    dx
         push    es
         mov     word [cs:umb_seg], 0
-        mov     bx, UMA_LO              ; paragraph under test
-        mov     dx, UMA_LO              ; current run start
+        mov     bx, [cs:uma_lo]         ; paragraph under test (default; /CLAIM=)
+        mov     dx, bx                  ; current run start
         xor     cx, cx                  ; contiguous good paragraphs
 .scan:
-        cmp     bx, UMA_HI
+        cmp     bx, [cs:uma_hi]
         jae     .none
+        ; --- /EXCLUDE= / /ADAPTERRAM= / /ADAPTERROM= window: skip [excl_lo,excl_hi)
+        ;     so we never claim a card window the user declared off-limits (#72). ---
+        cmp     word [cs:excl_hi], 0
+        je      .noexcl
+        cmp     bx, [cs:excl_lo]
+        jb      .noexcl
+        cmp     bx, [cs:excl_hi]
+        jae     .noexcl
+        mov     bx, [cs:excl_hi]        ; inside the excluded window -> skip past it
+        mov     dx, bx
+        xor     cx, cx
+        jmp     .scan
+.noexcl:
         ; --- option-ROM (55 AA) pre-check (#71): option ROMs sit on 2 KB
         ;     boundaries. A writable ROM *shadow* (BIOS-copied RAM) would pass the
         ;     RAM probe below yet be in use, so detect the header (a non-destructive
@@ -343,6 +357,15 @@ uma_find:
         mov     byte [es:0], 0AAh
         cmp     byte [es:0], 0AAh
         jne     .bad
+        cmp     byte [cs:verify_flag], 0   ; /VERIFY: one extra write/read pass (#72)
+        je      .vdone
+        mov     byte [es:0], 055h
+        cmp     byte [es:0], 055h
+        jne     .bad
+        mov     byte [es:0], 0AAh
+        cmp     byte [es:0], 0AAh
+        jne     .bad
+.vdone:
         mov     [es:0], ah              ; restore
         sti
         ; good RAM paragraph
@@ -372,6 +395,189 @@ uma_find:
         ret
 
 umb_seg dw      0
+uma_lo  dw      UMA_LO          ; scan floor (default; /CLAIM= overrides at runtime)
+uma_hi  dw      UMA_HI          ; scan ceiling (default; /CLAIM= overrides)
+excl_lo dw      0               ; one /EXCLUDE= / /ADAPTER* window; 0,0 = none
+excl_hi dw      0
+verify_flag db  0               ; /VERIFY: extra probe pass
+
+;----------------------------------------------------------------------------
+; parse_opts (#72): scan the DEVICE= command line (request packet +0x12 far ptr)
+; for /CLAIM=lo-hi, /EXCLUDE=lo-hi, /ADAPTERRAM=lo-hi, /ADAPTERROM=lo-hi, /VERIFY.
+; Segments are 4 hex digits. /ADAPTER* are aliases of /EXCLUDE for the claimer
+; (a declared card window must not be claimed). 8086-safe; init-only.
+;----------------------------------------------------------------------------
+parse_opts:
+        push    ds
+        push    si
+        les     bx, [cs:rh_off]         ; es:bx = request packet
+        mov     si, [es:bx+012h]        ; command-line offset
+        mov     ax, [es:bx+014h]        ; command-line segment
+        mov     ds, ax                  ; ds:si = command line
+.scan:
+        lodsb
+        test    al, al
+        jz      .done
+        cmp     al, 00Dh                ; CR ends the line
+        je      .done
+        cmp     al, '/'
+        jne     .scan
+        mov     di, kw_claim
+        call    kw_try
+        jc      .o_claim
+        mov     di, kw_exclude
+        call    kw_try
+        jc      .o_excl
+        mov     di, kw_adapterram
+        call    kw_try
+        jc      .o_excl
+        mov     di, kw_adapterrom
+        call    kw_try
+        jc      .o_excl
+        mov     di, kw_verify
+        call    kw_try
+        jc      .o_verify
+        jmp     .scan
+.o_claim:
+        call    parse_range             ; cx=lo dx=hi, CF=ok
+        jnc     .scan
+        mov     [cs:uma_lo], cx
+        mov     [cs:uma_hi], dx
+        jmp     .scan
+.o_excl:
+        call    parse_range
+        jnc     .scan
+        mov     [cs:excl_lo], cx
+        mov     [cs:excl_hi], dx
+        jmp     .scan
+.o_verify:
+        mov     byte [cs:verify_flag], 1
+        jmp     .scan
+.done:
+%ifdef LHTRACE
+        mov     al, 050h                ; '/' marker: parsed options follow (QEMU E9h)
+        out     0E9h, al
+        mov     al, [cs:uma_lo+1]       ; window lo hi-byte
+        out     0E9h, al
+        mov     al, [cs:uma_hi+1]       ; window hi hi-byte
+        out     0E9h, al
+        mov     al, [cs:excl_lo+1]      ; exclude lo hi-byte
+        out     0E9h, al
+        mov     al, [cs:excl_hi+1]      ; exclude hi hi-byte
+        out     0E9h, al
+        mov     al, [cs:verify_flag]    ; /VERIFY flag
+        out     0E9h, al
+%endif
+        pop     si
+        pop     ds
+        ret
+
+; kw_try: ds:si = text, cs:di = uppercase NUL-terminated keyword. On match, si is
+; advanced past the keyword and CF=1; on mismatch si is unchanged and CF=0.
+kw_try:
+        push    si
+.kc:
+        mov     al, [cs:di]
+        test    al, al
+        jz      .kyes                   ; keyword fully matched
+        mov     ah, [si]
+        cmp     ah, 'a'
+        jb      .kup
+        cmp     ah, 'z'
+        ja      .kup
+        sub     ah, 020h                ; uppercase the input char
+.kup:
+        cmp     al, ah
+        jne     .kno
+        inc     si
+        inc     di
+        jmp     .kc
+.kyes:
+        add     sp, 2                   ; drop saved si (keep it advanced)
+        stc
+        ret
+.kno:
+        pop     si                      ; restore si
+        clc
+        ret
+
+; parse_range: ds:si -> "=HHHH-HHHH". Out cx=lo seg, dx=hi seg, CF=1 if ok.
+parse_range:
+        lodsb
+        cmp     al, '='
+        jne     .rno
+        call    parse_hex4              ; bx = lo, CF=ok
+        jnc     .rno
+        mov     cx, bx
+        lodsb
+        cmp     al, '-'
+        jne     .rno
+        call    parse_hex4              ; bx = hi
+        jnc     .rno
+        mov     dx, bx
+        stc
+        ret
+.rno:
+        clc
+        ret
+
+; parse_hex4: ds:si -> exactly 4 hex digits -> bx, CF=1 if ok, si advanced.
+; Preserves cx/dx.
+parse_hex4:
+        push    cx
+        mov     cx, 4
+        xor     bx, bx
+.h4:
+        mov     al, [si]
+        call    hexval                  ; al = 0..15, CF=1 if hex
+        jnc     .h4bad
+        shl     bx, 1
+        shl     bx, 1
+        shl     bx, 1
+        shl     bx, 1
+        or      bl, al
+        inc     si
+        loop    .h4
+        pop     cx
+        stc
+        ret
+.h4bad:
+        pop     cx
+        clc
+        ret
+
+; hexval: al = char -> al = 0..15 + CF=1 if hex digit, else CF=0.
+hexval:
+        cmp     al, '0'
+        jb      .hno
+        cmp     al, '9'
+        jbe     .h09
+        cmp     al, 'a'
+        jb      .hAF
+        cmp     al, 'f'
+        ja      .hno
+        sub     al, 020h                ; lower -> upper
+.hAF:
+        cmp     al, 'A'
+        jb      .hno
+        cmp     al, 'F'
+        ja      .hno
+        sub     al, 'A'-10
+        stc
+        ret
+.h09:
+        sub     al, '0'
+        stc
+        ret
+.hno:
+        clc
+        ret
+
+kw_claim      db "CLAIM",0
+kw_exclude    db "EXCLUDE",0
+kw_adapterram db "ADAPTERRAM",0
+kw_adapterrom db "ADAPTERROM",0
+kw_verify     db "VERIFY",0
 %endif
 
 ;--- the base-0 engine + reloc table (init-only; used during do_init) ---
