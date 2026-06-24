@@ -612,6 +612,46 @@ install-check, `E2 <verLo> <verHi> <hma>` GetVersion, `E4 <lf…> <tot…>` Quer
 presents claimable UMA, so the LOAD-HIGH copy-to-`UMB` path is still unexercised
 on a CPU (the same free-UMA hardware gate as #67/#73's positive demo).
 
+## Resident footprint matrix (#77)
+
+_Measured 2026-06-24 11:17 CEST · per-tier `xmmeng` maps + the multi-blob stub
+map (`init_base` = 158 B resident `_TEXT`)._
+
+Tier-tailoring **inverted** the driver's earlier footprint property: the resident
+image used to be CPU-*independent* (one binary, same bytes on every CPU); it is
+now CPU-*dependent* by design — each CPU keeps only its tier's blob resident.
+
+**Resident bytes — CPU tier × placement:**
+
+| CPU tier | LOW (conventional) | LOAD-HIGH (conventional) | engine in UMB |
+|---|---|---|---|
+| tier 0 (8088/8086) | **4,312** (~4.2 KB) | 158 | 4,154 |
+| tier 1 (286)       | **11,514** (~11.2 KB) | 158 | 11,356 |
+| tier 2 (386+)      | **11,640** (~11.4 KB) | 158 | 11,482 |
+| _ref: untiered (post-#76)_ | _13,614_ | _118_ | _12,098_ |
+| _ref: session start_       | _14,744_ | _118_ | _13,228_ |
+
+`LOW = init_base (158 B stub) + tier ENG_END`. `LOAD-HIGH = 158 B stub resident,
+engine in the UMB.`
+
+**Composition (LOW):** resident stub `_TEXT` (158 B, all tiers: device header +
+INT 2Fh handler + trampoline + `finalize_low`) + the selected tier's engine
+blob. The init code, the reloc tables, and the other two blobs are reclaimed.
+Two effects shrink the resident vs the old single-blob driver: (a) the copy-down
+reclaims the init code + reloc table too (the old relocate-in-place kept them
+resident, ~1.4 KB), and (b) per-tier elision — tier 0 sheds the EMB handle tables
++ all HMA/EMB/mover code; tier 2 sheds LOADALL.
+
+**The 8088 conventional-LOW arc:** `14,744 → 13,614` (de-`int86`, #76) `→ 4,312`
+(tier-0 tailoring + copy-down reclaim, #77) — **70.8 % smaller** than session
+start; the 8088 no longer carries the ~7.9 KB of 286+ code + EMB tables it cannot
+use.
+
+**Disk cost of the inversion:** one universal `.SYS` is ~20.7 KB (LOW) / ~21.4 KB
+(LOAD-HIGH) — it carries all three blobs, but only the selected one is ever
+resident (the rest reclaimed at INIT). For a floppy/HDD-era driver this is a
+non-issue; the runtime resident footprint is what dropped.
+
 ## Harness notes
 
 - `mem_size=2048` (not 4096): the AMI 286 memory test of 4 MB ran long enough
