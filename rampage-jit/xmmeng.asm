@@ -34,14 +34,20 @@
         extern xms_dispatch_            ; void xms_dispatch(xms_regs_t *r)
         extern xms_dispatch32_          ; void xms_dispatch32(xms_regs32_t *r)  (386+ super-fns)
         extern xms_driver_init_         ; int  xms_driver_init(unsigned hmamin, unsigned nh)
+        extern xms_umb_init_            ; int  xms_umb_init(const xms_umb_region_t*, int)  (#74)
         extern _edata                   ; start of engine BSS (0xC000-based)
         extern _end                     ; end   of engine BSS
 
 ;----------------------------------------------------------------------------
 ; Entry at the blob base (0xC000): the low A20 trampoline far-jmps here.
+; A fixed 8-byte header so the stub can hand us boot params by offset (an ABI,
+; like eng_entry@0): [jmp near (3)][pad (1)][boot UMB region: seg, paras (4)].
 ;----------------------------------------------------------------------------
 eng_base:
-        jmp     xms_entry               ; 0xC000
+        jmp     xms_entry               ; offset 0 (NASM may emit a 2- or 3-byte jmp)
+        align   4                       ; force the boot header to offset 4 regardless
+boot_umb_seg    dw 0                    ; offset 4: claimable UMB region seg (0 = none) (#74)
+boot_umb_para   dw 0                    ; offset 6: UMB region size in paragraphs
 
 ;----------------------------------------------------------------------------
 ; xms_entry: far-jmp'd here by the low A20 trampoline (the client far-called
@@ -89,6 +95,16 @@ xms_entry:
         xor     ax, ax                  ; xms_driver_init(0 /*hmamin*/, 32 /*nh*/)
         mov     dx, 32
         call    xms_driver_init_
+
+        ; --- seed the UMB pool from the claimable region the stub left in the boot
+        ;     header (#74). boot_umb_seg/para (offset 4/6) form a valid
+        ;     xms_umb_region_t {seg,size_para}; pass &boot_umb_seg, n=1. DS=CS here. ---
+        cmp     word [cs:boot_umb_para], 0
+        je      .noumb
+        mov     ax, boot_umb_seg        ; &region (near; DS=engine seg)
+        mov     dx, 1                   ; one region
+        call    xms_umb_init_
+.noumb:
 
         ; --- detect 386+ once (8086-safe FLAGS probe); gates the 32-bit super-fns.
         ; 8086/88: FLAGS bits 12-15 stuck high. 286 (real mode): stuck low. 386+:

@@ -218,6 +218,25 @@ do_init:
         out     0E9h, al
 %endif
 
+        ; --- hand the engine its UMB region = the claimed run minus the engine slice
+        ;     (es = UMB segment; boot header at engine offset 4/6) (#74) ---
+        mov     ax, [cs:umb_run_para]
+        sub     ax, ENG_PARA            ; paragraphs left after the engine
+        jbe     .noumbrem               ; none -> leave boot_umb = 0 (from the copy)
+        mov     [es:6], ax              ; boot_umb_para
+        mov     ax, [cs:umb_seg]
+        add     ax, ENG_PARA
+        mov     [es:4], ax              ; boot_umb_seg = remainder start
+.noumbrem:
+%ifdef LHTRACE
+        mov     al, 075h                ; #74: UMB-remainder seed -> seg hi, para hi
+        out     0E9h, al
+        mov     al, [es:5]
+        out     0E9h, al
+        mov     al, [es:7]
+        out     0E9h, al
+%endif
+
         call    hook_2f
 %ifdef LHTRACE
         mov     al, 06Ah                ; stage: INT 2Fh hooked
@@ -256,6 +275,14 @@ do_init:
         loop    .pf
         mov     word [cs:eng_entry], blob
         mov     [cs:eng_entry+2], cs
+%ifdef UMBSEED_TEST
+        ; TEST (#74): seed a fake UMB region into the (low) engine's boot header so
+        ; the stub->engine handoff + xms_umb_init + Request-UMB dispatch can be
+        ; verified on QEMU without free UMA. Use CGA RAM B800 (real + writable) so a
+        ; client actually receives a usable UMB. Engine is at cs:blob -> hdr blob+4/6.
+        mov     word [cs:blob+4], 0B800h
+        mov     word [cs:blob+6], 0020h
+%endif
         call    hook_2f
         ; keep the engine + its BSS resident (extent = blob + ENG_END)
         les     bx, [rh_off]
@@ -313,6 +340,8 @@ uma_find:
         jb      .noexcl
         cmp     bx, [cs:excl_hi]
         jae     .noexcl
+        cmp     word [cs:umb_seg], 0    ; locked run ends at the excluded window (#74)
+        jne     .lockrun
         mov     bx, [cs:excl_hi]        ; inside the excluded window -> skip past it
         mov     dx, bx
         xor     cx, cx
@@ -342,6 +371,8 @@ uma_find:
         jnz     .skiprom
         mov     ax, 0020h               ; bogus 0 size -> skip one 512B block
 .skiprom:
+        cmp     word [cs:umb_seg], 0    ; locked run ends at the ROM (#74)
+        jne     .lockrun
         add     bx, ax                  ; advance past the ROM
         mov     dx, bx                  ; restart the run after it
         xor     cx, cx
@@ -368,24 +399,32 @@ uma_find:
 .vdone:
         mov     [es:0], ah              ; restore
         sti
-        ; good RAM paragraph
+        ; good RAM paragraph; keep growing past ENG_PARA to size the UMB remainder (#74)
         inc     cx
+        cmp     word [cs:umb_seg], 0    ; run start already locked (run reached ENG_PARA)?
+        jne     .grow
         cmp     cx, ENG_PARA
-        jae     .found
+        jb      .grow
+        mov     [cs:umb_seg], dx        ; lock: this run is big enough for the engine
+.grow:
         inc     bx
         jmp     .scan
 .bad:
         mov     [es:0], ah              ; restore (best effort)
         sti
+        cmp     word [cs:umb_seg], 0    ; locked run ends here -> record its extent (#74)
+        jne     .lockrun
         inc     bx
         mov     dx, bx                  ; run restarts after the bad paragraph
         xor     cx, cx
         jmp     .scan
-.found:
-        mov     [cs:umb_seg], dx
-        mov     ax, dx
+.lockrun:
+        mov     [cs:umb_run_para], cx   ; full run length (engine slice + UMB remainder)
+        mov     ax, [cs:umb_seg]
         jmp     .ret
 .none:
+        cmp     word [cs:umb_seg], 0    ; reached uma_hi with a locked run -> record it
+        jne     .lockrun
         xor     ax, ax
 .ret:
         pop     es
@@ -395,6 +434,7 @@ uma_find:
         ret
 
 umb_seg dw      0
+umb_run_para dw 0               ; full length of the claimed run (engine + UMB remainder, #74)
 uma_lo  dw      UMA_LO          ; scan floor (default; /CLAIM= overrides at runtime)
 uma_hi  dw      UMA_HI          ; scan ceiling (default; /CLAIM= overrides)
 excl_lo dw      0               ; one /EXCLUDE= / /ADAPTER* window; 0,0 = none
