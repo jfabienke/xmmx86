@@ -316,6 +316,21 @@ before the ROM check fired), `/VERIFY` flag set — parse trace `50 C0 E0 CA CC 
 default (no options) still boots + serves XMS (no regression). The build-time
 `-dUMA_LO=`/`-dUMA_HI=` overrides still set the defaults the runtime options start from.
 
+**UMB provisioning — DONE (#74, 2026-06-24).** XMMx86 now actually hands out UMBs
+(it previously inited the pool empty and never seeded it). `uma_find` records the
+full claimable run's extent; the stub hands the engine the run *remainder* (after
+the engine's slice) through a fixed boot-param header at engine offset 4/6 (a
+stub↔engine ABI, like `eng_entry`@0); the engine's lazy init seeds `xms_umb_init`
+with it. Validated end-to-end on QEMU via a seed-test hook (`-dUMBSEED_TEST`): a
+real client (`XMSUMB`, through the resident INT 2Fh entry) requested and received a
+UMB — `dx=FFFF`→`BL=B0`+`DX=20` (largest), `dx=20`→`bx=B800` granted, release ok.
+Default (no claimable UMA at INIT) correctly returns `BL=B1` (no UMBs) — no
+regression; engine-side seeding is also covered by the host suite. *Bug found+fixed:*
+NASM emitted a 2-byte short `jmp` at the entry, so the boot header landed at the
+wrong offset (3 not 4) and nothing seeded; an `align 4` pins it. The positive
+REAL-UMA path (`uma_find` discovers a writable run → seeds the remainder) is the
+same wiring, gated only on free writable UMA at INIT (the #73 hardware gate).
+
 **TODO (positive demo):** a positive relocation demo (#73) on a rig that presents
 genuinely-free writable UMA at INIT — real NEAT hardware with the 384K hole exposed
 as DRAM, or a chipset the driver programs to enable free shadow — then promote
