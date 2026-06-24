@@ -19,6 +19,21 @@
 #define XMS_H
 
 /*============================================================================
+ * Build tier (#77): the resident image is tailored at INIT to the detected CPU
+ * by selecting one of three prebuilt engine blobs. XMM_TIER selects which
+ * capability set a given build compiles:
+ *   0 = 8086/8088 : UMB-only (no HMA, no extended memory, no movers/super-fns)
+ *   1 = 286       : + HMA + extended-memory blocks + LOADALL mover
+ *   2 = 386+      : + 32-bit super-functions (88/89/8E/8F) + unreal mover
+ * The lower tiers omit the modules they cannot use (xms_emb/xms_hma/ext_mem/
+ * gxfer/movers/xms_dispatch32), so the 8086 image is ~7 KB smaller. Default 2
+ * (full) keeps existing builds and the host conformance suite unchanged.
+ *============================================================================*/
+#ifndef XMM_TIER
+#define XMM_TIER 2
+#endif
+
+/*============================================================================
  * XMS function codes (AH on entry to the XMS control function)
  *============================================================================*/
 #define XMS_FN_VERSION          0x00u  /* Get XMS Version Number              */

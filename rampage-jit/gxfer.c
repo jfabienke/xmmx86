@@ -9,10 +9,16 @@
 
 #include "gxfer.h"
 
+#ifndef XMM_TIER          /* build tier (#77); default full so non-tiered builds are unchanged */
+#define XMM_TIER 2
+#endif
+
 #if defined(__WATCOMC__)
 #include <dos.h>                         /* MK_FP / FP_SEG / FP_OFF */
 #include "xms_loadall.h"                 /* loadall_xfer (286), ck_cpu_type */
+#if XMM_TIER >= 2
 extern int g_xfer_unreal(const gxfer_op_t *op);   /* unreal.asm (386+) */
+#endif
 #endif
 
 /*--- selected backend state ------------------------------------------------*/
@@ -99,14 +105,20 @@ static int seg_copy(uint32_t dst, uint32_t src, uint32_t len)
 
 static int backend_copy(uint32_t dst, uint32_t src, uint32_t len)
 {
+#if XMM_TIER >= 2
     gxfer_op_t op;
+#endif
     switch (g_cpu) {
     case GXFER_CPU_386_PLUS:
+#if XMM_TIER >= 2
         if (g_fast) { op.dst = dst; op.src = src; op.len = len; return g_xfer_unreal(&op); }
-        return -1;                        /* fast path unproven -> MOVE unavailable */
+#endif
+        return -1;                        /* fast path unproven / not in this tier -> MOVE unavailable */
     case GXFER_CPU_286:
-        if (g_fast) return loadall_xfer(dst, src, len);
-        return -1;
+#if XMM_TIER == 1
+        if (g_fast) return loadall_xfer(dst, src, len);   /* LOADALL: 286 only */
+#endif
+        return -1;                        /* fast path unproven / not in this tier */
     default:
         return seg_copy(dst, src, len);   /* 8086: conventional only */
     }

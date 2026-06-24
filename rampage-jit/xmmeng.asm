@@ -18,10 +18,17 @@
 ; BSS-zero and reliably gates the one-time init.
 ;============================================================================
         bits 16
-        cpu 386                         ; permits the 386-only 32-bit super-fn
-                                        ; marshalling (#70); the 8086/286 paths
-                                        ; still assemble as 16-bit and only the
+%ifndef XMM_TIER
+%define XMM_TIER 2                      ; build tier (#77); default full
+%endif
+%if XMM_TIER >= 2
+        cpu 386                         ; tier 2: permits the 386-only 32-bit
+                                        ; super-fn marshalling (#70); only the
                                         ; g_is386-gated .d32 arm executes 386 ops
+%else
+        cpu 8086                        ; tier 0/1: enforce 8086-safe codegen
+                                        ; (no super-fns; the .d32 arm is omitted)
+%endif
 
         segment _TEXT  public class=CODE  use16
         segment _ITEXT public class=ITEXT use16
@@ -32,7 +39,9 @@
         segment _TEXT
 
         extern xms_dispatch_            ; void xms_dispatch(xms_regs_t *r)
+%if XMM_TIER >= 2
         extern xms_dispatch32_          ; void xms_dispatch32(xms_regs32_t *r)  (386+ super-fns)
+%endif
         extern xms_driver_init_         ; int  xms_driver_init(unsigned hmamin, unsigned nh)
         extern xms_umb_init_            ; int  xms_umb_init(const xms_umb_region_t*, int)  (#74)
         extern _edata                   ; start of engine BSS (0xC000-based)
@@ -106,6 +115,7 @@ xms_entry:
         call    xms_umb_init_
 .noumb:
 
+%if XMM_TIER >= 2
         ; --- detect 386+ once (8086-safe FLAGS probe); gates the 32-bit super-fns.
         ; 8086/88: FLAGS bits 12-15 stuck high. 286 (real mode): stuck low. 386+:
         ; bits 12-15 are writable. ax/cx are saved (pushed above), so clobber freely. #70
@@ -132,6 +142,7 @@ xms_entry:
 .cpudone:
         push    cx
         popf                            ; restore original FLAGS
+%endif
 
         cli
         mov     ss, [cs:save_ss]
@@ -150,9 +161,9 @@ xms_entry:
         popf
 
 .ready:
+%if XMM_TIER >= 2
         ; 386+ super-function gate (#70): route 88h/89h/8Eh/8Fh to the 32-bit
-        ; path. All 286/8086 calls (g_is386=0) and every other AH fall through to
-        ; the unchanged 16-bit path below.
+        ; path. Every other AH (and any non-386) falls through to the 16-bit path.
         cmp     byte [cs:g_is386], 0
         je      .d16
         cmp     ah, 88h
@@ -163,6 +174,7 @@ xms_entry:
         je      .d32
         cmp     ah, 8Fh
         je      .d32
+%endif
 .d16:
         mov     [cs:g_regs+0], ax
         mov     [cs:g_regs+2], bx
@@ -201,6 +213,7 @@ xms_entry:
         mov     ds, [cs:g_regs+12]      ; restore caller DS (reads above used CS:)
         retf
 
+%if XMM_TIER >= 2
 ;----------------------------------------------------------------------------
 ; 32-bit super-function path (#70, 386+ only): marshal the full EAX/EBX/ECX/EDX
 ; into g_eregs, run xms_dispatch32 on the private stack, restore the wide regs.
@@ -237,13 +250,16 @@ xms_entry:
         mov     ecx, [cs:g_eregs+8]
         mov     edx, [cs:g_eregs+12]
         retf
+%endif
 
 ;----------------------------------------------------------------------------
 ; Initialised DATA (copied with the blob; survives the BSS-zero)
 ;----------------------------------------------------------------------------
         segment _DATA
 g_inited        db 0                    ; 0 until the first XMS call inits the engine
+%if XMM_TIER >= 2
 g_is386         db 0                    ; 1 iff CPU is 386+ (gates the 32-bit super-fns, #70)
+%endif
 
 ;----------------------------------------------------------------------------
 ; Engine BSS (0xC000-based; zeroed by the one-time init)
@@ -251,7 +267,9 @@ g_is386         db 0                    ; 1 iff CPU is 386+ (gates the 32-bit su
         segment _BSS
         alignb 2
 g_regs:         resw 8                  ; xms_regs_t: ax,bx,cx,dx,si,di,ds,es
+%if XMM_TIER >= 2
 g_eregs:        resd 4                  ; xms_regs32_t: eax,ebx,ecx,edx (386+ super-fns, #70)
+%endif
 save_ss:        resw 1
 save_sp:        resw 1
 drv_stack:      resb 1024

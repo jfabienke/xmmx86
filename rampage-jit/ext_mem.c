@@ -11,19 +11,31 @@
 
 /*--- sizing ----------------------------------------------------------------*/
 #if defined(__WATCOMC__)
-#include <dos.h>
 #include <conio.h>
+#pragma intrinsic(inp, outp)        /* emit IN/OUT inline -- no inp_/outp_ lib calls */
 
-/* INT 15h AH=88h -> AX = KB of contiguous extended memory above 1 MB.
- * We run at device-init, before any XMM hooks INT 15h, so the BIOS value is
- * the true installed size. CF set => the call is unsupported. */
+/* INT 15h AH=88h -> AX = KB of contiguous extended memory above 1 MB; CF set if
+ * the call is unsupported. We run at device-init, before any XMM hooks INT 15h,
+ * so the BIOS value is the true installed size.
+ *
+ * A #pragma aux inline INT replaces int86(): issuing this one software interrupt
+ * directly avoids dragging the C runtime's general INT-dispatch machinery
+ * (int86_/int86x_/_DoINTR_/segread_/__PIA, ~900 bytes) into the resident engine.
+ * Returns DX:AX as an unsigned long -- DX = 1 if CF was set (unsupported), else 0;
+ * AX = KB of extended memory. */
+extern unsigned long bios_ext_int15(void);
+#pragma aux bios_ext_int15 =        \
+    "mov  ah, 88h"                  \
+    "int  15h"                      \
+    "sbb  dx, dx"                   \
+    "neg  dx"                       \
+    value  [dx ax]                  \
+    modify [ax bx cx dx];
+
 static unsigned long bios_ext_kb(void)
 {
-    union REGS r;
-    r.h.ah = 0x88;
-    int86(0x15, &r, &r);
-    if (r.x.cflag) return 0UL;
-    return (unsigned long) r.x.ax;
+    unsigned long v = bios_ext_int15();   /* DX:AX; DX != 0 means CF set (unsupported) */
+    return (v >= 0x10000UL) ? 0UL : v;
 }
 
 /* CMOS extended-memory size (KB): register 0x17 low byte, 0x18 high byte. */

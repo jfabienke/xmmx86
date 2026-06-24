@@ -1,8 +1,10 @@
 ;============================================================================
-; loadall.asm - 286 LOADALL CPU probe + extended-memory block mover
+; loadall.asm - 286 LOADALL extended-memory block mover
 ;
-;   int  ck_cpu_type(void)            -> 0=8086/88, 2=80286, 3=80386+
 ;   void loadall_move(uchar near *buf)
+;
+; (ck_cpu_type moved to ckcpu.asm (#77): CPU detection is shared by the 286 and
+;  386 tiers, but this LOADALL mover is 286-only.)
 ;
 ; loadall_move overlays the live CPU context onto a 102-byte buffer whose ES/DS
 ; descriptor caches + SI/DI/CX were filled by loadall_build_move() (xms_loadall.c),
@@ -49,36 +51,7 @@ loadall_save:   resb 102                ; saved physical 0x800..0x865 (DOS-owned
 
         section _TEXT public align=16 class=CODE
 
-        global  _ck_cpu_type
         global  _loadall_move
-
-;----------------------------------------------------------------------------
-; int ck_cpu_type(void) -> AX   (FLAGS bits 12-15 behaviour)
-;----------------------------------------------------------------------------
-_ck_cpu_type:
-        pushf
-        xor     ax, ax
-        push    ax
-        popf                            ; try to clear FLAGS bits 12-15
-        pushf
-        pop     ax
-        and     ax, 0F000h
-        cmp     ax, 0F000h
-        je      .c8086                  ; stuck high -> 8086/88
-        mov     ax, 0F000h
-        push    ax
-        popf                            ; try to set bits 12-15
-        pushf
-        pop     ax
-        and     ax, 0F000h
-        jz      .c286                   ; stuck low -> 80286
-        mov     ax, 3
-        jmp     .cdone
-.c286:  mov     ax, 2
-        jmp     .cdone
-.c8086: xor     ax, ax
-.cdone: popf
-        ret
 
 ;----------------------------------------------------------------------------
 ; void loadall_move(unsigned char near *buf)   ; buf offset in AX (DS-relative)
