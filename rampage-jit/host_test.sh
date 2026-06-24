@@ -100,6 +100,22 @@ T16="$(mktemp -t rampage_xmssuper_test.XXXXXX)"
 rm -f "$T16"
 
 echo
+echo "### XMS tier-0 (8086) tailored build conformance (#77) ###"
+T17="$(mktemp -t rampage_tier0_test.XXXXXX)"
+"$CC" -Wall -Wextra -std=c89 -DXMM_TIER=0 -o "$T17" \
+    xms_core.c xms_a20.c xms_umb.c mm_provider.c ck_io.c test_xms_tier0.c
+"$T17"
+rm -f "$T17"
+
+echo
+echo "### XMS tier-1 (286) build: dispatcher integration sans super-fns (#77) ###"
+T18="$(mktemp -t rampage_tier1_test.XXXXXX)"
+"$CC" -Wall -Wextra -std=c89 -DXMM_TIER=1 -o "$T18" \
+    xms_core.c xms_a20.c xms_hma.c xms_emb.c xms_umb.c ext_mem.c mm_provider.c ck_io.c gxfer.c test_xms_core.c
+"$T18"
+rm -f "$T18"
+
+echo
 echo "### UMB UMA-discovery glue (syntax check) ###"
 "$CC" -Wall -Wextra -std=c89 -fsyntax-only xms_umb_uma.c && echo "xms_umb_uma.c: OK"
 

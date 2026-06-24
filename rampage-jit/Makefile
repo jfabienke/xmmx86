@@ -13,6 +13,7 @@ AS     = nasm
 LINK   = wlink
 
 # -ms small model, -0 8086 codegen, -s no stack checks, -zq quiet
+# (-os measured net +7B on the resident engine -- default codegen is already size-tight)
 CFLAGS = -ms -0 -s -zq
 
 all : test.exe bench.exe provtest.exe ckdetect.exe mmprobe.exe umascan.exe umafill.exe shadtest.exe boardmap.exe xmscheck.exe mmtsr.com .SYMBOLIC
@@ -24,8 +25,8 @@ boardmap.obj : boardmap.c board.h rampage.h
 	$(CC) $(CFLAGS) -fo=boardmap.obj boardmap.c
 
 # ---- XMMx86 (XMS for 286) engine + on-86Box validation harness ----
-xmscheck.exe : xmscheck.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj xms_umb_uma.obj ext_mem.obj xms_loadall.obj loadall.obj ckhigh.obj gxfer.obj unreal.obj dma_alloc.obj mm_provider.obj mm_adapt_chipset.obj ck286.obj ck_io.obj umamap.obj uma_io.obj
-	$(LINK) name xmscheck.exe system dos op quiet file xmscheck.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,xms_umb_uma.obj,ext_mem.obj,xms_loadall.obj,loadall.obj,ckhigh.obj,gxfer.obj,unreal.obj,dma_alloc.obj,mm_provider.obj,mm_adapt_chipset.obj,ck286.obj,ck_io.obj,umamap.obj,uma_io.obj
+xmscheck.exe : xmscheck.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj xms_umb_uma.obj ext_mem.obj xms_loadall.obj loadall.obj ckcpu.obj ckhigh.obj gxfer.obj unreal.obj dma_alloc.obj mm_provider.obj mm_adapt_chipset.obj ck286.obj ck_io.obj umamap.obj uma_io.obj
+	$(LINK) name xmscheck.exe system dos op quiet file xmscheck.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,xms_umb_uma.obj,ext_mem.obj,xms_loadall.obj,loadall.obj,ckcpu.obj,ckhigh.obj,gxfer.obj,unreal.obj,dma_alloc.obj,mm_provider.obj,mm_adapt_chipset.obj,ck286.obj,ck_io.obj,umamap.obj,uma_io.obj
 
 xmscheck.obj : xmscheck.c xms.h xms_loadall.h ext_mem.h
 	$(CC) $(CFLAGS) -fo=xmscheck.obj xmscheck.c
@@ -49,6 +50,8 @@ dma_alloc.obj : dma_alloc.c dma.h
 	$(CC) $(CFLAGS) -fo=dma_alloc.obj dma_alloc.c
 loadall.obj : loadall.asm
 	$(AS) -f obj loadall.asm -o loadall.obj
+ckcpu.obj : ckcpu.asm
+	$(AS) -f obj ckcpu.asm -o ckcpu.obj
 ckhigh.obj : ckhigh.asm
 	$(AS) -f obj ckhigh.asm -o ckhigh.obj
 
@@ -141,8 +144,8 @@ driver.obj : driver.asm
 # _BSS into the image as zeros. Validated on 86Box: loads, detected via INT 2Fh
 # 4300h (AL=80h), serves XMS through the entry point, and the resident image
 # excludes the discarded init code.
-xmmx86.sys : xmmx86.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj ext_mem.obj gxfer.obj xms_loadall.obj loadall.obj unreal.obj mm_provider.obj ck_io.obj
-	$(LINK) op quiet ORDER CLNAME CODE CLNAME DATA CLNAME BSS CLNAME ITEXT format raw bin name xmmx86.sys libpath $(%WATCOM)/lib286/dos library clibs file xmmx86.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,ext_mem.obj,gxfer.obj,xms_loadall.obj,loadall.obj,unreal.obj,mm_provider.obj,ck_io.obj
+xmmx86.sys : xmmx86.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj ext_mem.obj gxfer.obj xms_loadall.obj loadall.obj ckcpu.obj unreal.obj mm_provider.obj ck_io.obj
+	$(LINK) op quiet ORDER CLNAME CODE CLNAME DATA CLNAME BSS CLNAME ITEXT format raw bin name xmmx86.sys libpath $(%WATCOM)/lib286/dos library clibs file xmmx86.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,ext_mem.obj,gxfer.obj,xms_loadall.obj,loadall.obj,ckcpu.obj,unreal.obj,mm_provider.obj,ck_io.obj
 
 xmmx86.obj : xmmx86.asm
 	$(AS) -f obj xmmx86.asm -o xmmx86.obj

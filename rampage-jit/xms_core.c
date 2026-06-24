@@ -24,7 +24,8 @@
 /*--- Move (0Bh) descriptor fetch -------------------------------------------
  * The application's 16-byte XMS move structure is byte-packed
  * (DWORD,WORD,DWORD,WORD,DWORD); read it by explicit offset so C struct
- * padding never matters. */
+ * padding never matters. Tier 1+ only -- the EMB Move (0Bh) is its sole caller. */
+#if XMM_TIER >= 1
 #if defined(__WATCOMC__)
 static void load_move_desc(unsigned int ds, unsigned int si, xms_move_t *out)
 {
@@ -44,6 +45,7 @@ static void load_move_desc(unsigned int ds, unsigned int si, xms_move_t *out)
     *out = g_test_move;
 }
 #endif
+#endif /* XMM_TIER >= 1 (Move descriptor) */
 
 /*--- register-result helpers -----------------------------------------------*/
 static void set_bl(xms_regs_t *r, unsigned char bl)
@@ -65,7 +67,7 @@ static void ok_fail(xms_regs_t *r, int ok, unsigned char err)
  * g_xfer_self_test enables g_fast iff the round trip verifies byte-for-byte;
  * otherwise the fast path stays off and Move returns an error -- there is no
  * BIOS fallback. Attempted once. */
-#if defined(__WATCOMC__)
+#if defined(__WATCOMC__) && XMM_TIER >= 1
 static int g_fast_tested = 0;
 
 static void fast_path_ensure(void)
@@ -100,17 +102,29 @@ void xms_dispatch(xms_regs_t *r)
     switch (fn) {
 
     case XMS_FN_VERSION: {
+#if XMM_TIER >= 1
         unsigned int ver, rev;
         int hma;
         xms_get_version(&ver, &rev, &hma);
         r->ax = ver;                                   /* BCD version */
         r->bx = rev;                                   /* internal revision */
         r->dx = (unsigned int)(hma ? 1 : 0);           /* HMA exists */
+#else
+        /* tier 0 (8086): xms_hma is not linked. Report XMS 3.0 with no HMA. */
+        r->ax = XMS_VERSION_BCD;                        /* 0x0300 */
+        r->bx = XMS_INTERNAL_REV;                       /* 0x0301 */
+        r->dx = 0;                                      /* HMA does not exist */
+#endif
         break;
     }
 
+#if XMM_TIER >= 1
     case XMS_FN_REQUEST_HMA:  ok = xms_hma_request(r->dx, &err); ok_fail(r, ok, err); break;
     case XMS_FN_RELEASE_HMA:  ok = xms_hma_release(&err);        ok_fail(r, ok, err); break;
+#else  /* tier 0: no HMA on an 8086 */
+    case XMS_FN_REQUEST_HMA:  r->ax = 0; set_bl(r, XMS_ERR_HMA_NOT_EXIST); break;   /* 0x90 */
+    case XMS_FN_RELEASE_HMA:  r->ax = 0; set_bl(r, XMS_ERR_HMA_NOT_ALLOC); break;   /* 0x93 */
+#endif
 
     case XMS_FN_GLOBAL_ENABLE:  ok = xms_a20_global_enable(&err);  ok_fail(r, ok, err); break;
     case XMS_FN_GLOBAL_DISABLE: ok = xms_a20_global_disable(&err); ok_fail(r, ok, err); break;
@@ -122,6 +136,7 @@ void xms_dispatch(xms_regs_t *r)
         set_bl(r, 0);
         break;
 
+#if XMM_TIER >= 1
     case XMS_FN_QUERY_FREE: {
         unsigned long largest, total;
         xms_emb_query_free(&largest, &total);
@@ -194,6 +209,18 @@ void xms_dispatch(xms_regs_t *r)
         ok = xms_emb_realloc(r->dx, (unsigned long) r->bx, &err);
         ok_fail(r, ok, err);
         break;
+#else  /* tier 0 (8086): no extended memory -- xms_emb is not linked. Conformant
+        * negatives, identical to the full build's empty-pool replies on a forced
+        * 8086 CPU (see test_xms_8086.c). */
+    case XMS_FN_QUERY_FREE: r->ax = 0; r->dx = 0; set_bl(r, XMS_ERR_NO_EXT_MEM); break; /* 0xA0 */
+    case XMS_FN_ALLOC:      r->ax = 0; set_bl(r, XMS_ERR_NO_EXT_MEM); break;            /* 0xA0 */
+    case XMS_FN_FREE:
+    case XMS_FN_MOVE:
+    case XMS_FN_LOCK:
+    case XMS_FN_UNLOCK:
+    case XMS_FN_GET_INFO:
+    case XMS_FN_REALLOC:    r->ax = 0; set_bl(r, XMS_ERR_INVALID_HANDLE); break;        /* 0xA2 */
+#endif
 
     case XMS_FN_REQUEST_UMB: {
         unsigned int seg = 0, actual = 0;
@@ -229,6 +256,7 @@ void xms_dispatch(xms_regs_t *r)
     }
 }
 
+#if XMM_TIER >= 2
 /*--- 32-bit "super" register helpers (overwrite a sub-register of a field) --*/
 static void put_ax32(xms_regs32_t *r, unsigned int ax)
 {
@@ -301,6 +329,7 @@ void xms_dispatch32(xms_regs32_t *r)
         break;
     }
 }
+#endif /* XMM_TIER >= 2 (super-functions) */
 
 /*--- INT 2Fh install check (AX=4300h) --------------------------------------*/
 unsigned char xms_install_check(void) { return 0x80; }
@@ -316,6 +345,7 @@ unsigned char xms_install_check(void) { return 0x80; }
 #endif
 int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
 {
+#if XMM_TIER >= 1
     unsigned long kb = ext_mem_size_kb();
     gxfer_caps_t  caps;
     int           can_reach_ext;
@@ -345,6 +375,13 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
      * CONFIG.SYS device init hangs the kernel (the boot context is too fragile;
      * it works fine post-boot). The self-test is deferred to the first XMS Move
      * (fast_path_ensure), which runs in normal runtime context. */
+#else
+    /* tier 0 (8086): no extended-memory subsystem linked -- A20 + UMB only.
+     * No >1 MB reach, so no EMB pool, no HMA, no mover/self-test. */
+    (void) hmamin_kb;
+    (void) num_handles;
+    xms_a20_init();
+#endif
 
     /* UMBs start empty; the resident driver calls xms_umb_setup_from_uma()
      * after a UMB-capable provider is registered (see xms_umb_uma.c). */
