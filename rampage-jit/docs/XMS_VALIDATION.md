@@ -571,6 +571,47 @@ functions were merely truncating a value the super-functions now expose in full.
   (CX): 30`, matching the `0Eh` values. This exercises the new `.d32` 32-bit
   marshalling on real hardware; `88h/89h/8Fh` share that identical path.
 
+## Tier-tailored multi-blob driver (#77): validated on all three CPU tiers
+
+_Validated 2026-06-24 10:39 CEST · QEMU (386) + 86Box `ami286` (286) + `glabios`
+(8088) · FreeDOS / MS-DOS 6.22 · `XMMX86.SYS` + `xmsprobe.com` (an INT 2Fh client
+reporting to port 80h [86Box postcard] and 0xE9 [QEMU debugcon])._
+
+**Design — one universal `.SYS`, the resident image tailored to the detected
+CPU.** The driver carries three base-0 engine blobs (tier 0 = 8086 UMB-only,
+tier 1 = 286 +EMB/HMA/LOADALL, tier 2 = 386 +super-fns/unreal), each compiled
+`-dXMM_TIER=N`, plus a per-tier reloc table. At DEVICE= INIT the 8086-safe stub
+detects the CPU (FLAGS probe) and places ONLY the matching blob: a **copy-down**
+for LOW (relocate the source for the compact resident base, then forward-copy it
+into place — driven from the resident `_TEXT` so the copy cannot clobber the
+running init code), or copy-to-`UMB:0` for LOAD-HIGH. LOADALL is tier-1-only and
+unreal tier-2-only (the 386 blob carries no LOADALL); `ck_cpu_type` was split into
+`ckcpu.asm` so CPU detection is shared without dragging in the LOADALL mover. The
+tier-0 engine is **4154 B (−66 % vs the 12098 B untiered build)** — the EMB handle
+tables and all HMA/EMB/mover code drop out.
+
+**Validation — the resident driver answered through the copied-down engine on
+each generation.** `xmsprobe` emits `74 <tier>` (from the stub), then `E1 <inst>`
+install-check, `E2 <verLo> <verHi> <hma>` GetVersion, `E4 <lf…> <tot…>` QueryFree,
+`EE` done:
+- **tier 0 (8088, `glabios`):** `74 00  E1 80  E2 00 03 00  E4 00  EE` — tier 0,
+  installed, XMS 3.0, **no HMA, 0 KB free** (the honest 8086 UMB-only negatives).
+  86Box logs port 80h on *change*, so QueryFree's four `00` bytes collapse to one;
+  host `test_xms_tier0.c` independently asserts largest=0/total=0. Critically it
+  **ran on a real (emulated) 8088 without crashing** — proof the stub + tier-0
+  engine are genuinely 8086-safe (an errant 286+ opcode has no `#UD` trap there).
+- **tier 1 (286, `ami286`):** `74 01  E1 80  E2 00 03 01  E4 00 04 00 04  EE` —
+  tier 1, installed, XMS 3.0, HMA present, **1024 KB** free (the 2 MB machine's
+  extended pool).
+- **tier 2 (386, QEMU):** `74 02  …  E4 23 3b 23 3b  EE` — tier 2, installed, XMS
+  3.0, HMA present, **15139 KB** free.
+- Host: 21 suites green, incl. a 14-check tier-0 conformance (`test_xms_tier0.c`)
+  proving the tailored 8086 dispatch's negatives match the full build exactly.
+
+**Caveat.** All three were placed via the `.low` copy-down — no emulator profile
+presents claimable UMA, so the LOAD-HIGH copy-to-`UMB` path is still unexercised
+on a CPU (the same free-UMA hardware gate as #67/#73's positive demo).
+
 ## Harness notes
 
 - `mem_size=2048` (not 4096): the AMI 286 memory test of 4 MB ran long enough

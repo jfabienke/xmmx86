@@ -1,8 +1,9 @@
 ;============================================================================
 ; xmsprobe.asm - tiny INT 2Fh XMS client that validates the RESIDENT driver
-;                (not a linked-in engine) and reports to QEMU debugcon (0xE9).
+;                (not a linked-in engine). Emits to BOTH port 80h (86Box
+;                postcard -> stderr [POST80]) and port 0xE9 (QEMU debugcon).
 ;
-; Sequence emitted to port 0xE9:
+; Sequence emitted:
 ;   E1 <inst>                 install check (INT 2Fh 4300h -> AL; expect 80)
 ;   E2 <verLo> <verHi> <hma>  GetVersion (AH=00 -> AX=0300, DX bit0 = HMA exists)
 ;   E4 <lfLo> <lfHi> <totLo> <totHi>   QueryFree (AH=08 -> AX/DX KB)
@@ -13,6 +14,12 @@
         cpu 8086
         bits 16
         org 0x100
+
+%macro EMIT 0                           ; AL -> port 80h (86Box) AND 0xE9 (QEMU)
+        out     080h, al
+        out     0E9h, al
+%endmacro
+
 start:
         mov     ax, 4300h               ; XMS install check
         int     2Fh
@@ -38,34 +45,34 @@ start:
 
 .emit:
         mov     al, 0E1h
-        out     0E9h, al
+        EMIT
         mov     al, [cs:v_inst]
-        out     0E9h, al                ; expect 80
+        EMIT                            ; expect 80
         cmp     byte [cs:v_ok], 0
         je      .done
 
         mov     al, 0E2h
-        out     0E9h, al
+        EMIT
         mov     ax, [cs:v_ver]
-        out     0E9h, al                ; ver lo (00)
+        EMIT                            ; ver lo (00)
         mov     al, ah
-        out     0E9h, al                ; ver hi (03)
+        EMIT                            ; ver hi (03)
         mov     al, [cs:v_hma]
-        out     0E9h, al                ; HMA exists (DL bit0)
+        EMIT                            ; HMA exists (DL bit0)
 
         mov     al, 0E4h
-        out     0E9h, al
+        EMIT
         mov     ax, [cs:v_lf]
-        out     0E9h, al                ; largest free KB lo
+        EMIT                            ; largest free KB lo
         mov     al, ah
-        out     0E9h, al                ; largest free KB hi
+        EMIT                            ; largest free KB hi
         mov     ax, [cs:v_tot]
-        out     0E9h, al                ; total free KB lo
+        EMIT                            ; total free KB lo
         mov     al, ah
-        out     0E9h, al                ; total free KB hi
+        EMIT                            ; total free KB hi
 .done:
         mov     al, 0EEh
-        out     0E9h, al
+        EMIT
         mov     ax, 4C00h
         int     21h
 
