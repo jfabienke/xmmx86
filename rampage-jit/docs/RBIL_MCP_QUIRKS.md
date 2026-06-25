@@ -1,6 +1,6 @@
 # RBIL MCP server — known quirks
 
-_Living doc. Last updated: 2026-06-25 18:51 CEST. (Q1–Q13 logged; **12 of 13 fixed + regression-verified**; **Q6 fix now shipped** (resilience + `tools.listChanged`) and awaiting downstream re-verification. Q4's fix needs a client reconnect to be reachable — now signalled via `listChanged`. See the two newest update sections below.)_
+_Living doc. Last updated: 2026-06-25 23:09 CEST. (Q1–Q18 logged. Q1–Q13 + bonus: **12 of 13 fixed + regression-verified**; **Q6 fix shipped** (resilience + `tools.listChanged`), awaiting downstream re-verify. **Q14–Q18 (found 2026-06-25 20:51) fixed server-side** — Q14/Q15/Q17/Q18 fixed with tests; Q16's MCB case fixed and **verified on the live corpus** (`45f27a4`, redo of a broken first attempt that this tracker's verification caught), DPB vocabulary-gap case is a documented follow-up. **Independently re-verified by the xmmx86 session on a live `:3099` instance — 16/16 checks, see "Independent verification — 23:09".** A latency + throughput **benchmark** was also added.)_
 
 Notes on the **RBIL MCP server** (Ralf Brown's Interrupt List, served over MCP)
 as we lean on it to validate XMMx86's interrupt and DOS-structure usage. RBIL
@@ -192,6 +192,129 @@ reconnect the MCP client (so `find_tables` appears), then `kill` the child PID i
 `logs/mcp-server.pid` and confirm the supervisor relaunches it (watch
 `logs/mcp-server.log`).
 
+## New quirks found 2026-06-25 20:51 CEST (xmmx86 session — fresh sweep + benchmark)
+A fresh exercise of the live server (pid 66053, ~10 h uptime, `7b9eabf`-era build — it
+predates the `d3c4a97` Q6 work, so `capabilities.tools.listChanged` is absent here)
+surfaced **five new quirks (Q14–Q18)**, all in the newer surface area (`find_tables`,
+result ordering, the protocol envelope). None block usage; severities Low–Medium.
+
+- 🆕 **Q14 (Medium)** — `find_tables` field extraction is dirty: the table's **header
+  row** ("Offset Size Description (Table NNNNN)") is emitted as field #1, multi-token
+  sizes ("4 BYTEs") split wrong (`size:"4"`, the unit leaks into `description`), and
+  section dividers (`---DOS---`) / wrapped comments become null-or-garbage fields.
+  `field_count` counts these, so it **overcounts**. Reproduced on the device-driver
+  request header, PSP, MCB, DPB.
+- 🆕 **Q15 (Medium)** — `list_interrupt_functions` and the no-function overview return
+  functions in an **arbitrary order** (deterministic now, but neither ascending by AH/AX
+  nor canonical). INT 21h's "first 50 of 830" leads with `0054h`, a **VIRUS** install
+  check (`33E0h`), and Phar Lap entries — not `00h` TERMINATE / `09h` print / `4Ch` exit.
+  No way to request a sorted page.
+- 🆕 **Q16 (Medium)** — `find_tables` ranks **vendor/OEM table variants above the
+  canonical DOS structure** (the Q1 pattern, now for tables): "memory control block" →
+  *REAL/32 MCB* first (canonical "DOS memory control block" is #2); "disk parameter
+  block" → *DR Multiuser DOS DPB* first (standard "DOS Drive Parameter Block" is #5).
+  PSP ranks right only because the query equals its exact name.
+- 🆕 **Q17 (Low)** — the interrupt/function key parser **doesn't trim surrounding
+  whitespace**: `" 21h "`/`" 4ch "` → −32602, where `"21h"`, `"21H"`, `"0x21"`, `"21"`
+  all resolve. A keyword route that splits "INT 21h 4Ch" sloppily would 404.
+- 🆕 **Q18 (Low, protocol)** — `initialize` envelope: (a) `capabilities.roots` (an MCP
+  *client* capability) is repurposed for server keyword "routes" that name **three tools
+  absent from `tools/list`** (`lookup_table_data`, `get_code_examples`,
+  `find_cross_references`); (b) header `mcp-protocol-version: 2024-11-05` ≠ body
+  `result.protocolVersion: "2025-06-18"`; (c) `query_context.execution_time_us` is emitted
+  by `find_interrupts`/`list_interrupt_functions` but not by
+  `lookup_interrupt_info`/`find_tables`.
+
+**Positives confirmed this sweep (the fixes hold):** pagination **tiles cleanly** —
+`2Fh` window `[20:25]` == next page `[0:5]` (Q8 solid); **input validation is robust** —
+`limit=0/999/-1` and `offset=-5` all return a clean −32602 and the server **stays up**
+(Q6-adjacent); the no-function overview is now **deterministic** across runs (the Q13
+non-determinism is gone); `prompts/list` works (the advertised `prompts` capability is
+honoured); and `0x`/uppercase/bare-number key forms all normalize (Q12 holds).
+
+## Update 2026-06-25 22:21 CEST (rbil-mcp session — Q14–Q18 triaged + fixed)
+All five new quirks were triaged against the source and fixed (Q16's MCB case fixed
++ live-verified after a first attempt that this tracker's verification caught as
+wrong — see the Q16 bullet; DPB partial), on branch
+`chore/rbil-mcp-rebrand-and-build-fixes`; full suite green (208 lib + 298
+integration), 0 clippy, each with a regression test:
+
+- ✅ **Q15 fixed (`9138521`).** Both `list_interrupt_functions` and the no-function
+  overview now sort ascending by numeric function id before paginating (the default
+  query sort was `Relevance`, a no-op without a text search, so results came back in
+  DashMap order). INT 21h now leads 0000h/0009h/… not a virus install-check.
+- ✅ **Q17 fixed (`9138521`).** *Tracker mis-diagnosed:* `parse_*_number` already
+  trims; the −32602 fired in the **validator** regex (`^…$`, no whitespace). Trimmed
+  the input in `validate_interrupt`/`validate_function`. `" 21h "` resolves now;
+  interior whitespace still rejected.
+- ✅ **Q14 fixed (`5703f24`).** `parse_table_field` now parses `"<n> WIDTH"` (e.g.
+  `4 BYTEs`) as one size cell (gated on a real width keyword so it never eats
+  description text), and a new filter drops the column-header row, `---…---` dividers,
+  and — for "Format of" layouts, where every member has a hex offset — offset-less
+  continuation lines. Verified on real data: device-driver header `field_count`
+  92 → 43 (0 header/divider artifacts, `05h / 4 BYTEs / reserved` intact), PSP 49 → 35.
+  The 43 equal the raw offset rows in the parsed span, so only artifacts were removed.
+- 🟡 **Q16 — MCB fixed (`45f27a4`, redo of a broken `c52f96c`); DPB still partial.**
+  *Your verification was right:* the first attempt (`c52f96c`) tie-broke on digits
+  parsed from `table_id`, but `table_id` is a name **slug** for most tables, so it
+  pulled `32` out of `table_real_32_…` and ranked REAL/32 **first** — its test passed
+  only because it used a 2-row store with numeric ids. The redo: the parser now
+  **captures the real `(Table NNNNN)` number from the column-header row** (the name
+  line rarely carries it), and `search_tables` tie-breaks on that number with a proper
+  total-order comparator (the old `1e-4` branch wasn't even a valid total order).
+  **Verified live on the full corpus:** `"memory control block"` → #0 **DOS (01628)**,
+  then 01631/01632/02800/04024 ascending; `"hma memory control block"` → #0 MS-DOS 7.0
+  HMA (no regression — canonical-preference fires on ties only). The **DPB case stays
+  partial**: it is **not a tie** — canonical "DOS **Drive** Parameter Block" (#01395)
+  genuinely scores lower than "DR Multiuser DOS **Disk** Parameter Block" (#04039)
+  because it lacks the query word "disk" (7.0 vs 16.5); it improved from #4 → #1 but a
+  boost big enough to flip it would demote legitimately vendor-specific queries — that
+  vocabulary gap needs synonyms / a curated map (follow-up). Bonus: `find_tables` now
+  reports the real RBIL table number instead of a slug.
+- ✅ **Q18 fixed (`b1fb80f`).** Keyword routes moved out of `roots` (a *client*
+  capability) into `capabilities.experimental.keywordRoutes`, filtered to only
+  registered tools (no more advertising the 3 gated tools). The MCP-Protocol-Version
+  header now echoes the negotiated body version (verified header == body =
+  2025-06-18). A uniform `query_context.execution_time_us` is injected at the dispatch
+  layer, so `lookup_interrupt_info` and `find_tables` report timing like the searches.
+
+**Residual follow-ups** (none block usage): Q16 DPB vocabulary gap (synonyms);
+function→table linkage still empty so `get_tables` on an interrupt returns `[]` (use
+`find_tables`); `relevance` still displays `1`; `returns` lumped under `"Various"`.
+
+## Independent verification — 2026-06-25 23:09 CEST (xmmx86 session — Q14–Q18 + Q16 redo)
+Rebuilt branch HEAD (`45f27a4`/`bbfaa75`, both pushed to
+`origin/chore/rbil-mcp-rebrand-and-build-fixes`) and ran it on an **isolated `:3099`**
+instance (the live `:3000` left untouched) to verify the fixes against the **full
+corpus**, not just the unit tests. **16/16 live checks PASS; full suite (208 + 298 + 7
++ 6 + 3 + 2) + clippy green.**
+
+- **Q14** ✅ device-driver header `field_count` 92→43, PSP 49→35, **0** header/divider/
+  leak artifacts, `"2 BYTEs"` size intact — and the parser change for Q16 did **not**
+  re-introduce the header row as a field.
+- **Q15** ✅ `list 21h` ascending from `0000h`; overview leads `0000h…0004h`.
+- **Q17** ✅ `" 21h "`/`" 4ch "` → `21h/004Ch` (was −32602).
+- **Q18** ✅ header `mcp-protocol-version: 2025-06-18` == body; `roots: null`; routes
+  moved to `experimental`; phantom-tool refs gone; `execution_time_us` now uniform.
+- **Q16 redo** ✅ — the part that matters, verified on the **live** corpus (the first
+  attempt's green test masked a broken live result; this one agrees both ways):
+  - all five MCB table numbers ground-truthed in `INTERRUP.LST` — DOS `01628`,
+    MS-DOS HMA `01631`, STARLITE `01632`, Win95 HMA `02800`, REAL/32 `04024`;
+  - `"memory control block"` → **#0 DOS (01628)**, first-5 ascending by the *real* RBIL
+    number; `find_tables` now reports the number (`01628`), not a slug;
+  - **no over-promotion** (the decisive check): `"hma memory control block"` → #0
+    **MS-DOS 7.0 HMA**, canonical *not* wrongly lifted — the canonical preference fires
+    on score ties only;
+  - **DPB honest partial**: `"disk parameter block"` → DR Multiuser still #0, canonical
+    lifted #4→#1 (the documented vocabulary gap, correctly *not* papered over);
+  - no collateral regression — PSP / device-driver-header queries still return their
+    canonical #0; the rewritten `test_search_tables_prefers_canonical_on_tie` now asserts
+    the realistic 5-variant order, so it would **fail** on the old buggy ranking.
+
+**Verdict:** Q14/Q15/Q17/Q18 are real, working fixes; Q16's MCB case is genuinely fixed
+and live-verified; Q16 DPB remains the honest, correctly-scoped follow-up. Harness:
+`scratchpad/{rbil,verify,verify2,probe_quirks,probe2,bench}.py`.
+
 ## Quirk log
 
 | # | Quirk | Severity | Status |
@@ -210,11 +333,20 @@ reconnect the MCP client (so `find_tables` appears), then `kill` the child PID i
 | Q12 | `function` param isn't validated — `0x`-prefix silently returns the Q11 garbage; interrupt IS validated | High | ✅ fixed (`f8c3fac`) |
 | Q13 | Parser dumps entries with no extractable function number into `function=0000h` (root of Q11/Q12 pollution) | High | ✅ fixed (`fc9f40f`+`ecc2ff9`) |
 | — | **Bonus:** `INT 01`/`06` (and `INT 00`) entries silently dropped at load — `C`/`U`/`R` markers broke the interrupt-line parse | High | ✅ fixed (`b38cf72`, +2,058 entries) |
+| Q14 | `find_tables` field extraction emits the table header row as a field, mis-splits "N BYTEs" sizes (unit leaks to `description`), turns dividers/comments into null/garbage fields; `field_count` overcounts | Medium | ✅ fixed (`5703f24`) |
+| Q15 | `list_interrupt_functions` / no-function overview return functions in arbitrary (unsorted, non-canonical) order — "first 50" leads with virus/extender entries, not core low-AH calls | Medium | ✅ fixed (`9138521`) |
+| Q16 | `find_tables` ranks vendor/OEM table variants above the canonical DOS structure (the Q1 pattern, for tables) | Medium | 🟡 MCB fixed (`45f27a4`), DPB partial ⁵ |
+| Q17 | interrupt/function key parser doesn't trim surrounding whitespace (`" 21h "` → −32602) | Low | ✅ fixed (`9138521`) |
+| Q18 | `initialize` envelope: `capabilities.roots` misused for keyword routes naming 3 non-exposed tools; protocol-version header ≠ body; `execution_time_us` emitted unevenly | Low | ✅ fixed (`b1fb80f`) |
 
 ¹ cosmetic residual: `relevance` still displays `1`. &nbsp; ² residual: function→table
 linkage empty — use `find_tables` directly. &nbsp; ³ residual: `returns` lumped under one
 `"Various"` entry. &nbsp; ⁴ supervisor + panic-catch + `/health` + `tools.listChanged`
 shipped; needs a downstream rebuild + supervised run + client reconnect to confirm.
+&nbsp; ⁵ the MCB *tie* case is fixed **and verified on the live corpus** (`45f27a4`,
+redo of the broken `c52f96c` — see the update section); the DPB case is a genuine
+score gap (canonical "Drive PB" lacks the query word "disk"), needs synonyms / a
+curated canonical map.
 
 ---
 
@@ -426,6 +558,121 @@ dropped **91 → a few**, deterministically. The residual (`ecc2ff9`) keeps genu
 no-selector entries (CPU exceptions, vendor hooks) but sorts the real `AH=00h` first at
 the `0000h` key, so `21h/00h` → **TERMINATE PROGRAM**. (This work also surfaced the INT
 01/06 drop — fixed in `b38cf72`, see the bonus row.)
+
+### Q14 — `find_tables` field extraction is dirty (header row, split sizes, divider rows)
+`find_tables(query:"device driver request header", limit:1)` returns 92 "fields", but
+several are parse artifacts, not real struct members. Against the source:
+- **Header row leaks in as field #1.** `INTERRUP.LST:86297` is the column header
+  `Offset␉Size␉Description␉(Table 02597)`. The tool emits it as
+  `{"offset":null,"size":"Offset","description":"Size\tDescription\t(Table 02597)"}`.
+- **Multi-token sizes split wrong.** `INTERRUP.LST:86303` is ` 05h  4 BYTEs␉reserved …`.
+  The tool emits `{"offset":"05h","size":"4","description":"BYTEs\treserved (unused …"}` —
+  the `BYTEs` unit is dropped from `size` and **leaks into `description`**. (Same on PSP's
+  "2 BYTEs … INT 20 instruction".)
+- **Section dividers / continuations become fields.** `---DOS---` →
+  `{"offset":null,"size":null,"description":"---DOS---"}`; word-wrapped comment lines →
+  `size:"the"`, `size:"BUG"` (from "DE-/BUG"), etc.
+Because `field_count` counts these, it **overcounts** the real member count.
+**Impact:** `fields[]` can't be consumed blindly — offsets are mostly right for simple
+`WORD`/`BYTE` rows, but the size, the unit on multi-byte members, and the member count are
+unreliable. **Workaround:** drop rows where `offset` is null; treat a `size` that isn't a
+width keyword/number as a leaked token; for the authoritative layout read the raw
+`Format of …` block in `INTERRUP.LST`. **Suggested fix:** skip the header/divider lines,
+and parse `<n> <UNIT>` size cells as a unit.
+
+### Q15 — function lists are unsorted (arbitrary, non-canonical order)
+`list_interrupt_functions(interrupt:"21h", limit:10, offset:0)` →
+`['0054h','33E0h','4404h','4300h','250Ah','0059h','18FFh','3504h','2539h','5FA1h']`, and
+the no-function overview's "first 50 of 830" leads with the same set. The order is
+**deterministic** (identical across 3 runs — the Q13-era non-determinism is fixed) but is
+**neither ascending by AH/AX nor canonical**: `33E0h` is a VIRUS "Oropax" install check,
+`250Ah`/`2539h` are Phar Lap extender calls. The functions a user expects first —
+`INTERRUP.LST:49190` `AH=00h` TERMINATE PROGRAM, `49205` `AH=01h`, `49221` `AH=02h`, …
+`4Ch` EXIT — are scattered deep in the pages.
+**Impact:** the overview/list is a weak "what can this INT do?" answer, and you can't
+predict which page a known function lands on. Pagination itself is **stable** (windows
+tile — Q8), just unordered. **Workaround:** pass an explicit `function` for detail; for an
+ordered catalogue, page the whole set and sort client-side, or
+`grep -E "^INT 21" INTERRUP.LST`. **Suggested fix:** sort ascending by numeric AX
+(real-AH entries first) before paginating.
+
+### Q16 — `find_tables` ranks vendor variants above the canonical DOS structure
+The Q1 failure class, now for tables. With `limit:8`:
+- `find_tables("memory control block")` → **#0 "REAL/32 MCB"** (4 fields); the canonical
+  **"DOS memory control block"** (`INTERRUP.LST:60682`, 12 fields) is **#1**.
+- `find_tables("disk parameter block")` → **#0 "DR Multiuser DOS DPB"** (19 fields); the
+  standard **"DOS Drive Parameter Block"** (`INTERRUP.LST:52207`, 35 fields) is **#4**.
+- `find_tables("program segment prefix")` → **#0 the canonical PSP** ✓ — but only because
+  the query equals its exact name.
+**Impact:** a plain structural query surfaces an OEM variant (REAL/32, DR Multiuser, …) as
+the top hit; the canonical structure is present but buried. **Workaround:** request
+`limit≥8` and scan for the entry whose name starts with `DOS ` (or matches the exact RBIL
+"Format of …" title). **Suggested fix:** boost canonical/`DOS`-prefixed names or
+down-weight a leading vendor token in the table scorer (mirror the Q1/`397463c` fix).
+
+### Q17 — key parser doesn't trim surrounding whitespace
+`lookup_interrupt_info(interrupt:" 21h ", function:" 4ch ")` → `-32602 validation failed`,
+whereas `"21h"`, `"21H"`, `"0x21"`, and bare `"21"` all resolve to `21h/004Ch`. Leading/
+trailing spaces aren't stripped before the parse.
+**Impact:** minor — most callers pass clean keys, but a keyword route that naively splits
+`"INT 21h 4Ch"` (or any client that pads tokens) gets a spurious 404. **Workaround:**
+`.trim()` keys client-side. **Suggested fix:** trim in `parse_interrupt_number` /
+`parse_function_number`.
+
+### Q18 — `initialize` envelope: misused `roots`, version mismatch, uneven timing
+Three protocol-conformance nits in the `initialize` result (none break the 4 working
+tools, but a strict MCP client could trip):
+1. **`capabilities.roots` repurposed.** In MCP, `roots` is a *client* capability
+   (filesystem roots). The server puts `{"type":"keyword","routes":[…]}` there, and those
+   routes name **three tools absent from `tools/list`**: `lookup_table_data`,
+   `get_code_examples`, `find_cross_references`. Only 4 tools are actually callable
+   (`find_interrupts`, `lookup_interrupt_info`, `list_interrupt_functions`, `find_tables`).
+2. **Protocol-version disagreement.** The HTTP header `mcp-protocol-version: 2024-11-05`
+   contradicts the body `result.protocolVersion: "2025-06-18"`.
+3. **Uneven observability.** `query_context.execution_time_us` is present for
+   `find_interrupts` and `list_interrupt_functions` but absent for `lookup_interrupt_info`
+   and `find_tables`.
+**Impact:** cosmetic/conformance today; the dangling tool references in `roots.routes` are
+the most real (advertising capability the server doesn't expose). **Workaround:** none
+needed for the 4 tools. **Suggested fix:** move keyword routes out of `roots` (or into an
+`experimental` capability), reconcile the version header with the body, and either expose
+the three routed tools or drop them from the advertisement.
+
+---
+
+## Performance benchmark — 2026-06-25 20:51 CEST
+Measured against the live server (pid 66053, ~10 h uptime, data resident in-memory) from a
+Python `http.client` harness on the same host (`127.0.0.1:3000/mcp`, stateless JSON-RPC).
+
+**Latency** (keep-alive single connection, 100 warm iters, client wall-time):
+
+| Workload | p50 | p90 | p99 | min | payload |
+|---|---|---|---|---|---|
+| `lookup_interrupt_info 21h/4Ch` (direct detail) | **0.32 ms** | 0.51 | 0.57 | 0.19 | 1.8 KB |
+| `list_interrupt_functions 2Fh` (50 of 1120) | **2.97 ms** | 3.62 | 4.92 | 2.39 | 16.9 KB |
+| `find_interrupts "allocate memory"` (10) | **4.38 ms** | 5.42 | 12.2 | 3.66 | 5.0 KB |
+| `find_tables "device driver request header"` (5) | **5.29 ms** | 6.35 | 8.43 | 4.68 | 11.3 KB |
+
+- **Direct lookups are ~15× faster than searches** (0.3 ms vs 4–5 ms): a keyed lookup is
+  effectively a hash hit, while the searches scan the corpus (~8.7K interrupts / ~4K
+  tables) with the term-based scorer.
+- **`list` is cheap to compute but payload-bound:** the server self-reports
+  `execution_time_us ≈ 0.6 ms`, yet the 50-function page is **16.9 KB** — wall time is
+  dominated by serializing/transferring that payload (≈ 4–5K tokens for an MCP client).
+- **Connection setup is negligible on localhost:** a fresh-connection harness measured
+  essentially the same p50s (lookup 0.34 ms, find 5.5 ms), so the cost above is real server
+  compute + payload, not transport.
+
+**Throughput / concurrency** (hot path `21h/4Ch`, 240 reqs per level): sustained **~1.9K
+req/s single-threaded** and **~3.4K req/s peak** at higher concurrency, p99 staying ≤ ~21 ms
+through concurrency 32, **with zero errors or dropped connections**. (The non-monotonic
+req/s across levels is a Python-GIL/thread-scheduling artifact of the load client, not the
+server — treat these as a floor: the tokio server was never the bottleneck here.)
+
+**Takeaways for XMMx86 validation use:** prefer keyed `lookup_interrupt_info` / `find_tables`
+with explicit args (sub-ms to single-digit-ms, cheap to repeat); avoid pulling big `list`
+pages inline unless needed (payload, not latency, is the cost); the server comfortably
+absorbs bursty validation sweeps. Harness: `scratchpad/{rbil,bench,probe_quirks,probe2}.py`.
 
 ---
 
