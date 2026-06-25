@@ -1,6 +1,6 @@
 # RBIL MCP server — known quirks
 
-_Living doc. Last updated: 2026-06-25 10:50 CEST. (Q1–Q13 logged; **12 of 13 fixed server-side and independently regression-verified** — only Q6 (resilience) remains; Q4's fix is untestable from a live client. See "Independent regression — 2026-06-25" below.)_
+_Living doc. Last updated: 2026-06-25 18:51 CEST. (Q1–Q13 logged; **12 of 13 fixed + regression-verified**; **Q6 fix now shipped** (resilience + `tools.listChanged`) and awaiting downstream re-verification. Q4's fix needs a client reconnect to be reachable — now signalled via `listChanged`. See the two newest update sections below.)_
 
 Notes on the **RBIL MCP server** (Ralf Brown's Interrupt List, served over MCP)
 as we lean on it to validate XMMx86's interrupt and DOS-structure usage. RBIL
@@ -160,6 +160,38 @@ relaunched it (`logs/mcp-server.pid`) to complete this pass — so a server is u
 but the resilience gap (and the fact a server-added tool isn't seen by a live
 client) is the remaining work.
 
+## Update 2026-06-25 18:51 CEST (rbil-mcp session — Q6 resilience + tools.listChanged)
+The rbil-mcp session shipped the Q6 resilience work and the tool-list-change
+signal. On branch `chore/rbil-mcp-rebrand-and-build-fixes`, commit `d3c4a97`;
+release build clean, clippy clean, full lib suite (207) + MCP integration (6)
+green, plus a live smoke test on an alternate port. **Status: shipped, awaiting
+your re-verification** (a fresh build + a run under the supervisor):
+
+- 🟡 **Q6 — fix shipped (`d3c4a97`).** Two failure modes addressed:
+  - *No auto-recovery* (the actual death you saw — a graceful SIGTERM with nothing
+    to relaunch): new **`start-mcp-server-supervised.sh`** builds the binary and
+    runs it in a restart loop, logging every exit (clean / signal / crash) and
+    relaunching. A crash-loop guard gives up after `MAX_RESTARTS` within `WINDOW`s;
+    a Ctrl+C/SIGTERM to the supervisor stops cleanly without relaunch.
+  - *Opaque "Unable to connect"*: a panicking tool handler is now caught
+    (`catch_unwind` around `tools/call`) and returns a clean **-32603** with the
+    server staying up, instead of aborting the task and dropping the socket. A
+    **panic hook** logs location + backtrace (set `RUST_BACKTRACE=1`) so the next
+    crash is diagnosable rather than silent. **`/health`** is now served
+    unconditionally for liveness probing.
+- ✅ **Q4 reachability — addressed via `tools.listChanged`.** The server now
+  advertises `capabilities.tools.listChanged = true`, so a **reconnecting** client
+  re-fetches `tools/list` and sees `find_tables`. Confirmed over HTTP that the
+  binary serves `find_tables` and advertises the flag. Caveat (unchanged): a client
+  still bound to the *old* process can't be notified by the *new* one — picking up
+  the tool requires the client to reconnect. So this needs an MCP-client reconnect
+  on your side to verify end-to-end.
+
+**To re-verify on your side:** rebuild, launch via `./start-mcp-server-supervised.sh`,
+reconnect the MCP client (so `find_tables` appears), then `kill` the child PID in
+`logs/mcp-server.pid` and confirm the supervisor relaunches it (watch
+`logs/mcp-server.log`).
+
 ## Quirk log
 
 | # | Quirk | Severity | Status |
@@ -169,7 +201,7 @@ client) is the remaining work.
 | Q3 | `find_interrupts` keyword search is weak/literal — misses exact RBIL titles | High | ✅ fixed (`f1acf9f`) ¹ |
 | Q4 | No coverage of RBIL memory-structure tables (device headers, MCB, PSP, …) | Medium | ✅ fixed (`7b9eabf`) ² |
 | Q5 | Structured `parameters`/`returns` drop registers present in the raw RBIL text | Medium | ✅ fixed (`fd833e0`) ³ |
-| Q6 | Server dies mid-session; opaque "Unable to connect" error; no auto-recovery | High | ⬜ **open** (needs crash log) |
+| Q6 | Server dies mid-session; opaque "Unable to connect" error; no auto-recovery | High | 🟡 fix shipped (`d3c4a97`) ⁴ — awaiting re-verify |
 | Q7 | All launch scripts use a stale binary name (`int-mcp`); a naive restart fails | High | ✅ fixed (`d0c9c02`) |
 | Q8 | `list_interrupt_functions` overflows the token limit for big INTs; no `limit`/pagination | High | ✅ fixed (`f88fd74`) |
 | Q9 | `code` format omits the input-register setup — emits a bare `int NNh`, not runnable | High | ✅ fixed (`85e772a`) |
@@ -181,7 +213,8 @@ client) is the remaining work.
 
 ¹ cosmetic residual: `relevance` still displays `1`. &nbsp; ² residual: function→table
 linkage empty — use `find_tables` directly. &nbsp; ³ residual: `returns` lumped under one
-`"Various"` entry.
+`"Various"` entry. &nbsp; ⁴ supervisor + panic-catch + `/health` + `tools.listChanged`
+shipped; needs a downstream rebuild + supervised run + client reconnect to confirm.
 
 ---
 
@@ -289,6 +322,14 @@ url:"http://127.0.0.1:3000/mcp"` (a **local** server). The error is opaque (no
 "server gone"/exit code) and there is no client-side retry/respawn.
 **Workaround:** restart the local server (Q7); the HTTP client reconnects on the
 next call. Confirmed this session — endpoints returned at `…:3000/mcp`.
+
+**Fix shipped (`d3c4a97`, awaiting re-verify):** a supervised launcher
+(`start-mcp-server-supervised.sh`) relaunches the server on any exit (the observed
+death was a graceful SIGTERM with no supervisor) with a crash-loop guard; a
+`catch_unwind` around `tools/call` turns a handler panic into a clean -32603 instead
+of a dropped connection (the opaque "Unable to connect"); a panic hook logs
+location + backtrace; and `/health` is always served for liveness probing. See the
+"Update 2026-06-25 18:51" section for the re-verification recipe.
 
 ### Q7 — every launch script uses a stale binary name
 `start-mcp-server.sh`, `start-mcp-server-background.sh`, and `mcp-wrapper.sh` all
