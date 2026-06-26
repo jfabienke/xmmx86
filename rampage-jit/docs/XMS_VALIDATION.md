@@ -652,6 +652,62 @@ use.
 resident (the rest reclaimed at INIT). For a floppy/HDD-era driver this is a
 non-issue; the runtime resident footprint is what dropped.
 
+## RBIL cross-check: every interrupt/structure re-validated against the fixed MCP (2026-06-25 23:37 CEST)
+_Re-ran the full INT/port/structure audit **through** the RBIL MCP server — this time
+the fixed build (branch HEAD `bbfaa75`, run on an isolated `:3099`), backed by
+`INTERRUP.LST` ground truth. The earlier audit had to fall back to `grep` because the
+server returned non-canonical junk; the fixes (Q1 multi-variant, Q4 `find_tables`, Q5
+register enrichment, Q14 clean fields, Q16 canonical table ranking — see
+[`RBIL_MCP_QUIRKS.md`](RBIL_MCP_QUIRKS.md)) now make the lookups authoritative. **Zero
+discrepancies.**_
+
+**Interrupts we invoke — all resolve canonically:**
+
+| Call | RBIL canonical entry | Contract |
+|---|---|---|
+| `2Fh/4300h` | XMS v2+ INSTALLATION CHECK | → AL=80h ✅ |
+| `2Fh/4310h` | XMS v2+ GET DRIVER ADDRESS | → ES:BX entry (→#02749) ✅ |
+| `21h/35h` | DOS GET INTERRUPT VECTOR | AL=int → ES:BX ✅ |
+| `21h/25h` | DOS SET INTERRUPT VECTOR | AL=int, DS:DX=handler ✅ |
+| `21h/31h` | DOS TERMINATE AND STAY RESIDENT | AL=code, DX=paras ✅ |
+| `21h/09h` | DOS WRITE STRING | DS:DX → `$`-string ✅ |
+| `21h/4Ch` | DOS EXIT (return code) | AL=code ✅ |
+| `15h/88h` | SYSTEM GET EXTENDED MEMORY SIZE (286+) | AX=KB, **16 MB cap** ✅ |
+
+Pre-fix, `4300h`/`4310h` returned the NEC PC-9800 / "Cloaking" variants and `15h/88h`
+returned "Hunter-16" — the old Q1 bug would have *misled* this exact audit. Now each is
+the canonical entry, with `25h` showing the defining `DS:DX` handler arg (Q5).
+
+**Structures:**
+- **Device-driver request header → table #02597** (43 clean fields, Q14 — no header-row
+  artifact): `+02h` command, `+03h` WORD status confirmed; the INIT-command fields we
+  write (`+0Eh/+10h` resident-end, `+12h/+14h` cmdline pointer) are the command-00h
+  sub-layout (verified against the source).
+- **Segment descriptor → table #00501** — our unreal-mode flat descriptor
+  (`dw 0FFFFh,0000h ; db 00h,92h,0CFh,00h`) maps **byte-for-byte**: `+00h` limit-low
+  `FFFF`; `+02h` base-low-24 `00 00 00`; `+05h` access `92h` (present/ring0/data-RW);
+  `+06h` 386+ ext-access `CFh` (G=1, D/B=1, limit-hi=F → 4 GB); `+07h` base-hi `00h`. ✅
+
+**The clever bits — LOADALL & unreal mode (CPU techniques, mostly outside RBIL's scope):**
+- **LOADALL** appears exactly **once** in all 151 K lines of RBIL — and tellingly, inside
+  the **INT 06h (invalid-opcode)** note: *"many 386 BIOSes emulate the 80286 undocumented
+  LOADALL instruction which was removed from the 80386+."* That is RBIL's own
+  confirmation of our tier split: `0F 05` is **286-only** and traps as INT 06h on a
+  386+, so the LOADALL mover is tier-1 only (tier-2 uses unreal mode). No RBIL table to
+  check the 102-byte buffer against — correct, it's an Intel CPU spec (our code cites
+  86Box's `opLOADALL`); our offsets (MSW+06, FLAGS+18, IP+1A, segs+1E, caches+36) match.
+- **Unreal mode**: **0** hits for "unreal" in RBIL. Closest documented analog is the
+  **HugeRealMode Driver (INT 78h)** — same idea exposed as a TSR API. The interrupt-based
+  alternative our movers *bypass* is **INT 15h/87h — SYSTEM COPY EXTENDED MEMORY**
+  (CX ≤ 8000h words, ES:SI → GDT #00500); we replace that BIOS path with direct LOADALL /
+  unreal transfers (no per-call BIOS overhead, arbitrary sizes), using a hand-built GDT
+  whose descriptor conforms to #00501 (above).
+
+**Verdict:** every external interface the driver touches matches RBIL; the MCP is now
+trustworthy enough to be the primary reference rather than a fallback. Standing
+enhancement (unchanged): `15h/88h` caps at 16 MB — a tier-2 host with >16 MB should
+prefer `15h/E801h` or `15h/E820h`.
+
 ## Harness notes
 
 - `mem_size=2048` (not 4096): the AMI 286 memory test of 4 MB ran long enough
