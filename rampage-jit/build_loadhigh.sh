@@ -71,12 +71,15 @@ build_tier() {  # $1=tier  $2=C source list (space)  $3=link objs (comma)  $4=xm
 # When enabled, its objects join the TIER-0 blob (and only that one), the tier-0
 # engine + the low stub are built -dEMS (EMS device name + INT 67h trampoline +
 # ems_wire). tiers 1/2 are untouched, so their blobs do not grow.
+# board.c + jit.c are pulled in because the EMS backend (ems_board.c) maps pages
+# by JITing the board bank-switch primitive via bd_synthesize_map/bd_window_for_seg
+# -- without them the tier-0 EMS link fails with unresolved symbols.
 EMS_C=""; EMS_OBJ=""; EMS_ENG=""; EMS_STUB=""
 if [ -n "$EMS" ]; then
   echo "== EMS enabled: adding the LIM 4.0 provider to the tier-0 blob =="
   nasm -f obj -dXMM_TIER=0 ems67.asm -o ems67.obj
-  EMS_C="ems_core ems_move ems_conv ems_board ems_provider"
-  EMS_OBJ=",ems67.obj,ems_core.t0.obj,ems_move.t0.obj,ems_conv.t0.obj,ems_board.t0.obj,ems_provider.t0.obj"
+  EMS_C="ems_core ems_move ems_conv ems_board ems_provider board jit"
+  EMS_OBJ=",ems67.obj,ems_core.t0.obj,ems_move.t0.obj,ems_conv.t0.obj,ems_board.t0.obj,ems_provider.t0.obj,board.t0.obj,jit.t0.obj"
   EMS_ENG="-dEMS"
   EMS_STUB="-dEMS"
 fi
