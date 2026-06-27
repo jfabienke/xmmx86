@@ -4,9 +4,11 @@ _Status: **IMPLEMENTATION IN PROGRESS** (`feat/ems-tier0`, task #78). Core lande
 handle/page manager (`ems_core.c`), INT 67h dispatcher (`ems_dispatch`), board-JIT backend
 (`ems_board.c`), INT 67h trampoline + EMMXXXX0 device (`ems67.asm`). Reports **EMS 4.0** with the
 detection-safe subset — 58h mappable array, 50h map-multiple, 4Eh page-map, 53h/54h names, 57h
-move/exchange (`ems_move.c`) — all over the `ems_conv` buffer seam. 152 EMS host checks green; full
-INT 67h surface RBIL-conformant (§3a). Remaining: INIT wiring, slot_compat recognition, Watcom
-build. Last updated: 2026-06-27 10:13 CEST._
+move/exchange (`ems_move.c`) — all over the `ems_conv` buffer seam. INIT seed logic
+(`ems_provider.c`) + INT 67h hook / EMMXXXX0-chain primitives (`ems67.asm`) landed. 171 EMS host
+checks green; full INT 67h surface RBIL-conformant (§3a). Remaining: board recognition
+(slot_compat), the Watcom build integration (link EMS into the tier-0 blob + the `do_init` call
+site), and on-hardware validation. Last updated: 2026-06-27 10:23 CEST._
 
 A LIM EMS (INT 67h / EMM) provider for XMMx86, **scoped to the 8088/8086 (tier 0)**, reusing
 the existing board bank-switch JIT, the UMA scan, and the device-driver framework. Companion
@@ -180,6 +182,17 @@ with UMB provisioning (#74)** for that space. INIT reserves a frame region via t
 UMA scan; software-configurable boards get their frame register programmed there; jumpered
 boards have the frame honoured with a conflict advisory (the recognize→configure ladder from
 `ISA_BOARD_MEMORY.md`).
+
+**INIT wiring.** Once a board is recognized and a free 64 KB UMA window reserved, the resident
+`do_init` performs three steps (tier 0 + `/EMS` only): (1) `ems_provider_init(bd, frame_seg,
+total_pages)` — validate the frame and seed the manager (`ems_board_install` + `ems_init`),
+returning 0 to mean "EMS not provisioned"; (2) chain the `EMMXXXX0` header after `XMSXXXX0`
+(write the XMS header's `next` from -1 to `ems_device_far` = `CS:ems_header`) so one driver
+presents both managers; (3) `ems_hook_int67` — install `int67_handler` at the INT 67h vector
+(`old_67` saved for unload). Steps 2–3 are skipped if step 1 returns 0. The seed logic is
+host-tested (`test_ems_provider.c`); the hook/chain primitives are in `ems67.asm` (assemble-checked).
+The remaining glue — board recognition (`slot_compat`), linking the EMS objects into the tier-0
+blob, and the `do_init` call site — is the Watcom build integration + on-hardware validation.
 
 ---
 

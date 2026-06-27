@@ -123,6 +123,78 @@ int67_handler:
         iret
 
 ;----------------------------------------------------------------------------
+; INIT integration (the resident driver's do_init does this, in order, only when
+; tier 0 + /EMS + a board is recognized):
+;
+;   1. ems_provider_init(bd, frame_seg, total_pages)   [C, host-tested]
+;        recognize a board + reserve a free 64 KB UMA frame (#74 UMA discovery),
+;        then seed the manager. Returns 0 -> EMS not provisioned, skip 2 + 3.
+;   2. chain the device: set the XMSXXXX0 header's `next` dword (xmmx86.asm
+;        `header`, offset 0) from -1 to ems_device_far (CS:ems_header) so DOS
+;        walks XMSXXXX0 -> EMMXXXX0 as one driver presenting both managers.
+;   3. ems_hook_int67    install int67_handler at the INT 67h vector.
+;
+; CS on entry to all three must be the placed engine segment (UMB:0 or the low
+; copy-down base), so the saved CS in the vector + device `next` resolve there.
+;----------------------------------------------------------------------------
+
+;----------------------------------------------------------------------------
+; ems_device_far -> DX:AX = far pointer to the EMMXXXX0 header (CS:ems_header).
+; The stub writes this into the XMSXXXX0 header's `next` field to chain it.
+;----------------------------------------------------------------------------
+        global  ems_device_far
+ems_device_far:
+        mov     ax, ems_header
+        mov     dx, cs
+        ret
+
+;----------------------------------------------------------------------------
+; ems_hook_int67 / ems_unhook_int67: install (and restore) int67_handler at the
+; INT 67h vector (0000:019Ch). The previous vector is saved in old_67 so an
+; unload path can put it back. CLI-guarded so a stray INT 67h cannot land on a
+; half-written vector. 8086-safe.
+;----------------------------------------------------------------------------
+        global  ems_hook_int67
+ems_hook_int67:
+        push    ax
+        push    es
+        xor     ax, ax
+        mov     es, ax                  ; IVT segment 0
+        mov     ax, [es:67h*4]          ; save old offset
+        mov     [cs:old_67], ax
+        mov     ax, [es:67h*4+2]        ; save old segment
+        mov     [cs:old_67+2], ax
+        cli
+        mov     word [es:67h*4], int67_handler
+        mov     [es:67h*4+2], cs
+        sti
+        pop     es
+        pop     ax
+        ret
+
+        global  ems_unhook_int67
+ems_unhook_int67:
+        push    ax
+        push    es
+        xor     ax, ax
+        mov     es, ax
+        cli
+        mov     ax, [cs:old_67]
+        mov     [es:67h*4], ax
+        mov     ax, [cs:old_67+2]
+        mov     [es:67h*4+2], ax
+        sti
+        pop     es
+        pop     ax
+        ret
+
+;----------------------------------------------------------------------------
+; Initialised DATA (copied with the blob)
+;----------------------------------------------------------------------------
+        segment _DATA
+old_67          dd 0                    ; previous INT 67h vector (for unhook)
+
+;----------------------------------------------------------------------------
 ; Engine BSS (shared _BSS segment; zeroed by the engine's one-time init)
 ;----------------------------------------------------------------------------
         segment _BSS

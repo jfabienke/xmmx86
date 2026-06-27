@@ -22,6 +22,14 @@
 void ems_board_install(const board_descriptor_t *bd, unsigned int frame_seg,
                        unsigned int total_pages);
 
+/* INIT-time provisioning (ems_provider.c): validate a recognized board + a
+ * reserved UMA page-frame, seed the manager, and report whether EMS came up.
+ * Returns 1 if provisioned (INT 67h should be hooked + EMMXXXX0 chained). */
+int          ems_provider_init(const board_descriptor_t *bd, unsigned int frame_seg,
+                               unsigned int total_pages);
+int          ems_provider_active(void);
+unsigned int ems_provider_frame(void);
+
 #if !defined(__WATCOMC__)
 /* Host conformance hook: the last bank-switch primitive the backend emitted
  * (so a test can byte-compare it against bd_synthesize_map's golden output). */

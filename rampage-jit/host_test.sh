@@ -111,6 +111,13 @@ TEMSB="$(mktemp -t rampage_emsboard_test.XXXXXX)"
 rm -f "$TEMSB"
 
 echo
+echo "### EMS provider INIT seeding test ###"
+TEMSP="$(mktemp -t rampage_emsprov_test.XXXXXX)"
+"$CC" -Wall -Wextra -std=c89 -o "$TEMSP" ems_provider.c ems_board.c ems_core.c ems_move.c ems_conv.c board.c jit.c test_ems_provider.c
+"$TEMSP"
+rm -f "$TEMSP"
+
+echo
 echo "### INT 67h trampoline + EMMXXXX0 device (NASM assemble check) ###"
 if command -v nasm >/dev/null 2>&1; then
     nasm -f obj ems67.asm -o /tmp/rampage_ems67.obj && echo "ems67.asm: assembles OK"
