@@ -113,7 +113,7 @@ rm -f "$TEMSB"
 echo
 echo "### EMS provider INIT seeding test ###"
 TEMSP="$(mktemp -t rampage_emsprov_test.XXXXXX)"
-"$CC" -Wall -Wextra -std=c89 -o "$TEMSP" ems_provider.c ems_board.c ems_core.c ems_move.c ems_conv.c board.c jit.c test_ems_provider.c
+"$CC" -Wall -Wextra -std=c89 -o "$TEMSP" ems_provider.c ems_board.c ems_core.c ems_move.c ems_conv.c board.c jit.c board_detect.c ck_io.c test_ems_provider.c
 "$TEMSP"
 rm -f "$TEMSP"
 

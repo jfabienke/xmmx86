@@ -56,6 +56,30 @@ int ems_provider_init(const board_descriptor_t *bd, unsigned int frame_seg,
     return 1;
 }
 
+/* Board capacity in 16 KB pages: a first-cut total for the provider. This is the
+ * descriptor ceiling (max_page+1); a partially-populated board has fewer, so
+ * accurate RAM-probe sizing (map each candidate page, test the frame through the
+ * uma seam) is a refinement -- tracked with the write-only probe TODO in
+ * board_detect.c. ems_board_install caps to the same ceiling and EMS_MAX_PAGES. */
+static unsigned int autosize_pages(const board_descriptor_t *bd)
+{
+    unsigned long n = (unsigned long)bd->max_page + 1u;
+    if (n > EMS_MAX_PAGES) n = EMS_MAX_PAGES;
+    return (unsigned int)n;
+}
+
+/* INIT one-shot: recognize a slot-eligible board for this CPU tier and bring EMS
+ * up over it. Returns 1 if EMS is now provisioned (INIT should hook INT 67h and
+ * present EMMXXXX0), 0 if no board was found or seeding failed (INIT then leaves
+ * EMS absent -- never advertises EMMXXXX0 with no backing). The whole decision is
+ * host-testable end to end through the io + board-JIT seams. */
+int ems_autostart(int tier)
+{
+    const board_descriptor_t *bd = bd_detect(tier);
+    if (bd == 0) return 0;                          /* no recognized board */
+    return ems_provider_init(bd, bd->frame_seg, autosize_pages(bd));
+}
+
 /* INIT queries: did EMS come up, and at which frame? (asm uses these to decide
  * whether to hook INT 67h / chain the device, and to fill 41h's frame.) */
 int          ems_provider_active(void) { return g_active; }
