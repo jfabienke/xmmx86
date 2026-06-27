@@ -1,0 +1,84 @@
+/*============================================================================
+ * test_board_detect.c - host test: run-time board recognition (board_detect.c)
+ *
+ * Exercises the slot-eligibility gate (pure policy) and the I/O round-trip probe
+ * + bd_detect selector against a simulated board (ck_io.c cksim_board_*):
+ * present/absent/wrong-base, both register models, and the BUS16_ONLY decline.
+ *
+ * Build: cc -std=c89 -o t board.c jit.c ck_io.c board_detect.c test_board_detect.c
+ *============================================================================*/
+
+#include <stdio.h>
+#include "board.h"
+#include "ck_hal.h"
+
+static int g_pass = 0;
+static int g_fail = 0;
+
+static void check(const char *what, int cond)
+{
+    if (cond) { g_pass++; printf("  PASS  %s\n", what); }
+    else      { g_fail++; printf("  FAIL  %s\n", what); }
+}
+
+int main(void)
+{
+    printf("=== board recognition (host) ===\n\n");
+
+    /* --- slot-eligibility gate (pure policy, no I/O) --- */
+    check("BUS8 (EMS-5150T) eligible on tier 0",   bd_slot_eligible(&board_ems5150t, 0) == 1);
+    check("BUS8 (Lo-tech) eligible on tier 0",     bd_slot_eligible(&board_lotech_2mb, 0) == 1);
+    check("BUS16_FALLBACK (Above Board) on tier 0",bd_slot_eligible(&board_above_board_plus, 0) == 1);
+    check("BUS16_ONLY (RAMpage 286) declined t0",  bd_slot_eligible(&board_ast_rampage286, 0) == 0);
+    check("BUS16_ONLY accepted on tier 1",         bd_slot_eligible(&board_ast_rampage286, 1) == 1);
+    check("null descriptor -> not eligible",       bd_slot_eligible(0, 0) == 0);
+
+    /* --- probe: high-offset board (EMS-5150T) present at its base 0x208 --- */
+    cksim_reset();
+    cksim_board_install(0x0208, 1 /*high-offset*/, 4, 127);
+    check("EMS-5150T present -> probe hit",        bd_probe(&board_ems5150t) == 1);
+    check("  window 0 left unmapped after probe",  io_read_byte(0x0208) == 0x00);
+
+    /* --- probe: absent board -> floating bus, no hit --- */
+    cksim_board_clear();
+    check("no board -> probe miss",                bd_probe(&board_ems5150t) == 0);
+
+    /* --- probe: board at the WRONG base -> no hit at 0x208 --- */
+    cksim_reset();
+    cksim_board_install(0x0268, 1, 4, 255);        /* something else at 0x268 */
+    check("board at 0x268 -> EMS-5150T(0x208) miss", bd_probe(&board_ems5150t) == 0);
+
+    /* --- probe: write-only board (Lo-tech, readable=0) is NOT round-trip
+     *     probeable, even when present (real registers don't read back) --- */
+    cksim_reset();
+    cksim_board_install(0x0260, 0 /*consecutive*/, 4, 127);
+    check("Lo-tech (write-only) not round-trip probed", bd_probe(&board_lotech_2mb) == 0);
+
+    /* --- probe: readable consecutive board (PicoMEM) present at 0x268 --- */
+    cksim_reset();
+    cksim_board_install(0x0268, 0 /*consecutive*/, 4, 255);
+    check("PicoMEM present -> probe hit",            bd_probe(&board_picomem_ems) == 1);
+
+    /* --- probe: non-probeable family (AST) never hits, even with a board there --- */
+    cksim_reset();
+    cksim_board_install(0x0218, 1, 4, 127);        /* a board sits at AST's base */
+    check("AST family not probed by round-trip",    bd_probe(&board_ast_rampage286) == 0);
+
+    /* --- bd_detect: selects the present high-offset board --- */
+    cksim_reset();
+    cksim_board_install(0x0208, 1, 4, 127);
+    check("bd_detect(0) finds EMS-5150T",           bd_detect(0) == &board_ems5150t);
+
+    /* --- bd_detect: selects the present readable consecutive board (PicoMEM) --- */
+    cksim_reset();
+    cksim_board_install(0x0268, 0, 4, 255);
+    check("bd_detect(0) finds PicoMEM",             bd_detect(0) == &board_picomem_ems);
+
+    /* --- bd_detect: nothing present -> NULL --- */
+    cksim_reset();
+    cksim_board_clear();
+    check("bd_detect(0) with no board -> NULL",     bd_detect(0) == 0);
+
+    printf("\nresult: %d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}

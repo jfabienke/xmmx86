@@ -20,7 +20,8 @@ const board_descriptor_t board_ast_rampage286 = {
     0,                 /* unmap_value (AST uses the control bank)  */
     COMMIT_PER_MAP, 0x4219, /* commit_port = 0x0218 | 0x4001        */
     0,                 /* readable: status bit only                */
-    16                 /* bus_width: 286 AT card (16-bit)          */
+    16,                /* bus_width: 286 AT card (16-bit)          */
+    BUS16_ONLY         /* slot_compat: true 16-bit AT card         */
 };
 
 /* Lo-tech 2MB EMS: base 0x260, 4 windows in a 64KB frame at E000h, raw page
@@ -30,7 +31,8 @@ const board_descriptor_t board_ast_rampage286 = {
 const board_descriptor_t board_lotech_2mb = {
     "Lo-tech 2MB EMS", EMIT_CONSECUTIVE,
     0x0260, 0xE000, 4, 127, 0, 0x00, 0xFF,
-    COMMIT_NONE, 0, 0, 8   /* bus_width: 8-bit XT card */
+    COMMIT_NONE, 0, 0, 8,  /* bus_width: 8-bit XT card */
+    BUS8                   /* slot_compat: native 8-bit */
 };
 
 /* PicoMEM (EMS mode): Lo-tech-compatible but base 0x268, frame D000/E000,
@@ -38,7 +40,8 @@ const board_descriptor_t board_lotech_2mb = {
 const board_descriptor_t board_picomem_ems = {
     "PicoMEM (EMS)", EMIT_CONSECUTIVE,
     0x0268, 0xE000, 4, 255, 0, 0x00, 0xFF,
-    COMMIT_NONE, 0, 1, 8  /* readable; bus_width 8-bit ISA */
+    COMMIT_NONE, 0, 1, 8,  /* readable; bus_width 8-bit ISA */
+    BUS8                   /* slot_compat: native 8-bit */
 };
 
 /* Intel Above Board Plus (16-bit ISA, LIM EMS 4.0) - RE: aboveboard-analysis/.
@@ -58,7 +61,8 @@ const board_descriptor_t board_above_board_plus = {
     0x00,              /* unmap_value (OUT 0 clears the enable bit)*/
     COMMIT_NONE, 0,
     1,                 /* readable (page reg returns page|enable)  */
-    16                 /* bus_width: 16-bit EMS window             */
+    16,                /* bus_width: 16-bit EMS window             */
+    BUS16_FALLBACK     /* slot_compat: 16-bit card, 8-bit fallback */
 };
 
 /* Intel Above Board Plus 8 (8-bit ISA): identical register model -- the SAME
@@ -68,7 +72,29 @@ const board_descriptor_t board_above_board_plus8 = {
     "Intel Above Board Plus 8", EMIT_HIGH_OFFSET,
     0x0258, 0xC000, 4, 127, 0, 0x80, 0x00,
     COMMIT_NONE, 0, 1,
-    8                  /* bus_width: 8-bit EMS window (only delta) */
+    8,                 /* bus_width: 8-bit EMS window (only delta) */
+    BUS8               /* slot_compat: native 8-bit */
+};
+
+/* Micro Mainframe EMS-5150(T): 8-bit PC/XT EMS card. 86Box `ems5150`
+ * (src/device/isamem.c): generic high-offset page registers -- OUT base|(W<<14),
+ * value page|0x80 (enable); FIXED frame at D000h; 4 windows; 7-bit page (2MB).
+ * Base is a 2-port window {208,20A,20C,20E} (daughterboard-stackable). Register
+ * model is identical to the Above Board, differing only in the fixed frame and
+ * base. See docs/86BOX_EMS_CARDS.md. */
+const board_descriptor_t board_ems5150t = {
+    "Micro Mainframe EMS-5150T", EMIT_HIGH_OFFSET,
+    0x0208,            /* io_base (default; {208,20A,20C,20E})     */
+    0xD000,            /* frame_seg (FIXED in the card)            */
+    4,                 /* window_count (64KB frame)                */
+    127,               /* max_page (7-bit page field; 2MB)         */
+    0,                 /* page_bias                                */
+    0x80,              /* attr_byte = enable bit OR'd into page    */
+    0x00,              /* unmap_value (bit7 clear disables)        */
+    COMMIT_NONE, 0,
+    1,                 /* readable (page reg returns page|enable)  */
+    8,                 /* bus_width: 8-bit PC/XT card              */
+    BUS8               /* slot_compat: native 8-bit                */
 };
 
 /*--- Consecutive-family emitter --------------------------------------------*
