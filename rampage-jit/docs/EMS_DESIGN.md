@@ -2,9 +2,10 @@
 
 _Status: **IMPLEMENTATION IN PROGRESS** (`feat/ems-tier0`, task #78). Core landed + host-tested:
 handle/page manager (`ems_core.c`), INT 67h dispatcher (`ems_dispatch`), board-JIT backend
-(`ems_board.c`), INT 67h trampoline + EMMXXXX0 device (`ems67.asm`). Remaining: INIT wiring,
-slot_compat recognition, Watcom build. RBIL conformance cross-check in §3a. Last updated:
-2026-06-27 09:30 CEST._
+(`ems_board.c`), INT 67h trampoline + EMMXXXX0 device (`ems67.asm`), the 4.0 conveniences
+(`ems_move.c` 57h + handle names 53h/54h) over the `ems_conv` buffer seam. 135 EMS host checks
+green. Remaining: 4Eh dispatch, INIT wiring, slot_compat recognition, Watcom build. RBIL
+conformance cross-check in §3a. Last updated: 2026-06-27 09:59 CEST._
 
 A LIM EMS (INT 67h / EMM) provider for XMMx86, **scoped to the 8088/8086 (tier 0)**, reusing
 the existing board bank-switch JIT, the UMA scan, and the device-driver framework. Companion
@@ -95,8 +96,16 @@ protected mode.** EMS on tier 0 never touches the XMS mover stack.
 | 45h | Deallocate Pages | handle mgr |
 | 46h | Get Version | trivial |
 | 47h / 48h | Save / Restore Page Map | map-state snapshot |
-| 4Bh / 4Ch / 4Dh | Handle count / handle pages / all-handle pages | accounting (4Dh ES:DI fill pending — §3a) |
+| 4Bh / 4Ch / 4Dh | Handle count / handle pages / all-handle pages | accounting (4Dh ES:DI fill done) |
 | 4Eh | Get/Set Page Map (00–03) | context switch (TSRs) — **not yet dispatched, §3a** |
+
+**EMS 4.0 conveniences added on tier-0** (opportunistic; `46h` still reports 3.2 — see §3a/§10):
+
+| AH | Function | Notes |
+|---|---|---|
+| 53h | Get/Set Handle Name | 8-byte names; unique non-blank |
+| 54h | Get Handle Directory | get-all / search / count |
+| 57h | Move/Exchange Memory Region | manager-mediated, conv↔ems, the EMS analog of XMS Move |
 
 The **EMS 4.0 useful subset** (50h map-multiple, 51h reallocate, 53h/54h handle names, 57h
 move/exchange, 58h mappable-phys, 5Ah raw pages, 4Fh partial map) is part of the **deferred
@@ -107,9 +116,10 @@ extension** (§10) — 8088-era software is overwhelmingly 3.2.
 ## 3a. RBIL conformance cross-check (implemented surface)
 
 Every implemented INT 67h function was cross-checked against the Ralf Brown Interrupt List
-(RBIL MCP, the fixed corpus) on **2026-06-27 09:30 CEST** — register conventions, status-code
-sets, and the device contract. The register marshalling is host-tested end-to-end in
-`test_ems_disp.c`.
+(RBIL MCP, the fixed corpus) on **2026-06-27 09:59 CEST** — register conventions, status-code
+sets, structures, and the device contract. The register marshalling, including every `ES:DI` /
+`DS:SI` client buffer, is host-tested end-to-end in `test_ems_disp.c` (the buffers go through the
+`ems_conv` seam — a far-pointer copy on target, the simulated address space on the host).
 
 | AH | RBIL register contract | XMMx86 (`ems_dispatch`) | Verdict |
 |---|---|---|---|
@@ -124,24 +134,31 @@ sets, and the device contract. The register marshalling is host-tested end-to-en
 | 48h | DX=handle →status (00,80,81,83,84,8E) | DX→restore; 83/8E | ✅ exact |
 | 4Bh | →BX=handle count | BX←count, AH=00 | ✅ exact |
 | 4Ch | DX=handle →BX=pages | DX→BX=pages; 83 | ✅ exact |
-| 4Dh | ES:DI=buffer →BX=count, **buffer←{handle,pages} 2-word entries** | BX←count ✅; **ES:DI array fill not yet wired** | ⚠ partial |
+| 4Dh | ES:DI=buffer →BX=count, buffer←{handle,pages} 2-word entries | BX←count, ES:DI array filled | ✅ exact |
+| 53h | AL=00 DX,ES:DI←name / AL=01 DX,DS:SI→name; A1 dup | get/set name; 83/8F/A1 | ✅ exact |
+| 54h | AL=00 ES:DI←dir(#03651),AL=cnt / 01 DS:SI→name,DX=h / 02 BX=total | dir/search/count; 8F/A0 | ✅ exact |
+| 57h | AL=00 move/01 exch; DS:SI→18-byte req (#03653) | parse+`ems_move`; 92-98 | ✅ exact |
+
+**4.0 conveniences (53h/54h/57h)** are provided opportunistically (see §3/§10) but `46h` still
+reports **3.2** — we deliberately do *not* claim the 4.0 map-anywhere detection surface (`58h`
+mappable-physical array, `50h`). Software that calls these directly gets them; software that
+version-gates on `46h ≥ 0x40` will not (and so never expects the unimplemented 4.0 functions).
 
 **Status codes** — all `EMS_ERR_*` in `ems.h` match RBIL `table_ems_function_status` plus each
-function's `returns` set: 00/80/81/83/84/85/86/87/88/89/8A/8B/8C/8D/8E verified against the
-functions that return them. **Device contract** — `ems67.asm`'s `EMMXXXX0` header is byte-identical
-to RBIL DOS device-driver-header table #01646 (`00h` DWORD next, `04h` WORD attrs, `06h`/`08h`
+function's `returns` set: 00/80/81/83/84/85/86/87/88/89/8A/8B/8C/8D/8E for 3.2, and the 4.0
+move/name codes 92/93/95/96/97/98/A0/A1, each verified against the function that returns it.
+**Structures** — the 57h request matches RBIL #03653 (length dword; src/dst `{type, handle,
+offset, seg/page}`) and the 54h directory entry matches #03651 (`word handle` + 8-byte name).
+**Device contract** — `ems67.asm`'s `EMMXXXX0` header is byte-identical to RBIL DOS
+device-driver-header table #01646 (`00h` DWORD next, `04h` WORD attrs, `06h`/`08h`
 strategy/interrupt, `0Ah` 8-byte name), so the canonical probe (INT 67h vector → name at
 `[seg:000Ah]`) finds `EMMXXXX0`.
 
-**Two tracked gaps** (both root in deferred far-pointer/`ES:DI`/`DS:SI` buffer marshalling, which
-lands with the INIT/asm wiring increment where the trampoline already holds `ES:DI`):
-1. **4Dh array fill** — count in BX is correct; the `{handle, pages}` 2-word array write through
-   `ES:DI` is pending. The manager layer (`ems_all_handle_pages`) already fills caller arrays and
-   is host-tested; only the far-pointer copy is deferred.
-2. **4Eh Get/Set Page Map** — a 3.2 function (AL=00–03 get/set/both/size, used by multitaskers);
-   the code is defined in `ems.h` but not yet dispatched (`ems_dispatch` returns `84h` UNDEF).
-   Since the manager advertises version 3.2, 4Eh should be implemented (serialize/deserialize
-   `g_window` + the `ES:DI`/`DS:SI` copy) before release — tracked for the wiring increment.
+**One tracked gap** — **4Eh Get/Set Page Map** (a 3.2 function, AL=00–03 get/set/both/size, used
+by multitaskers): the code is defined in `ems.h` but not yet dispatched (`ems_dispatch` returns
+`84h` UNDEF). The pieces now exist (`ems_phys_snapshot`/`ems_phys_restore` + the `ems_conv` buffer
+seam); wiring it is a small follow-up. _(The earlier 4Dh array-fill gap is closed — the `ems_conv`
+seam made all `ES:DI`/`DS:SI` functions host-testable and target-ready without asm changes.)_
 
 Everything else on the implemented surface is conformant.
 
