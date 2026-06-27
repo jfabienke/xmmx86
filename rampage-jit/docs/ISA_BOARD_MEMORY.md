@@ -1,7 +1,7 @@
 # ISA RAM-board memory integration — design note
 
 _Status: **DESIGN / PROPOSAL — not implemented.** Captures the design discussion of
-2026-06-26. Last updated: 2026-06-26 19:51 CEST._
+2026-06-26. Last updated: 2026-06-27 06:50 CEST._
 
 How XMMx86 should integrate an ISA expansion RAM board (AST RAMpage!, Intel Above
 Board, Lo-tech 2 MB EMS, PicoMEM, …) alongside motherboard extended memory, and in
@@ -189,6 +189,33 @@ Per handle: `location` (fast/slow extent or board page list), `lock_count`,
 
 Every trigger point is an XMS call. The "swap I/O" is the existing mover — LOADALL (286) /
 unreal (386+) for the extended side, windowed copy (§8) for an EMS board.
+
+### No new CPU-mode machinery — the caching reuses what XMS already ships
+Caching adds **zero** new CPU-mode dependency. It has two layers, and neither needs the MMU
+or a protected-mode *environment* on the 286 or the 386+:
+
+1. **Cache decisions** (hot/cold, when to migrate, what to pin) are **pure software** at the
+   XMS-API boundary — no mode change at all. (This is the "the 286 proves it" point: the 286
+   has no paging unit, yet the model works.)
+2. **The relocation copies** reuse the **existing XMS mover** — the same code that already
+   serves `Move` (0Bh):
+   - **286 → LOADALL.** Not protected mode — the undocumented trick that loads segment-
+     descriptor *caches* with >1 MB bases so **real-mode** code can `rep movs` to/from
+     extended memory. No paging, no PE bit, no protected-mode environment.
+   - **386+ → unreal.** A momentary `CR0.PE` flip to *load* a flat 4 GB-limit descriptor,
+     then immediately back to real mode for the copy — a **setup touch of a few
+     instructions, not a protected-mode environment, and no paging/MMU.**
+
+| | MMU / paging? | Protected-mode environment? | New machinery? |
+|---|---|---|---|
+| Cache decisions | no | no | no (bookkeeping) |
+| 286 relocation copy | no | no (LOADALL = real-mode trick) | no (existing mover) |
+| 386 relocation copy | no | no (unreal; momentary PE flip to load a descriptor only) | no (existing mover) |
+
+The cache layer sits *above* the mover, calling the same code to relocate a block that it
+already calls to serve a Move. So XMS caching = **software bookkeeping + the mover the engine
+already ships.** (The true page-fault-driven model that *would* need the MMU is the one
+deliberately avoided — next.)
 
 ### The 386 MMU is available but off-limits
 Transparent paging of live pointers would need the MMU, but you should **not** build it,
