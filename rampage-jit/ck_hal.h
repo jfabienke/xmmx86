@@ -127,6 +127,11 @@ void          cksim_set_reg_window(int lo, int hi);
 /* 8042 output-port simulation (bit1 = A20) for the KBC A20 method. */
 void          cksim_set_kbc_out(unsigned char v);
 unsigned char cksim_get_kbc_out(void);
+/* Install/clear a simulated bank-switched EMS board for board_detect.c probe
+ * tests. high_offset: 1 = base|(W<<14) decode, 0 = consecutive base+W. */
+void          cksim_board_install(unsigned int base, int high_offset,
+                                  unsigned char windows, unsigned int max_page);
+void          cksim_board_clear(void);
 #endif
 
 #endif /* CK_HAL_H */

@@ -165,6 +165,8 @@ ems_provider.obj : ems_provider.c ems.h ems_board.h board.h
 	$(CC) $(CFLAGS) -fo=ems_provider.obj ems_provider.c
 ems67.obj : ems67.asm
 	$(AS) -f obj -dXMM_TIER=0 ems67.asm -o ems67.obj
+board_detect.obj : board_detect.c board.h ck_hal.h
+	$(CC) $(CFLAGS) -fo=board_detect.obj board_detect.c
 
 xmsload.exe : xmsload.obj xmscli.obj
 	$(LINK) name xmsload.exe system dos op quiet file xmsload.obj,xmscli.obj

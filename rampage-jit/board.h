@@ -27,6 +27,14 @@ typedef enum {
     COMMIT_PER_MAP      /* commit after every map (AST: OUT base|0x4001, 1)        */
 } commit_model_t;
 
+/* 8-bit-slot eligibility. The tier-0 provider serves EMS only on an 8-bit slot,
+ * so it must decline a card that needs a 16-bit AT slot (and advise the user). */
+typedef enum {
+    BUS8,            /* native 8-bit card; works in any slot                      */
+    BUS16_FALLBACK,  /* 16-bit card with an 8-bit mode (slot-detect/jumper)       */
+    BUS16_ONLY       /* true 16-bit card; needs a 16-bit AT slot                  */
+} slot_compat_t;
+
 typedef struct board_descriptor {
     const char       *name;
     emitter_family_t  emitter;
@@ -43,6 +51,7 @@ typedef struct board_descriptor {
     unsigned char     bus_width;     /* EMS-window data path: 8 or 16. Metadata    */
                                      /* only -- mapping regs are 8-bit either way. */
                                      /* The 8-vs-16 pair is the standing test gate.*/
+    unsigned char     slot_compat;   /* slot_compat_t: 8-bit-slot eligibility      */
 } board_descriptor_t;
 
 /* Filled descriptors (board.c) */
@@ -54,6 +63,9 @@ extern const board_descriptor_t board_picomem_ems;
  * 8-bit-behavior gate (see PLUS16_COMPARISON.md / aboveboard-analysis). */
 extern const board_descriptor_t board_above_board_plus;   /* 16-bit ISA */
 extern const board_descriptor_t board_above_board_plus8;  /*  8-bit ISA */
+/* Micro Mainframe EMS-5150(T): 8-bit PC/XT EMS card 86Box emulates (`ems5150`).
+ * The one tier-0 board with an emulated end-to-end validation path. */
+extern const board_descriptor_t board_ems5150t;
 
 /* Descriptor-driven emitter: write the map primitive into buf, return its
  * length, or 0 on out-of-range / unimplemented family. */
@@ -62,5 +74,24 @@ size_t bd_synthesize_map(const board_descriptor_t *bd, unsigned char *buf,
 
 /* Native window index for an absolute UMA segment, or -1 if unmappable. */
 int bd_window_for_seg(const board_descriptor_t *bd, unsigned int seg);
+
+/*--- run-time board recognition (board_detect.c) ---------------------------*
+ * The probe + selector live here, called from INIT (reclaimed init code) to
+ * decide whether to provision EMS at all. All hardware access is through the
+ * io_read_byte/io_write_byte seam, so the logic is host-testable.            */
+
+/* Is bd usable on a slot at this CPU tier? tier 0 = 8-bit slot (declines a
+ * BUS16_ONLY card); tier >= 1 accepts any. */
+int bd_slot_eligible(const board_descriptor_t *bd, int tier);
+
+/* Non-destructive presence probe: round-trips two distinct pages through the
+ * window-0 page register and checks the read-back, then unmaps. Returns 1 if a
+ * board answering bd's register model is present at bd->io_base, else 0.
+ * Only the readable consecutive/high-offset families are probed this way. */
+int bd_probe(const board_descriptor_t *bd);
+
+/* Walk the tier-0 candidate table; return the first descriptor that is
+ * slot-eligible for `tier` AND whose probe succeeds, or NULL if none. */
+const board_descriptor_t *bd_detect(int tier);
 
 #endif /* BOARD_H */

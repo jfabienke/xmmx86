@@ -118,9 +118,16 @@ TEMSP="$(mktemp -t rampage_emsprov_test.XXXXXX)"
 rm -f "$TEMSP"
 
 echo
+echo "### board recognition (bd_detect/bd_probe) test ###"
+TBD="$(mktemp -t rampage_boarddetect_test.XXXXXX)"
+"$CC" -Wall -Wextra -std=c89 -o "$TBD" board.c jit.c ck_io.c board_detect.c test_board_detect.c
+"$TBD"
+rm -f "$TBD"
+
+echo
 echo "### tier-0 EMS build inputs (compile + -dEMS assemble) ###"
 EMSBOK=1
-for f in ems_core ems_move ems_conv ems_board ems_provider; do
+for f in ems_core ems_move ems_conv ems_board ems_provider board jit board_detect; do
     if "$CC" -Wall -Wextra -std=c89 -DXMM_TIER=0 -c "$f.c" -o "/tmp/rampage_$f.t0.o" 2>"/tmp/rampage_$f.err"; then
         echo "  $f.c: OK"
     else

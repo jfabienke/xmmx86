@@ -26,6 +26,35 @@ static unsigned char sim_kbc_out = 0x01; /* 8042 output port: bit1=A20, bit0=!re
 static unsigned char sim_kbc_cmd;        /* last command byte written to 0x64       */
 static int           sim_kbc_rdpend;     /* 1 => next 0x60 read returns output port */
 
+/* Simulated bank-switched EMS board (for board_detect.c probe tests). Models the
+ * two register decodes from 86Box isamem.c: high-offset (window W reg at
+ * base|(W<<14)) and consecutive (base+W). A page register reads back as
+ * page | (enabled ? 0x80 : 0); an absent board floats to 0xFF (default below). */
+static int           sim_bd_active;
+static unsigned int  sim_bd_base;
+static int           sim_bd_hioff;       /* 1 = high-offset, 0 = consecutive       */
+static unsigned char sim_bd_windows;
+static unsigned int  sim_bd_maxpage;
+static unsigned char sim_bd_page[8];
+static unsigned char sim_bd_en[8];
+
+static int sim_bd_decode(unsigned int port, int *vpage)
+{
+    if (!sim_bd_active) return 0;
+    if (sim_bd_hioff) {
+        if ((port & 0x3FFFu) == sim_bd_base) {
+            unsigned int w = port >> 14;
+            if (w < sim_bd_windows) { *vpage = (int) w; return 1; }
+        }
+        return 0;
+    }
+    if (port >= sim_bd_base && port < sim_bd_base + sim_bd_windows) {
+        *vpage = (int)(port - sim_bd_base);
+        return 1;
+    }
+    return 0;
+}
+
 unsigned char io_read_byte(unsigned int port)
 {
     if (port == 0x22) return sim_idx;   /* index latch reads back (real NEAT) */
@@ -40,6 +69,11 @@ unsigned char io_read_byte(unsigned int port)
         if (sim_kbc_rdpend) { sim_kbc_rdpend = 0; return sim_kbc_out; }
         return 0xFF;
     }
+    {   /* simulated board page register? */
+        int vp;
+        if (sim_bd_decode(port, &vp))
+            return (unsigned char)(sim_bd_page[vp] | (sim_bd_en[vp] ? 0x80 : 0));
+    }
     return 0xFF;                        /* unmapped -> floating bus */
 }
 
@@ -50,9 +84,21 @@ void io_write_byte(unsigned int port, unsigned char val)
     else if (port == 0x92) sim_p92 = val;
     else if (port == 0x64) { sim_kbc_cmd = val; if (val == 0xD0) sim_kbc_rdpend = 1; }
     else if (port == 0x60) { if (sim_kbc_cmd == 0xD1) { sim_kbc_out = val; sim_kbc_cmd = 0; } }
+    else {
+        int vp;
+        if (sim_bd_decode(port, &vp)) {
+            if (sim_bd_hioff) {
+                sim_bd_page[vp] = (unsigned char)(val & 0x7f);
+                sim_bd_en[vp]   = (val & 0x80) ? 1 : 0;
+            } else {                            /* consecutive: value is the page */
+                sim_bd_page[vp] = val;
+                sim_bd_en[vp]   = (val <= sim_bd_maxpage) ? 1 : 0;
+            }
+        }
+    }
 }
 
-void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; }
+void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; sim_bd_active=0; }
 void          cksim_set_reg(unsigned char reg, unsigned char val) { sim_regs[reg] = val; }
 unsigned char cksim_get_reg(unsigned char reg)              { return sim_regs[reg]; }
 void          cksim_set_p92(unsigned char val)              { sim_p92 = val; }
@@ -60,6 +106,22 @@ unsigned char cksim_get_p92(void)                           { return sim_p92; }
 void          cksim_set_reg_window(int lo, int hi)          { sim_win_lo = lo; sim_win_hi = hi; }
 void          cksim_set_kbc_out(unsigned char v)            { sim_kbc_out = v; }
 unsigned char cksim_get_kbc_out(void)                       { return sim_kbc_out; }
+
+/* Install a simulated EMS board so board_detect.c's probe sees it.
+ * high_offset: 1 = base|(W<<14) decode (EMS-5150T/Above Board/RAMpage),
+ *              0 = consecutive base+W decode (Lo-tech). */
+void cksim_board_install(unsigned int base, int high_offset,
+                         unsigned char windows, unsigned int max_page)
+{
+    int i;
+    sim_bd_active  = 1;
+    sim_bd_base    = base;
+    sim_bd_hioff   = high_offset;
+    sim_bd_windows = (windows > 8) ? 8 : windows;
+    sim_bd_maxpage = max_page;
+    for (i = 0; i < 8; i++) { sim_bd_page[i] = 0; sim_bd_en[i] = 0; }
+}
+void cksim_board_clear(void) { sim_bd_active = 0; }
 
 #endif
 
