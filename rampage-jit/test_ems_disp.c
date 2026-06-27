@@ -72,6 +72,23 @@ static void sw(unsigned int seg, unsigned int off, unsigned int v)
     w[0] = (unsigned char)(v & 0xFFu); w[1] = (unsigned char)((v >> 8) & 0xFFu);
     ems_conv_write(seg, off, w, 2u);
 }
+static unsigned int rdw(unsigned int seg, unsigned int off)
+{
+    unsigned char w[2];
+    ems_conv_read(seg, off, w, 2u);
+    return (unsigned int)(w[0] | (w[1] << 8));
+}
+
+/* 50h needs CX=count, which callf does not set */
+static ems_regs_t call50(unsigned int al, unsigned int cx, unsigned int dx,
+                         unsigned int ds, unsigned int si)
+{
+    ems_regs_t r;
+    r.ax = (unsigned int)(((unsigned int)EMS_FN_MAP_MULTI << 8) | (al & 0x00FFu));
+    r.bx = 0; r.cx = cx; r.dx = dx; r.si = si; r.di = 0; r.ds = ds; r.es = 0;
+    ems_dispatch(&r);
+    return r;
+}
 
 int main(void)
 {
@@ -84,9 +101,9 @@ int main(void)
     ems_backend_set(mock_map, 8u, 0xE000u);
     ems_init();
 
-    /* --- 46h version: AL=0x32, AH=0 --- */
+    /* --- 46h version: AL=0x40, AH=0 --- */
     r = call(EMS_FN_VERSION, 0, 0, 0);
-    check("46h version -> AL=0x32, AH=OK", AL(r) == 0x32u && AH(r) == EMS_OK);
+    check("46h version -> AL=0x40, AH=OK", AL(r) == 0x40u && AH(r) == EMS_OK);
 
     /* --- 40h status --- */
     r = call(EMS_FN_STATUS, 0, 0, 0);
@@ -251,6 +268,62 @@ int main(void)
         /* 57h bad subfunction -> SUBFUNCTION */
         r = callf(EMS_FN_MOVE_REGION, 0x05u, 0, 0, 0x3500u, 0u, 0, 0);
         check("57h bad subfn -> SUBFUNCTION", AH(r) == EMS_ERR_SUBFUNCTION);
+
+        /* ===== 4.0 detection-safe surface: 58h, 50h, 4Eh ===== */
+
+        /* 58h/01 count -> CX = 4 mappable physical pages */
+        r = callf(EMS_FN_MAPPABLE, EMS_SUB_MAPARR_COUNT, 0, 0, 0, 0, 0, 0);
+        check("58h count -> CX=4", AH(r) == EMS_OK && r.cx == EMS_PHYS_PAGES);
+
+        /* 58h/00 get array -> ES:DI = {segment, page#} entries (frame E000) */
+        r = callf(EMS_FN_MAPPABLE, EMS_SUB_MAPARR_GET, 0, 0, 0, 0, 0x3600u, 0);
+        check("58h array -> CX=4", AH(r) == EMS_OK && r.cx == EMS_PHYS_PAGES);
+        check("58h entry0 = {E000,0}", rdw(0x3600u, 0u) == 0xE000u && rdw(0x3600u, 2u) == 0u);
+        check("58h entry1 = {E400,1}", rdw(0x3600u, 4u) == 0xE400u && rdw(0x3600u, 6u) == 1u);
+        check("58h entry2 = {E800,2}", rdw(0x3600u, 8u) == 0xE800u && rdw(0x3600u, 10u) == 2u);
+
+        /* 50h/00 map-multiple by page: ha L0->win0, L1->win1 (ha owns board 0,1,2) */
+        sw(0x3700u, 0u, 0u); sw(0x3700u, 2u, 0u);
+        sw(0x3700u, 4u, 1u); sw(0x3700u, 6u, 1u);
+        r = call50(EMS_SUB_MAP_BY_PAGE, 2u, ha, 0x3700u, 0u);
+        check("50h by-page -> OK", AH(r) == EMS_OK);
+        check("50h win0==board0", ems_window_board_page(0u) == 0u);
+        check("50h win1==board1", ems_window_board_page(1u) == 1u);
+
+        /* 50h/01 map-multiple by segment: ha L2 -> window via segment E800 (window 2) */
+        sw(0x3700u, 0u, 2u); sw(0x3700u, 2u, 0xE800u);
+        r = call50(EMS_SUB_MAP_BY_SEG, 1u, ha, 0x3700u, 0u);
+        check("50h by-seg -> OK", AH(r) == EMS_OK);
+        check("50h win2==board2", ems_window_board_page(2u) == 2u);
+
+        /* 50h unmap (logical FFFF) */
+        sw(0x3700u, 0u, EMS_PAGE_UNMAP); sw(0x3700u, 2u, 0u);
+        r = call50(EMS_SUB_MAP_BY_PAGE, 1u, ha, 0x3700u, 0u);
+        check("50h unmap win0 -> OK", AH(r) == EMS_OK);
+        check("50h win0 unmapped", ems_window_board_page(0u) == EMS_NIL);
+
+        /* 50h count > 4 windows -> PHYS_RANGE */
+        r = call50(EMS_SUB_MAP_BY_PAGE, 5u, ha, 0x3700u, 0u);
+        check("50h count>4 -> PHYS_RANGE", AH(r) == EMS_ERR_PHYS_RANGE);
+
+        /* 4Eh/03 size -> AL = 8 (four windows x 2 bytes) */
+        r = callf(EMS_FN_PAGE_MAP, EMS_SUB_PMAP_SIZE, 0, 0, 0, 0, 0, 0);
+        check("4Eh size -> AL=8", AH(r) == EMS_OK && AL(r) == EMS_PHYS_PAGES * 2u);
+
+        /* 4Eh/00 get: map ha L0->win0, snapshot to ES:DI */
+        (void)call(EMS_FN_MAP, 0u, 0u, ha);
+        r = callf(EMS_FN_PAGE_MAP, EMS_SUB_PMAP_GET, 0, 0, 0, 0, 0x3800u, 0);
+        check("4Eh get -> win0 board==0", AH(r) == EMS_OK && rdw(0x3800u, 0u) == 0u);
+
+        /* 4Eh/01 set: window0 <- board 2, others unmapped */
+        sw(0x3900u, 0u, 2u); sw(0x3900u, 2u, EMS_NIL);
+        sw(0x3900u, 4u, EMS_NIL); sw(0x3900u, 6u, EMS_NIL);
+        r = callf(EMS_FN_PAGE_MAP, EMS_SUB_PMAP_SET, 0, 0, 0x3900u, 0u, 0, 0);
+        check("4Eh set -> win0 board==2", AH(r) == EMS_OK && ems_window_board_page(0u) == 2u);
+
+        /* 4Eh bad subfunction */
+        r = callf(EMS_FN_PAGE_MAP, 0x09u, 0, 0, 0, 0, 0, 0);
+        check("4Eh bad subfn -> SUBFUNCTION", AH(r) == EMS_ERR_SUBFUNCTION);
 
         (void)hb;
     }

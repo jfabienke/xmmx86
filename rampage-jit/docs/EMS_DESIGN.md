@@ -2,10 +2,11 @@
 
 _Status: **IMPLEMENTATION IN PROGRESS** (`feat/ems-tier0`, task #78). Core landed + host-tested:
 handle/page manager (`ems_core.c`), INT 67h dispatcher (`ems_dispatch`), board-JIT backend
-(`ems_board.c`), INT 67h trampoline + EMMXXXX0 device (`ems67.asm`), the 4.0 conveniences
-(`ems_move.c` 57h + handle names 53h/54h) over the `ems_conv` buffer seam. 135 EMS host checks
-green. Remaining: 4Eh dispatch, INIT wiring, slot_compat recognition, Watcom build. RBIL
-conformance cross-check in §3a. Last updated: 2026-06-27 09:59 CEST._
+(`ems_board.c`), INT 67h trampoline + EMMXXXX0 device (`ems67.asm`). Reports **EMS 4.0** with the
+detection-safe subset — 58h mappable array, 50h map-multiple, 4Eh page-map, 53h/54h names, 57h
+move/exchange (`ems_move.c`) — all over the `ems_conv` buffer seam. 152 EMS host checks green; full
+INT 67h surface RBIL-conformant (§3a). Remaining: INIT wiring, slot_compat recognition, Watcom
+build. Last updated: 2026-06-27 10:13 CEST._
 
 A LIM EMS (INT 67h / EMM) provider for XMMx86, **scoped to the 8088/8086 (tier 0)**, reusing
 the existing board bank-switch JIT, the UMA scan, and the device-driver framework. Companion
@@ -97,26 +98,31 @@ protected mode.** EMS on tier 0 never touches the XMS mover stack.
 | 46h | Get Version | trivial |
 | 47h / 48h | Save / Restore Page Map | map-state snapshot |
 | 4Bh / 4Ch / 4Dh | Handle count / handle pages / all-handle pages | accounting (4Dh ES:DI fill done) |
-| 4Eh | Get/Set Page Map (00–03) | context switch (TSRs) — **not yet dispatched, §3a** |
+| 4Eh | Get/Set Page Map (00–03) | context switch (TSRs) — done |
 
-**EMS 4.0 conveniences added on tier-0** (opportunistic; `46h` still reports 3.2 — see §3a/§10):
+**EMS 4.0 subset added on tier-0** — we report **4.0** (`46h`) and cover the detection-safe surface
+(see §3a; the map-anywhere extras `4Fh`/`51h`/`5Ah`/`55h`/`56h`/`59h`/`5Bh-5Dh` stay out):
 
 | AH | Function | Notes |
 |---|---|---|
+| 50h | Map/Unmap Multiple Handle Pages | by page# / by segment; one call, loops the map |
 | 53h | Get/Set Handle Name | 8-byte names; unique non-blank |
 | 54h | Get Handle Directory | get-all / search / count |
 | 57h | Move/Exchange Memory Region | manager-mediated, conv↔ems, the EMS analog of XMS Move |
+| 58h | Get Mappable Physical Address Array | the 4 page-frame windows — how a 4.0 client sizes itself |
 
-The **EMS 4.0 useful subset** (50h map-multiple, 51h reallocate, 53h/54h handle names, 57h
-move/exchange, 58h mappable-phys, 5Ah raw pages, 4Fh partial map) is part of the **deferred
-extension** (§10) — 8088-era software is overwhelmingly 3.2.
+The **detection-safe EMS 4.0 subset** (50h map-multiple, 53h/54h handle names, 57h move/exchange,
+58h mappable-phys, plus 4Eh page-map) is **implemented** — see the table below §3a. The remaining
+map-anywhere 4.0 functions (51h reallocate, 5Ah raw pages, 4Fh partial map, 55h/56h, 59h, 5Bh-5Dh)
+stay deferred (§10): they need hardware a 4-window XT board doesn't have, and a conformant 4.0
+client never calls them once 58h reports the four mappable windows.
 
 ---
 
 ## 3a. RBIL conformance cross-check (implemented surface)
 
 Every implemented INT 67h function was cross-checked against the Ralf Brown Interrupt List
-(RBIL MCP, the fixed corpus) on **2026-06-27 09:59 CEST** — register conventions, status-code
+(RBIL MCP, the fixed corpus) on **2026-06-27 10:13 CEST** — register conventions, status-code
 sets, structures, and the device contract. The register marshalling, including every `ES:DI` /
 `DS:SI` client buffer, is host-tested end-to-end in `test_ems_disp.c` (the buffers go through the
 `ems_conv` seam — a far-pointer copy on target, the simulated address space on the host).
@@ -129,38 +135,42 @@ sets, structures, and the device contract. The register marshalling, including e
 | 43h | BX=pages →AH=status, DX=handle (00,80,81,84,85,87,88,89) | BX→DX=handle; guards 89/87/88/85 | ✅ exact |
 | 44h | AL=physical page (0-3), BX=logical (DX=handle) | AL=window, BX=logical, DX=handle; 8A/8B/83 | ✅ exact |
 | 45h | DX=handle →AH=status (00,80,81,83,84,86) | DX→dealloc; 83 | ✅ exact |
-| 46h | →AL=version (BCD) | AL←0x32 (3.2) | ✅ exact |
+| 46h | →AL=version (BCD) | AL←0x40 (4.0) | ✅ exact |
 | 47h | DX=handle →status (00,80,81,83,84,8C-8E) | DX→save; 83/8D | ✅ exact |
 | 48h | DX=handle →status (00,80,81,83,84,8E) | DX→restore; 83/8E | ✅ exact |
 | 4Bh | →BX=handle count | BX←count, AH=00 | ✅ exact |
 | 4Ch | DX=handle →BX=pages | DX→BX=pages; 83 | ✅ exact |
 | 4Dh | ES:DI=buffer →BX=count, buffer←{handle,pages} 2-word entries | BX←count, ES:DI array filled | ✅ exact |
+| 4Eh | AL=00 get ES:DI / 01 set DS:SI / 02 get+set / 03 size→AL | snapshot/restore `g_window`; 8 B | ✅ exact |
+| 50h | AL=00 by-page / 01 by-seg; DX=handle,CX=count,DS:SI→#03649 | loop over map; 83/8A/8B/8F | ✅ exact |
 | 53h | AL=00 DX,ES:DI←name / AL=01 DX,DS:SI→name; A1 dup | get/set name; 83/8F/A1 | ✅ exact |
 | 54h | AL=00 ES:DI←dir(#03651),AL=cnt / 01 DS:SI→name,DX=h / 02 BX=total | dir/search/count; 8F/A0 | ✅ exact |
 | 57h | AL=00 move/01 exch; DS:SI→18-byte req (#03653) | parse+`ems_move`; 92-98 | ✅ exact |
+| 58h | AL=00 ES:DI←array(#03654),CX=cnt / 01 CX=cnt | 4 windows {seg,page#}; 8F | ✅ exact |
 
-**4.0 conveniences (53h/54h/57h)** are provided opportunistically (see §3/§10) but `46h` still
-reports **3.2** — we deliberately do *not* claim the 4.0 map-anywhere detection surface (`58h`
-mappable-physical array, `50h`). Software that calls these directly gets them; software that
-version-gates on `46h ≥ 0x40` will not (and so never expects the unimplemented 4.0 functions).
+**Version: we report 4.0** (`46h`→`0x40`) and implement the **detection-safe 4.0 subset** a
+4.0-aware client actually exercises: `58h` (the mappable-physical-address array — how the client
+discovers what it may map), `50h` (map/unmap multiple), `4Eh` (page-map save/restore), and the
+`53h`/`54h`/`57h` conveniences. The four `58h` entries are exactly our page-frame windows, so a
+conformant 4.0 client maps only within them and behaves like 3.2 over the 4-window frame.
+
+The map-**anywhere** 4.0 extras stay unimplemented (return `84h`): `4Fh` partial page map, `51h`
+reallocate, `52h` handle attrs, `55h`/`56h` alter-map-and-jump/call, `59h` hardware info, `5Ah`
+raw pages, `5Bh`–`5Dh`. None can be honoured on a 4-window XT board, and a conformant client never
+needs them — it sizes itself from the `58h` array. (`5Ah` raw-vs-standard pages is the one a few
+4.0 apps call instead of `43h`; add a `5Ah`→`43h` alias if such an app turns up.)
 
 **Status codes** — all `EMS_ERR_*` in `ems.h` match RBIL `table_ems_function_status` plus each
 function's `returns` set: 00/80/81/83/84/85/86/87/88/89/8A/8B/8C/8D/8E for 3.2, and the 4.0
 move/name codes 92/93/95/96/97/98/A0/A1, each verified against the function that returns it.
-**Structures** — the 57h request matches RBIL #03653 (length dword; src/dst `{type, handle,
-offset, seg/page}`) and the 54h directory entry matches #03651 (`word handle` + 8-byte name).
+**Structures** — `58h` array == #03654 (`{segment, page#}`), `50h` array == #03649 (`{logical or
+FFFFh-to-unmap, physical}`), `57h` request == #03653, `54h` directory entry == #03651.
 **Device contract** — `ems67.asm`'s `EMMXXXX0` header is byte-identical to RBIL DOS
 device-driver-header table #01646 (`00h` DWORD next, `04h` WORD attrs, `06h`/`08h`
 strategy/interrupt, `0Ah` 8-byte name), so the canonical probe (INT 67h vector → name at
 `[seg:000Ah]`) finds `EMMXXXX0`.
 
-**One tracked gap** — **4Eh Get/Set Page Map** (a 3.2 function, AL=00–03 get/set/both/size, used
-by multitaskers): the code is defined in `ems.h` but not yet dispatched (`ems_dispatch` returns
-`84h` UNDEF). The pieces now exist (`ems_phys_snapshot`/`ems_phys_restore` + the `ems_conv` buffer
-seam); wiring it is a small follow-up. _(The earlier 4Dh array-fill gap is closed — the `ems_conv`
-seam made all `ES:DI`/`DS:SI` functions host-testable and target-ready without asm changes.)_
-
-Everything else on the implemented surface is conformant.
+The whole implemented INT 67h surface is RBIL-conformant; no tracked gaps remain on it.
 
 ---
 
