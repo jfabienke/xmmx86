@@ -5,10 +5,12 @@ handle/page manager (`ems_core.c`), INT 67h dispatcher (`ems_dispatch`), board-J
 (`ems_board.c`), INT 67h trampoline + EMMXXXX0 device (`ems67.asm`). Reports **EMS 4.0** with the
 detection-safe subset — 58h mappable array, 50h map-multiple, 4Eh page-map, 53h/54h names, 57h
 move/exchange (`ems_move.c`) — all over the `ems_conv` buffer seam. INIT seed logic
-(`ems_provider.c`) + INT 67h hook / EMMXXXX0-chain primitives (`ems67.asm`) landed. 171 EMS host
-checks green; full INT 67h surface RBIL-conformant (§3a). Remaining: board recognition
-(slot_compat), the Watcom build integration (link EMS into the tier-0 blob + the `do_init` call
-site), and on-hardware validation. Last updated: 2026-06-27 10:23 CEST._
+(`ems_provider.c`) landed. **Build integration done**: `EMS=1 ./build_loadhigh.sh` links EMS into
+the tier-0 blob only and `-dEMS` names the header `EMMXXXX0` + hooks INT 67h via a fixed offset-8
+engine entry (`do_init`/`ems_wire`); tiers 1/2 unchanged; stub assembles with/without EMS. 171 EMS
+host checks + the tier-0 EMS build gate green; full INT 67h surface RBIL-conformant (§3a).
+Remaining: board recognition (slot_compat) to seed real pages, and on-hardware validation. Last
+updated: 2026-06-27 10:30 CEST._
 
 A LIM EMS (INT 67h / EMM) provider for XMMx86, **scoped to the 8088/8086 (tier 0)**, reusing
 the existing board bank-switch JIT, the UMA scan, and the device-driver framework. Companion
@@ -183,16 +185,26 @@ UMA scan; software-configurable boards get their frame register programmed there
 boards have the frame honoured with a conflict advisory (the recognize→configure ladder from
 `ISA_BOARD_MEMORY.md`).
 
-**INIT wiring.** Once a board is recognized and a free 64 KB UMA window reserved, the resident
-`do_init` performs three steps (tier 0 + `/EMS` only): (1) `ems_provider_init(bd, frame_seg,
-total_pages)` — validate the frame and seed the manager (`ems_board_install` + `ems_init`),
-returning 0 to mean "EMS not provisioned"; (2) chain the `EMMXXXX0` header after `XMSXXXX0`
-(write the XMS header's `next` from -1 to `ems_device_far` = `CS:ems_header`) so one driver
-presents both managers; (3) `ems_hook_int67` — install `int67_handler` at the INT 67h vector
-(`old_67` saved for unload). Steps 2–3 are skipped if step 1 returns 0. The seed logic is
-host-tested (`test_ems_provider.c`); the hook/chain primitives are in `ems67.asm` (assemble-checked).
-The remaining glue — board recognition (`slot_compat`), linking the EMS objects into the tier-0
-blob, and the `do_init` call site — is the Watcom build integration + on-hardware validation.
+**Build integration.** EMS is tier-0-only and opt-in at build: `EMS=1 ./build_loadhigh.sh` adds
+the EMS objects (`ems_core`/`ems_move`/`ems_conv`/`ems_board`/`ems_provider` + `ems67`) to the
+**tier-0 blob only** and builds the tier-0 engine + the low stub `-dEMS`; tiers 1/2 are untouched,
+so their blobs do not grow. All tier-0 EMS inputs compile/assemble clean under the build flags
+(host-gated in `host_test.sh`); the stub assembles with and without `-dEMS`.
+
+**Resident presentation (the clean design).** Because XMS is detected via **INT 2Fh 4300h**, never
+its device name, a `-dEMS` build simply names the single driver header **`EMMXXXX0`** and hooks
+INT 67h to a stub trampoline (`ems_entry_tramp`) that far-jmps to the engine's fixed EMS entry
+(`xmmeng.asm` offset **8**, right after the boot header → `int67_handler`). That makes the
+canonical EMS probe (INT 67h vector → name at `[seg:000Ah]`) succeed **with no device chaining and
+no link-map offset extraction** — the one header serves both managers. `do_init` records the CPU
+tier and, on tier 0, calls `ems_wire` once the engine is placed (both the UMB-high and low-copydown
+paths) to point `ems_eng` at `engine:8` and install the vector.
+
+**Still pending.** (1) **Board recognition** (`slot_compat`): until it lands and calls
+`ems_provider_init(bd, frame, pages)` (engine-side, lazily on first INT 67h), the manager is present
+but reports **0 pages** — "EMS present, no expanded memory", a safe interim. (2) **On-hardware
+validation** of the `-dEMS` driver in 86Box. The seed logic itself is host-tested
+(`test_ems_provider.c`).
 
 ---
 

@@ -57,30 +57,47 @@ print("  %s: %d reloc entries, %d engine bytes" % (os.environ["OUT"], cnt, len(b
 '
 }
 
-build_tier() {  # $1=tier  $2=C source list (space)  $3=link object list (comma)
+build_tier() {  # $1=tier  $2=C source list (space)  $3=link objs (comma)  $4=xmmeng extra-defs
   T="$1"
   for c in $2; do wcc $CFLAGS -dXMM_TIER=$T -fo=$c.t$T.obj $c.c; done
-  nasm -f obj -dXMM_TIER=$T xmmeng.asm -o xmmeng.t$T.obj
+  nasm -f obj -dXMM_TIER=$T $4 xmmeng.asm -o xmmeng.t$T.obj
   link_eng eng_t$T.bin    ""              "op map=eng_t$T.map" "$3"
   link_eng eng_t${T}a.bin "OFFSET=0x800"  ""                   "$3"
   link_eng eng_t${T}b.bin "OFFSET=0x1000" ""                   "$3"
   derive_reloc eng_t$T.bin eng_t${T}a.bin eng_t${T}b.bin reloc_t$T.bin
 }
 
-echo "== tier 0 (8086): UMB-only =="
+# EMS provider (LIM 4.0) is tier-0-only and opt-in: `EMS=1 ./build_loadhigh.sh`.
+# When enabled, its objects join the TIER-0 blob (and only that one), the tier-0
+# engine + the low stub are built -dEMS (EMS device name + INT 67h trampoline +
+# ems_wire). tiers 1/2 are untouched, so their blobs do not grow.
+EMS_C=""; EMS_OBJ=""; EMS_ENG=""; EMS_STUB=""
+if [ -n "$EMS" ]; then
+  echo "== EMS enabled: adding the LIM 4.0 provider to the tier-0 blob =="
+  nasm -f obj -dXMM_TIER=0 ems67.asm -o ems67.obj
+  EMS_C="ems_core ems_move ems_conv ems_board ems_provider"
+  EMS_OBJ=",ems67.obj,ems_core.t0.obj,ems_move.t0.obj,ems_conv.t0.obj,ems_board.t0.obj,ems_provider.t0.obj"
+  EMS_ENG="-dEMS"
+  EMS_STUB="-dEMS"
+fi
+
+echo "== tier 0 (8086): UMB-only${EMS:+ + EMS} =="
 build_tier 0 \
-  "xms_core xms_a20 xms_umb mm_provider ck_io" \
-  "xmmeng.t0.obj,xms_core.t0.obj,xms_a20.t0.obj,xms_umb.t0.obj,mm_provider.t0.obj,ck_io.t0.obj,ckhigh.obj"
+  "xms_core xms_a20 xms_umb mm_provider ck_io $EMS_C" \
+  "xmmeng.t0.obj,xms_core.t0.obj,xms_a20.t0.obj,xms_umb.t0.obj,mm_provider.t0.obj,ck_io.t0.obj,ckhigh.obj$EMS_OBJ" \
+  "$EMS_ENG"
 
 echo "== tier 1 (286): +EMB/HMA/LOADALL =="
 build_tier 1 \
   "xms_core xms_a20 xms_hma xms_emb xms_umb ext_mem gxfer xms_loadall mm_provider ck_io" \
-  "xmmeng.t1.obj,xms_core.t1.obj,xms_a20.t1.obj,xms_hma.t1.obj,xms_emb.t1.obj,xms_umb.t1.obj,ext_mem.t1.obj,gxfer.t1.obj,xms_loadall.t1.obj,loadall.obj,ckcpu.obj,ckhigh.obj,mm_provider.t1.obj,ck_io.t1.obj"
+  "xmmeng.t1.obj,xms_core.t1.obj,xms_a20.t1.obj,xms_hma.t1.obj,xms_emb.t1.obj,xms_umb.t1.obj,ext_mem.t1.obj,gxfer.t1.obj,xms_loadall.t1.obj,loadall.obj,ckcpu.obj,ckhigh.obj,mm_provider.t1.obj,ck_io.t1.obj" \
+  ""
 
 echo "== tier 2 (386): +super-fns/unreal, -LOADALL =="
 build_tier 2 \
   "xms_core xms_a20 xms_hma xms_emb xms_umb ext_mem gxfer mm_provider ck_io" \
-  "xmmeng.t2.obj,xms_core.t2.obj,xms_a20.t2.obj,xms_hma.t2.obj,xms_emb.t2.obj,xms_umb.t2.obj,ext_mem.t2.obj,gxfer.t2.obj,unreal.obj,ckcpu.obj,ckhigh.obj,mm_provider.t2.obj,ck_io.t2.obj"
+  "xmmeng.t2.obj,xms_core.t2.obj,xms_a20.t2.obj,xms_hma.t2.obj,xms_emb.t2.obj,xms_umb.t2.obj,ext_mem.t2.obj,gxfer.t2.obj,unreal.obj,ckcpu.obj,ckhigh.obj,mm_provider.t2.obj,ck_io.t2.obj" \
+  ""
 
 # per-tier resident extent = DGROUP size (end of BSS) from each map
 E0=0x$(grep -i '^DGROUP' eng_t0.map | awk '{print $3}')
@@ -93,10 +110,10 @@ HIGH=""
 [ "$1" = "LOADHIGH" ] && HIGH="-dLOADHIGH"
 [ -n "$LHTRACE" ] && HIGH="$HIGH -dLHTRACE"
 [ -n "$NASMEXTRA" ] && HIGH="$HIGH $NASMEXTRA"
-nasm -f obj -dENG_END0=$E0 -dENG_END1=$E1 -dENG_END2=$E2 $HIGH xmmx86.asm -o xmmx86.obj
+nasm -f obj -dENG_END0=$E0 -dENG_END1=$E1 -dENG_END2=$E2 $EMS_STUB $HIGH xmmx86.asm -o xmmx86.obj
 wlink op quiet ORDER CLNAME CODE CLNAME ITEXT format raw bin name xmmx86.sys file xmmx86.obj
 
-echo "built xmmx86.sys ($(wc -c < xmmx86.sys) bytes)  mode=${1:-LOW}"
+echo "built xmmx86.sys ($(wc -c < xmmx86.sys) bytes)  mode=${1:-LOW}${EMS:+  EMS=on}"
 
 # tidy the per-tier intermediates (keep the maps + reloc/bin for inspection)
 rm -f *.t0.obj *.t1.obj *.t2.obj eng_t0a.bin eng_t0b.bin eng_t1a.bin eng_t1b.bin eng_t2a.bin eng_t2b.bin
