@@ -90,6 +90,13 @@ TEMSD="$(mktemp -t rampage_emsdisp_test.XXXXXX)"
 rm -f "$TEMSD"
 
 echo
+echo "### EMS backend over the board JIT test ###"
+TEMSB="$(mktemp -t rampage_emsboard_test.XXXXXX)"
+"$CC" -Wall -Wextra -std=c89 -o "$TEMSB" ems_core.c ems_board.c board.c jit.c test_ems_board.c
+"$TEMSB"
+rm -f "$TEMSB"
+
+echo
 echo "### INT 67h trampoline + EMMXXXX0 device (NASM assemble check) ###"
 if command -v nasm >/dev/null 2>&1; then
     nasm -f obj ems67.asm -o /tmp/rampage_ems67.obj && echo "ems67.asm: assembles OK"

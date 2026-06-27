@@ -1,0 +1,31 @@
+/*============================================================================
+ * ems_board.h - bind the EMS manager backend to the board JIT
+ *
+ * The EMS handle/page manager (ems_core.c) decides WHICH board page belongs in
+ * WHICH of the four page-frame windows; this backend makes it so by driving the
+ * descriptor-driven board JIT (board.c / jit.c) -- the same byte-verified
+ * bank-switch emitters the XMS board provider uses. "LIM EMS 3.2 over the board
+ * JIT": ems_board_map() emits one board-specific map primitive per call and
+ * (on target) executes it. Tier-0 only -- see docs/EMS_DESIGN.md.
+ *============================================================================*/
+
+#ifndef EMS_BOARD_H
+#define EMS_BOARD_H
+
+#include "board.h"   /* board_descriptor_t */
+
+/* Bind the EMS backend to a specific board. frame_seg is the chosen 64 KB EMS
+ * page-frame segment (the four physical windows start there); total_pages is the
+ * board's installed 16 KB page count, capped to the board's max page and to
+ * EMS_MAX_PAGES. Registers ems_board_map() via ems_backend_set() so the manager
+ * drives the JIT. */
+void ems_board_install(const board_descriptor_t *bd, unsigned int frame_seg,
+                       unsigned int total_pages);
+
+#if !defined(__WATCOMC__)
+/* Host conformance hook: the last bank-switch primitive the backend emitted
+ * (so a test can byte-compare it against bd_synthesize_map's golden output). */
+const unsigned char *ems_board_last(unsigned int *len);
+#endif
+
+#endif /* EMS_BOARD_H */
