@@ -122,4 +122,19 @@ unsigned char ems_all_handle_pages(unsigned int *handles, unsigned int *pages,
  * `window` (EMS_NIL if unmapped). */
 unsigned int  ems_window_board_page(unsigned char window);
 
+/*============================================================================
+ * INT 67h dispatcher (ems_core.c)
+ *
+ * ems_dispatch() is the register-marshalling core of the EMS entry point: AH
+ * selects the function and results are written back into the register block per
+ * the INT 67h calling convention (status in AH; per-fn outputs in AL/BX/DX).
+ * The resident asm trampoline (ems67.asm) copies the real CPU registers in/out
+ * around it and owns INT 67h. Pure C, so the whole convention is host-testable.
+ *============================================================================*/
+typedef struct {
+    unsigned int ax, bx, cx, dx, si, di, ds, es;
+} ems_regs_t;
+
+void ems_dispatch(ems_regs_t *r);
+
 #endif /* EMS_H */

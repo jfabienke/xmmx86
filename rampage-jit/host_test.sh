@@ -83,6 +83,22 @@ TEMS="$(mktemp -t rampage_ems_test.XXXXXX)"
 rm -f "$TEMS"
 
 echo
+echo "### INT 67h register marshalling (ems_dispatch) test ###"
+TEMSD="$(mktemp -t rampage_emsdisp_test.XXXXXX)"
+"$CC" -Wall -Wextra -std=c89 -o "$TEMSD" ems_core.c test_ems_disp.c
+"$TEMSD"
+rm -f "$TEMSD"
+
+echo
+echo "### INT 67h trampoline + EMMXXXX0 device (NASM assemble check) ###"
+if command -v nasm >/dev/null 2>&1; then
+    nasm -f obj ems67.asm -o /tmp/rampage_ems67.obj && echo "ems67.asm: assembles OK"
+    rm -f /tmp/rampage_ems67.obj
+else
+    echo "ems67.asm: skipped (nasm not on PATH)"
+fi
+
+echo
 echo "### XMS dispatcher integration test ###"
 T9="$(mktemp -t rampage_xmscore_test.XXXXXX)"
 trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T9" "$T10"' EXIT
