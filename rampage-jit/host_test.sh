@@ -76,6 +76,13 @@ trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T10"' EXIT
 "$T10"
 
 echo
+echo "### LIM EMS 3.2 handle/page manager test ###"
+TEMS="$(mktemp -t rampage_ems_test.XXXXXX)"
+"$CC" -Wall -Wextra -std=c89 -o "$TEMS" ems_core.c test_ems.c
+"$TEMS"
+rm -f "$TEMS"
+
+echo
 echo "### XMS dispatcher integration test ###"
 T9="$(mktemp -t rampage_xmscore_test.XXXXXX)"
 trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T9" "$T10"' EXIT
