@@ -60,18 +60,33 @@
 
 ;----------------------------------------------------------------------------
 ; Device header + resident data (the only conventional residue after INIT)
+;
+; The 8-char name at offset 0Ah is what the canonical EMS probe reads (INT 67h
+; vector -> name at [seg:000Ah]). With EMS built we name the driver "EMMXXXX0"
+; and hook INT 67h to this segment's ems_entry_tramp, so that probe succeeds.
+; XMS is unaffected: XMS clients detect via INT 2Fh 4300h, never the device name
+; -- so one EMS-named header serves both managers, no second header needed.
 ;----------------------------------------------------------------------------
 header:
         dd      -1
         dw      08000h
         dw      strategy
         dw      interrupt
+%ifdef EMS
+        db      'EMMXXXX0'                ; EMS probe finds this at [seg:000Ah]
+%else
         db      'XMSXXXX0'
+%endif
 
 rh_off    dw    0
 rh_seg    dw    0
 old_2f    dd    0
 eng_entry dd    0                        ; far ptr to the engine (UMB:0, or low fallback)
+%ifdef EMS
+cur_tier  db    0                        ; CPU tier (0/1/2); EMS wires only on tier 0
+ems_eng   dd    0                        ; far ptr to the engine EMS entry (engine:8)
+ENG_EMS_ENTRY equ 8                      ; fixed engine offset of ems_eng_entry (xmmeng.asm)
+%endif
 
 strategy:
         mov     [cs:rh_off], bx
@@ -133,6 +148,43 @@ int2f_handler:
 xms_entry_tramp:
         jmp     far [cs:eng_entry]
 
+%ifdef EMS
+;----------------------------------------------------------------------------
+; ems_entry_tramp (resident): the hooked INT 67h vector points here; far-jmp to
+; the engine's fixed EMS entry (engine:ENG_EMS_ENTRY -> int67_handler). The
+; handler IRETs, so this is a plain jmp (the IRET frame is already on the stack).
+;----------------------------------------------------------------------------
+ems_entry_tramp:
+        jmp     far [cs:ems_eng]
+
+;----------------------------------------------------------------------------
+; ems_wire (resident _TEXT): present EMS on tier 0. eng_entry must already point
+; at the placed engine. Compute the engine EMS far-entry (base + ENG_EMS_ENTRY)
+; and hook INT 67h -> ems_entry_tramp. No device chaining and no map offsets: the
+; driver header is already named EMMXXXX0, and the engine EMS entry is at the
+; fixed offset 8. (Seeding a board via ems_provider_init is engine-side + pending
+; board recognition; until then the manager reports 0 pages -- EMS present, no
+; expanded memory.)
+;----------------------------------------------------------------------------
+ems_wire:
+        cmp     byte [cs:cur_tier], 0
+        jne     .done
+        mov     ax, [cs:eng_entry]      ; engine base offset (0 high / init_base low)
+        add     ax, ENG_EMS_ENTRY
+        mov     [cs:ems_eng], ax
+        mov     ax, [cs:eng_entry+2]    ; engine segment
+        mov     [cs:ems_eng+2], ax
+        push    es
+        xor     cx, cx
+        mov     es, cx                  ; IVT segment 0
+        cli
+        mov     word [es:67h*4], ems_entry_tramp
+        mov     [es:67h*4+2], cs
+        sti
+        pop     es
+.done:  ret
+%endif
+
 ;----------------------------------------------------------------------------
 ; finalize_low (resident _TEXT): copy the (already-relocated) selected blob down
 ; to init_base, point eng_entry at it, report resident-end. Runs from _TEXT so
@@ -149,6 +201,9 @@ finalize_low:
         pop     es
         mov     word [cs:eng_entry], init_base
         mov     [cs:eng_entry+2], cs
+%ifdef EMS
+        call    ems_wire                ; tier-0 EMS: hook INT 67h at the placed engine
+%endif
         add     ax, init_base           ; resident-end = init_base + tier ENG_END
         les     bx, [cs:rh_off]
         mov     word [es:bx+14], ax
@@ -167,6 +222,9 @@ do_init:
         call    parse_opts              ; /CLAIM= /EXCLUDE= /ADAPTER* /VERIFY (#72)
 %endif
         call    detect_tier             ; AL = 0 (8086) / 1 (286) / 2 (386+)
+%ifdef EMS
+        mov     [cs:cur_tier], al       ; remember tier; ems_wire gates on tier 0
+%endif
         call    select_tier             ; fill sel_* from AL
 %ifdef LHTRACE
         push    ax
@@ -218,6 +276,9 @@ do_init:
         out     0E9h, al
 %endif
         call    hook_2f
+%ifdef EMS
+        call    ems_wire                ; tier-0 EMS: hook INT 67h at the placed (UMB) engine
+%endif
         ; --- resident-end = init_base: DOS reclaims _ITEXT (engine now in UMA) ---
         les     bx, [cs:rh_off]
         mov     word [es:bx+14], init_base

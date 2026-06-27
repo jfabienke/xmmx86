@@ -1,75 +1,36 @@
 ;============================================================================
-; ems67.asm - INT 67h trampoline + EMMXXXX0 device header (tier-0 / 8088)
+; ems67.asm - INT 67h handler trampoline (tier-0 / 8088)
 ;
-; The resident asm side of the EMS provider. EMS is tier-0 ONLY (8088/8086):
-; on those machines a hardware bank-switched RAM board is the sole path past
-; 640 KB and bank-switching is best-in-class (see docs/EMS_DESIGN.md). 286+
-; gets XMS instead, so this whole module is 8086-form and never built into the
-; tier-1/2 blobs.
+; The resident asm side of the EMS provider. EMS is tier-0 ONLY (8088/8086): on
+; those machines a hardware bank-switched RAM board is the sole path past 640 KB
+; and bank-switching is best-in-class (see docs/EMS_DESIGN.md). 286+ gets XMS, so
+; this module is 8086-form and never built into the tier-1/2 blobs.
 ;
-; Two pieces:
-;   1. int67_handler - owns INT 67h. Marshals the client registers into
-;      g_regs67, runs the C dispatcher (ems_dispatch) on a private stack, copies
-;      results back, IRETs. Mirrors xmmeng.asm's .d16 path exactly, but as an
-;      interrupt handler (IRET, not RETF) since clients reach EMS via INT 67h.
-;   2. EMMXXXX0 device header - the named character device EMS clients probe for.
-;      The canonical EMS presence test reads the INT 67h vector, then the 8-byte
-;      name at [segment:000Ah] of the header at the vector's segment base. INIT
-;      (a later increment) places this header at the engine segment base, chains
-;      it after XMSXXXX0, points INT 67h here, and seeds ems_backend_set/ems_init.
+; int67_handler owns INT 67h: it marshals the client registers into g_regs67,
+; runs the C dispatcher (ems_dispatch) on a private stack, copies results back,
+; and IRETs. Mirrors xmmeng.asm's .d16 path, but IRET (not RETF) since clients
+; reach EMS via INT 67h.
 ;
-; The handle/page manager (ems_core.c) + the register marshalling (ems_dispatch)
-; are the host-tested spec (test_ems.c / test_ems_disp.c); this file is the thin,
-; target-only resident wrapper (assemble-checked in host_test.sh, like the movers).
+; Resident PRESENTATION lives in the low stub, not here: a -dEMS build names the
+; driver header "EMMXXXX0" and hooks INT 67h to the stub's ems_entry_tramp, which
+; far-jmps to the engine's fixed offset-8 entry (xmmeng.asm: ems_eng_entry ->
+; int67_handler). So the canonical probe (vector -> name at [seg:000Ah]) succeeds
+; with no device chaining and no link-map offsets. See xmmx86.asm `ems_wire`.
+;
+; The handle/page manager (ems_core.c) + the marshalling (ems_dispatch) are the
+; host-tested spec (test_ems.c / test_ems_disp.c); this file is the thin,
+; target-only wrapper (assemble-checked in host_test.sh, like the movers).
 ;============================================================================
         bits 16
         cpu  8086                       ; tier-0 only: enforce 8086-safe codegen
 
         segment _TEXT  public class=CODE  use16
-        segment _DATA  public class=DATA  use16
         segment _BSS   public class=BSS   use16
-        group DGROUP _TEXT _DATA _BSS
+        group DGROUP _TEXT _BSS
 
         segment _TEXT
 
         extern ems_dispatch_            ; void ems_dispatch(ems_regs_t *r)
-
-;----------------------------------------------------------------------------
-; EMMXXXX0 character-device header. INIT chains it after the XMSXXXX0 header
-; (that header's `next` field is patched to point here) so one driver presents
-; both managers. `next` stays -1 here until INIT links or terminates the chain.
-;----------------------------------------------------------------------------
-        global  ems_header
-ems_header:
-        dd      -1                      ; next device (INIT patches: chain or end)
-        dw      0C000h                  ; attrs: char device (bit15) + IOCTL (bit14)
-        dw      ems_strategy
-        dw      ems_interrupt
-        db      'EMMXXXX0'              ; name EMS clients match at [seg:000Ah]
-
-ems_rh_off  dw  0                       ; request-header pointer (strategy -> interrupt)
-ems_rh_seg  dw  0
-
-;----------------------------------------------------------------------------
-; DOS device strategy/interrupt entries. A memory manager performs no real
-; device I/O -- the named, present device is what EMS clients probe for. The
-; strategy call stashes the request-header far pointer; the interrupt call acks
-; it (status = done). The IOCTL-read path that hands back the INT 67h entry
-; point is added with the INIT wiring; the bare ack keeps INIT/driver-load happy.
-;----------------------------------------------------------------------------
-ems_strategy:
-        mov     [cs:ems_rh_off], bx
-        mov     [cs:ems_rh_seg], es
-        retf
-
-ems_interrupt:
-        push    bx
-        push    es
-        les     bx, [cs:ems_rh_off]
-        mov     word [es:bx+3], 0100h   ; request status = done (bit 8)
-        pop     es
-        pop     bx
-        retf
 
 ;----------------------------------------------------------------------------
 ; INT 67h handler. The client issued INT 67h with AH = function and inputs in
@@ -121,78 +82,6 @@ int67_handler:
         mov     es, [cs:g_regs67+14]    ; restore caller ES
         mov     ds, [cs:g_regs67+12]    ; restore caller DS (CS-relative reads above)
         iret
-
-;----------------------------------------------------------------------------
-; INIT integration (the resident driver's do_init does this, in order, only when
-; tier 0 + /EMS + a board is recognized):
-;
-;   1. ems_provider_init(bd, frame_seg, total_pages)   [C, host-tested]
-;        recognize a board + reserve a free 64 KB UMA frame (#74 UMA discovery),
-;        then seed the manager. Returns 0 -> EMS not provisioned, skip 2 + 3.
-;   2. chain the device: set the XMSXXXX0 header's `next` dword (xmmx86.asm
-;        `header`, offset 0) from -1 to ems_device_far (CS:ems_header) so DOS
-;        walks XMSXXXX0 -> EMMXXXX0 as one driver presenting both managers.
-;   3. ems_hook_int67    install int67_handler at the INT 67h vector.
-;
-; CS on entry to all three must be the placed engine segment (UMB:0 or the low
-; copy-down base), so the saved CS in the vector + device `next` resolve there.
-;----------------------------------------------------------------------------
-
-;----------------------------------------------------------------------------
-; ems_device_far -> DX:AX = far pointer to the EMMXXXX0 header (CS:ems_header).
-; The stub writes this into the XMSXXXX0 header's `next` field to chain it.
-;----------------------------------------------------------------------------
-        global  ems_device_far
-ems_device_far:
-        mov     ax, ems_header
-        mov     dx, cs
-        ret
-
-;----------------------------------------------------------------------------
-; ems_hook_int67 / ems_unhook_int67: install (and restore) int67_handler at the
-; INT 67h vector (0000:019Ch). The previous vector is saved in old_67 so an
-; unload path can put it back. CLI-guarded so a stray INT 67h cannot land on a
-; half-written vector. 8086-safe.
-;----------------------------------------------------------------------------
-        global  ems_hook_int67
-ems_hook_int67:
-        push    ax
-        push    es
-        xor     ax, ax
-        mov     es, ax                  ; IVT segment 0
-        mov     ax, [es:67h*4]          ; save old offset
-        mov     [cs:old_67], ax
-        mov     ax, [es:67h*4+2]        ; save old segment
-        mov     [cs:old_67+2], ax
-        cli
-        mov     word [es:67h*4], int67_handler
-        mov     [es:67h*4+2], cs
-        sti
-        pop     es
-        pop     ax
-        ret
-
-        global  ems_unhook_int67
-ems_unhook_int67:
-        push    ax
-        push    es
-        xor     ax, ax
-        mov     es, ax
-        cli
-        mov     ax, [cs:old_67]
-        mov     [es:67h*4], ax
-        mov     ax, [cs:old_67+2]
-        mov     [es:67h*4+2], ax
-        sti
-        pop     es
-        pop     ax
-        ret
-
-;----------------------------------------------------------------------------
-; Initialised DATA (copied with the blob)
-;----------------------------------------------------------------------------
-        segment _DATA
-old_67          dd 0                    ; previous INT 67h vector (for unhook)
 
 ;----------------------------------------------------------------------------
 ; Engine BSS (shared _BSS segment; zeroed by the engine's one-time init)

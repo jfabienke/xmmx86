@@ -150,6 +150,22 @@ xmmx86.sys : xmmx86.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb
 xmmx86.obj : xmmx86.asm
 	$(AS) -f obj xmmx86.asm -o xmmx86.obj
 
+# ---- LIM EMS provider (tier-0 only). The integrated driver is built via
+# ---- `EMS=1 ./build_loadhigh.sh` (adds these to the tier-0 blob, -dEMS the
+# ---- tier-0 engine + stub). These rules give wmake parity for the objects.
+ems_core.obj : ems_core.c ems.h
+	$(CC) $(CFLAGS) -fo=ems_core.obj ems_core.c
+ems_move.obj : ems_move.c ems.h
+	$(CC) $(CFLAGS) -fo=ems_move.obj ems_move.c
+ems_conv.obj : ems_conv.c ems.h
+	$(CC) $(CFLAGS) -fo=ems_conv.obj ems_conv.c
+ems_board.obj : ems_board.c ems.h ems_board.h board.h rampage.h
+	$(CC) $(CFLAGS) -fo=ems_board.obj ems_board.c
+ems_provider.obj : ems_provider.c ems.h ems_board.h board.h
+	$(CC) $(CFLAGS) -fo=ems_provider.obj ems_provider.c
+ems67.obj : ems67.asm
+	$(AS) -f obj -dXMM_TIER=0 ems67.asm -o ems67.obj
+
 xmsload.exe : xmsload.obj xmscli.obj
 	$(LINK) name xmsload.exe system dos op quiet file xmsload.obj,xmscli.obj
 

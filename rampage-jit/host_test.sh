@@ -118,6 +118,26 @@ TEMSP="$(mktemp -t rampage_emsprov_test.XXXXXX)"
 rm -f "$TEMSP"
 
 echo
+echo "### tier-0 EMS build inputs (compile + -dEMS assemble) ###"
+EMSBOK=1
+for f in ems_core ems_move ems_conv ems_board ems_provider; do
+    if "$CC" -Wall -Wextra -std=c89 -DXMM_TIER=0 -c "$f.c" -o "/tmp/rampage_$f.t0.o" 2>"/tmp/rampage_$f.err"; then
+        echo "  $f.c: OK"
+    else
+        echo "  $f.c: FAIL"; cat "/tmp/rampage_$f.err"; EMSBOK=0
+    fi
+    rm -f "/tmp/rampage_$f.t0.o" "/tmp/rampage_$f.err"
+done
+if command -v nasm >/dev/null 2>&1; then
+    nasm -f obj -dXMM_TIER=0 -dEMS ems67.asm  -o /tmp/rampage_ems67ems.obj  && echo "  ems67.asm -dEMS: OK"  || EMSBOK=0
+    nasm -f obj -dXMM_TIER=0 -dEMS xmmeng.asm -o /tmp/rampage_xmmengems.obj && echo "  xmmeng.asm -dEMS: OK" || EMSBOK=0
+    rm -f /tmp/rampage_ems67ems.obj /tmp/rampage_xmmengems.obj
+else
+    echo "  (nasm not on PATH; -dEMS asm checks skipped)"
+fi
+[ $EMSBOK = 1 ] && echo "tier-0 EMS build inputs OK" || echo "tier-0 EMS build inputs: FAILED"
+
+echo
 echo "### INT 67h trampoline + EMMXXXX0 device (NASM assemble check) ###"
 if command -v nasm >/dev/null 2>&1; then
     nasm -f obj ems67.asm -o /tmp/rampage_ems67.obj && echo "ems67.asm: assembles OK"
