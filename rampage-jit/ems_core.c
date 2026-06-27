@@ -285,3 +285,108 @@ unsigned int ems_window_board_page(unsigned char window)
 {
     return (window < EMS_PHYS_PAGES) ? g_window[window] : EMS_NIL;
 }
+
+/*============================================================================
+ * INT 67h dispatcher
+ *
+ * Decodes AH and marshals the manager results back into the register block per
+ * the LIM calling convention. The asm trampoline (ems67.asm) loads the real
+ * CPU registers into *r before the call and copies them back to the client
+ * afterward; everything between is this pure, host-testable switch.
+ *
+ * Register map by function (status always returned in AH):
+ *   40h Status            -> AH
+ *   41h Frame Segment     -> BX = segment
+ *   42h Page Count        -> BX = unallocated, DX = total
+ *   43h Allocate          BX = pages           -> DX = handle
+ *   44h Map               AL = window, BX = logical page, DX = handle
+ *   45h Deallocate        DX = handle
+ *   46h Version           -> AL = version (BCD)
+ *   47h Save Page Map     DX = handle
+ *   48h Restore Page Map  DX = handle
+ *   4Bh Handle Count      -> BX = count
+ *   4Ch Handle Pages      DX = handle          -> BX = pages
+ *   4Dh All Handle Pages  ES:DI = buffer        -> BX = count
+ *
+ * The 4Dh buffer fill (writing the handle/page array through ES:DI) needs a far
+ * pointer and is performed in the resident wiring increment; here we report the
+ * active-handle count in BX so callers can size the buffer.
+ *============================================================================*/
+static void ems_set_ah(ems_regs_t *r, unsigned char status)
+{
+    r->ax = (unsigned int)((r->ax & 0x00FFu) | ((unsigned int)status << 8));
+}
+
+void ems_dispatch(ems_regs_t *r)
+{
+    unsigned char fn = (unsigned char)(r->ax >> 8);
+    unsigned int  a, b;
+    unsigned char st, v;
+
+    switch (fn) {
+    case EMS_FN_STATUS:                       /* 40h */
+        ems_set_ah(r, ems_status());
+        break;
+
+    case EMS_FN_FRAME_SEG:                    /* 41h */
+        r->bx = ems_frame_segment();
+        ems_set_ah(r, EMS_OK);
+        break;
+
+    case EMS_FN_PAGE_COUNT:                   /* 42h: BX=avail, DX=total */
+        ems_page_count(&a, &b);               /* a=total, b=avail        */
+        r->bx = b;
+        r->dx = a;
+        ems_set_ah(r, EMS_OK);
+        break;
+
+    case EMS_FN_ALLOC:                        /* 43h: BX=pages -> DX=handle */
+        st = ems_alloc(r->bx, &a);
+        if (st == EMS_OK) r->dx = a;
+        ems_set_ah(r, st);
+        break;
+
+    case EMS_FN_MAP:                          /* 44h: AL=window, BX=logical, DX=handle */
+        ems_set_ah(r, ems_map_page(r->dx, r->bx, (unsigned char)(r->ax & 0x00FFu)));
+        break;
+
+    case EMS_FN_DEALLOC:                      /* 45h: DX=handle */
+        ems_set_ah(r, ems_dealloc(r->dx));
+        break;
+
+    case EMS_FN_VERSION:                      /* 46h: -> AL=version */
+        ems_version(&v);
+        r->ax = (unsigned int)(((unsigned int)EMS_OK << 8) | v);
+        break;
+
+    case EMS_FN_SAVE_MAP:                     /* 47h: DX=handle */
+        ems_set_ah(r, ems_save_map(r->dx));
+        break;
+
+    case EMS_FN_RESTORE_MAP:                  /* 48h: DX=handle */
+        ems_set_ah(r, ems_restore_map(r->dx));
+        break;
+
+    case EMS_FN_HANDLE_COUNT:                 /* 4Bh: -> BX=count */
+        ems_handle_count(&a);
+        r->bx = a;
+        ems_set_ah(r, EMS_OK);
+        break;
+
+    case EMS_FN_HANDLE_PAGES:                 /* 4Ch: DX=handle -> BX=pages */
+        st = ems_handle_pages(r->dx, &a);
+        if (st == EMS_OK) r->bx = a;
+        ems_set_ah(r, st);
+        break;
+
+    case EMS_FN_ALL_PAGES:                    /* 4Dh: -> BX=count (buffer fill: wiring increment) */
+        ems_all_handle_pages(0, 0, 0, &a);
+        r->bx = a;
+        ems_set_ah(r, EMS_OK);
+        break;
+
+    default:
+        ems_set_ah(r, EMS_ERR_UNDEF_FUNCTION);
+        break;
+    }
+}
