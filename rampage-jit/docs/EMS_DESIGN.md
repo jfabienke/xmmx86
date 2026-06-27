@@ -1,6 +1,10 @@
 # EMS (LIM expanded memory) provider design — 8088-scoped
 
-_Status: **DESIGN / PROPOSAL — not implemented.** Last updated: 2026-06-27 06:39 CEST._
+_Status: **IMPLEMENTATION IN PROGRESS** (`feat/ems-tier0`, task #78). Core landed + host-tested:
+handle/page manager (`ems_core.c`), INT 67h dispatcher (`ems_dispatch`), board-JIT backend
+(`ems_board.c`), INT 67h trampoline + EMMXXXX0 device (`ems67.asm`). Remaining: INIT wiring,
+slot_compat recognition, Watcom build. RBIL conformance cross-check in §3a. Last updated:
+2026-06-27 09:30 CEST._
 
 A LIM EMS (INT 67h / EMM) provider for XMMx86, **scoped to the 8088/8086 (tier 0)**, reusing
 the existing board bank-switch JIT, the UMA scan, and the device-driver framework. Companion
@@ -91,12 +95,55 @@ protected mode.** EMS on tier 0 never touches the XMS mover stack.
 | 45h | Deallocate Pages | handle mgr |
 | 46h | Get Version | trivial |
 | 47h / 48h | Save / Restore Page Map | map-state snapshot |
-| 4Bh / 4Ch / 4Dh | Handle count / handle pages / all-handle pages | accounting |
-| 4Eh | Get/Set Page Map (00–03) | context switch (TSRs) |
+| 4Bh / 4Ch / 4Dh | Handle count / handle pages / all-handle pages | accounting (4Dh ES:DI fill pending — §3a) |
+| 4Eh | Get/Set Page Map (00–03) | context switch (TSRs) — **not yet dispatched, §3a** |
 
 The **EMS 4.0 useful subset** (50h map-multiple, 51h reallocate, 53h/54h handle names, 57h
 move/exchange, 58h mappable-phys, 5Ah raw pages, 4Fh partial map) is part of the **deferred
 extension** (§10) — 8088-era software is overwhelmingly 3.2.
+
+---
+
+## 3a. RBIL conformance cross-check (implemented surface)
+
+Every implemented INT 67h function was cross-checked against the Ralf Brown Interrupt List
+(RBIL MCP, the fixed corpus) on **2026-06-27 09:30 CEST** — register conventions, status-code
+sets, and the device contract. The register marshalling is host-tested end-to-end in
+`test_ems_disp.c`.
+
+| AH | RBIL register contract | XMMx86 (`ems_dispatch`) | Verdict |
+|---|---|---|---|
+| 40h | →AH=status (00,80,81,84) | AH←`ems_status` (00/81) | ✅ exact |
+| 41h | →AH=status, BX=frame seg | BX←frame seg, AH=00 | ✅ exact |
+| 42h | →BX=unallocated, DX=total | BX←avail, DX←total | ✅ exact |
+| 43h | BX=pages →AH=status, DX=handle (00,80,81,84,85,87,88,89) | BX→DX=handle; guards 89/87/88/85 | ✅ exact |
+| 44h | AL=physical page (0-3), BX=logical (DX=handle) | AL=window, BX=logical, DX=handle; 8A/8B/83 | ✅ exact |
+| 45h | DX=handle →AH=status (00,80,81,83,84,86) | DX→dealloc; 83 | ✅ exact |
+| 46h | →AL=version (BCD) | AL←0x32 (3.2) | ✅ exact |
+| 47h | DX=handle →status (00,80,81,83,84,8C-8E) | DX→save; 83/8D | ✅ exact |
+| 48h | DX=handle →status (00,80,81,83,84,8E) | DX→restore; 83/8E | ✅ exact |
+| 4Bh | →BX=handle count | BX←count, AH=00 | ✅ exact |
+| 4Ch | DX=handle →BX=pages | DX→BX=pages; 83 | ✅ exact |
+| 4Dh | ES:DI=buffer →BX=count, **buffer←{handle,pages} 2-word entries** | BX←count ✅; **ES:DI array fill not yet wired** | ⚠ partial |
+
+**Status codes** — all `EMS_ERR_*` in `ems.h` match RBIL `table_ems_function_status` plus each
+function's `returns` set: 00/80/81/83/84/85/86/87/88/89/8A/8B/8C/8D/8E verified against the
+functions that return them. **Device contract** — `ems67.asm`'s `EMMXXXX0` header is byte-identical
+to RBIL DOS device-driver-header table #01646 (`00h` DWORD next, `04h` WORD attrs, `06h`/`08h`
+strategy/interrupt, `0Ah` 8-byte name), so the canonical probe (INT 67h vector → name at
+`[seg:000Ah]`) finds `EMMXXXX0`.
+
+**Two tracked gaps** (both root in deferred far-pointer/`ES:DI`/`DS:SI` buffer marshalling, which
+lands with the INIT/asm wiring increment where the trampoline already holds `ES:DI`):
+1. **4Dh array fill** — count in BX is correct; the `{handle, pages}` 2-word array write through
+   `ES:DI` is pending. The manager layer (`ems_all_handle_pages`) already fills caller arrays and
+   is host-tested; only the far-pointer copy is deferred.
+2. **4Eh Get/Set Page Map** — a 3.2 function (AL=00–03 get/set/both/size, used by multitaskers);
+   the code is defined in `ems.h` but not yet dispatched (`ems_dispatch` returns `84h` UNDEF).
+   Since the manager advertises version 3.2, 4Eh should be implemented (serialize/deserialize
+   `g_window` + the `ES:DI`/`DS:SI` copy) before release — tracked for the wiring increment.
+
+Everything else on the implemented surface is conformant.
 
 ---
 
