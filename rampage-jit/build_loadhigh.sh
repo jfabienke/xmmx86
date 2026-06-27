@@ -78,8 +78,8 @@ EMS_C=""; EMS_OBJ=""; EMS_ENG=""; EMS_STUB=""
 if [ -n "$EMS" ]; then
   echo "== EMS enabled: adding the LIM 4.0 provider to the tier-0 blob =="
   nasm -f obj -dXMM_TIER=0 ems67.asm -o ems67.obj
-  EMS_C="ems_core ems_move ems_conv ems_board ems_provider board jit"
-  EMS_OBJ=",ems67.obj,ems_core.t0.obj,ems_move.t0.obj,ems_conv.t0.obj,ems_board.t0.obj,ems_provider.t0.obj,board.t0.obj,jit.t0.obj"
+  EMS_C="ems_core ems_move ems_conv ems_board ems_provider board jit board_detect"
+  EMS_OBJ=",ems67.obj,ems_core.t0.obj,ems_move.t0.obj,ems_conv.t0.obj,ems_board.t0.obj,ems_provider.t0.obj,board.t0.obj,jit.t0.obj,board_detect.t0.obj"
   EMS_ENG="-dEMS"
   EMS_STUB="-dEMS"
 fi

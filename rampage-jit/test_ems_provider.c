@@ -13,6 +13,7 @@
 #include "ems.h"
 #include "ems_board.h"
 #include "board.h"
+#include "ck_hal.h"   /* cksim_board_* to stage a board for ems_autostart */
 
 static int g_pass = 0;
 static int g_fail = 0;
@@ -70,6 +71,21 @@ int main(void)
     /* --- re-init with no board tears the provider back down --- */
     check("re-init no board -> inactive",  ems_provider_init(0, 0u, 0u) == 0);
     check("  status unavailable again",    ems_status() == EMS_ERR_HARDWARE);
+
+    /* --- ems_autostart: no board present -> EMS stays absent --- */
+    cksim_reset();
+    cksim_board_clear();
+    check("autostart, no board -> 0",      ems_autostart(0) == 0);
+    check("  inactive (no false EMS)",     ems_provider_active() == 0);
+
+    /* --- ems_autostart: EMS-5150T present -> recognized + provisioned --- */
+    cksim_reset();
+    cksim_board_install(0x0208, 1 /*high-offset*/, 4, 127);
+    check("autostart finds EMS-5150T -> 1", ems_autostart(0) == 1);
+    check("  active",                      ems_provider_active() == 1);
+    check("  frame == D000 (fixed)",       ems_provider_frame() == 0xD000u);
+    check("  sized to board capacity 128", ems_page_count(&total, &avail) == EMS_OK
+                                           && total == 128u);
 
     printf("\n--------------------------------------------\n");
     printf("EMS provider tests: %d passed, %d failed\n", g_pass, g_fail);

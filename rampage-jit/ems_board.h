@@ -27,6 +27,9 @@ void ems_board_install(const board_descriptor_t *bd, unsigned int frame_seg,
  * Returns 1 if provisioned (INT 67h should be hooked + EMMXXXX0 chained). */
 int          ems_provider_init(const board_descriptor_t *bd, unsigned int frame_seg,
                                unsigned int total_pages);
+/* INIT one-shot: recognize a slot-eligible board for `tier` (bd_detect) and seed
+ * the provider over it. Returns 1 if EMS came up, 0 if no board / seed failed. */
+int          ems_autostart(int tier);
 int          ems_provider_active(void);
 unsigned int ems_provider_frame(void);
 
