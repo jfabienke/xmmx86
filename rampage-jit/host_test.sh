@@ -138,7 +138,8 @@ done
 if command -v nasm >/dev/null 2>&1; then
     nasm -f obj -dXMM_TIER=0 -dEMS ems67.asm  -o /tmp/rampage_ems67ems.obj  && echo "  ems67.asm -dEMS: OK"  || EMSBOK=0
     nasm -f obj -dXMM_TIER=0 -dEMS xmmeng.asm -o /tmp/rampage_xmmengems.obj && echo "  xmmeng.asm -dEMS: OK" || EMSBOK=0
-    rm -f /tmp/rampage_ems67ems.obj /tmp/rampage_xmmengems.obj
+    nasm -f obj -dXMM_TIER=0 ems_head.asm     -o /tmp/rampage_emshead.obj   && echo "  ems_head.asm: OK"     || EMSBOK=0
+    rm -f /tmp/rampage_ems67ems.obj /tmp/rampage_xmmengems.obj /tmp/rampage_emshead.obj
 else
     echo "  (nasm not on PATH; -dEMS asm checks skipped)"
 fi
