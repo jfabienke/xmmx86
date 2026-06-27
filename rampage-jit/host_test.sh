@@ -78,21 +78,35 @@ trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T10"' EXIT
 echo
 echo "### LIM EMS 3.2 handle/page manager test ###"
 TEMS="$(mktemp -t rampage_ems_test.XXXXXX)"
-"$CC" -Wall -Wextra -std=c89 -o "$TEMS" ems_core.c test_ems.c
+"$CC" -Wall -Wextra -std=c89 -o "$TEMS" ems_core.c ems_move.c ems_conv.c test_ems.c
 "$TEMS"
 rm -f "$TEMS"
 
 echo
 echo "### INT 67h register marshalling (ems_dispatch) test ###"
 TEMSD="$(mktemp -t rampage_emsdisp_test.XXXXXX)"
-"$CC" -Wall -Wextra -std=c89 -o "$TEMSD" ems_core.c test_ems_disp.c
+"$CC" -Wall -Wextra -std=c89 -o "$TEMSD" ems_core.c ems_move.c ems_conv.c test_ems_disp.c
 "$TEMSD"
 rm -f "$TEMSD"
 
 echo
+echo "### EMS 4.0 handle names + directory (53h/54h) test ###"
+TEMSN="$(mktemp -t rampage_emsname_test.XXXXXX)"
+"$CC" -Wall -Wextra -std=c89 -o "$TEMSN" ems_core.c ems_move.c ems_conv.c test_ems_name.c
+"$TEMSN"
+rm -f "$TEMSN"
+
+echo
+echo "### EMS 4.0 Move/Exchange region (57h) test ###"
+TEMSM="$(mktemp -t rampage_emsmove_test.XXXXXX)"
+"$CC" -Wall -Wextra -std=c89 -o "$TEMSM" ems_core.c ems_move.c ems_conv.c test_ems_move.c
+"$TEMSM"
+rm -f "$TEMSM"
+
+echo
 echo "### EMS backend over the board JIT test ###"
 TEMSB="$(mktemp -t rampage_emsboard_test.XXXXXX)"
-"$CC" -Wall -Wextra -std=c89 -o "$TEMSB" ems_core.c ems_board.c board.c jit.c test_ems_board.c
+"$CC" -Wall -Wextra -std=c89 -o "$TEMSB" ems_core.c ems_move.c ems_conv.c ems_board.c board.c jit.c test_ems_board.c
 "$TEMSB"
 rm -f "$TEMSB"
 

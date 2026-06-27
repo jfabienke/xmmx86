@@ -49,6 +49,31 @@
 #define EMS_FN_ALL_PAGES      0x4Du  /* Get Pages for All Handles               */
 #define EMS_FN_PAGE_MAP       0x4Eu  /* Get/Set Page Map (AL=00..03)            */
 
+/* EMS 4.0 conveniences provided opportunistically on tier-0 (see EMS_DESIGN.md
+ * s3a/s10): real value on an 8088, no map-anywhere hardware needed. We answer
+ * them if called but still report version 3.2 (we do NOT claim the full 4.0
+ * detection surface, 58h/50h/...). */
+#define EMS_FN_HANDLE_NAME    0x53u  /* Get/Set Handle Name (AL=00 get/01 set)  */
+#define EMS_FN_HANDLE_DIR     0x54u  /* Get Handle Directory (AL=00/01/02)      */
+#define EMS_FN_MOVE_REGION    0x57u  /* Move (AL=00) / Exchange (AL=01) Region  */
+
+/* 53h / 54h subfunctions (AL) */
+#define EMS_SUB_NAME_GET      0x00u  /* 53h: get handle name                    */
+#define EMS_SUB_NAME_SET      0x01u  /* 53h: set handle name                    */
+#define EMS_SUB_DIR_GET_ALL   0x00u  /* 54h: get all handle names               */
+#define EMS_SUB_DIR_SEARCH    0x01u  /* 54h: find handle by name                */
+#define EMS_SUB_DIR_COUNT     0x02u  /* 54h: get total number of handles        */
+
+/* 57h subfunctions (AL) */
+#define EMS_SUB_MOVE          0x00u  /* 57h: move region                        */
+#define EMS_SUB_EXCHANGE      0x01u  /* 57h: exchange regions                   */
+
+/* memory-region type byte in the 57h request (offsets 04h / 0Bh) */
+#define EMS_MEM_CONVENTIONAL  0x00u
+#define EMS_MEM_EXPANDED      0x01u
+
+#define EMS_HANDLE_NAME_LEN   8u      /* handle names are 8 bytes, blank-padded  */
+
 /*============================================================================
  * EMM status codes (returned in AH; 0x00 = success)
  *============================================================================*/
@@ -67,7 +92,20 @@
 #define EMS_ERR_SAVE_FULL       0x8Cu  /* page-map save area is full           */
 #define EMS_ERR_SAVE_DUP        0x8Du  /* save already done for this handle     */
 #define EMS_ERR_RESTORE_NONE    0x8Eu  /* restore with no matching save        */
-#define EMS_ERR_SUBFUNCTION     0x8Fu  /* undefined subfunction                */
+#define EMS_ERR_SUBFUNCTION     0x8Fu  /* undefined subfunction (AL)           */
+
+/* 57h Move/Exchange status codes (LIM 4.0) */
+#define EMS_ERR_MOVE_OVERLAP    0x92u  /* src/dst overlap; move was completed  */
+#define EMS_ERR_LEN_EXCEEDS     0x93u  /* length exceeds the region's pages    */
+#define EMS_ERR_CONV_EMS_OVL    0x94u  /* conventional & expanded regions overlap */
+#define EMS_ERR_OFFSET_RANGE    0x95u  /* offset within logical page >= 16 KB  */
+#define EMS_ERR_LEN_TOO_LONG    0x96u  /* region length exceeds 1 MB           */
+#define EMS_ERR_EXCH_OVERLAP    0x97u  /* exchange: same-handle regions overlap */
+#define EMS_ERR_MEM_TYPE        0x98u  /* source/dest memory type undefined    */
+
+/* 53h / 54h handle-name status codes (LIM 4.0) */
+#define EMS_ERR_NAME_NOT_FOUND  0xA0u  /* 54h search: no handle with that name */
+#define EMS_ERR_NAME_EXISTS     0xA1u  /* 53h set: that name is already in use */
 
 /*============================================================================
  * Version: packed BCD in AL for fn 46h. 3.2 = 0x32. (EMS 4.0 deferred -- see
@@ -121,6 +159,56 @@ unsigned char ems_all_handle_pages(unsigned int *handles, unsigned int *pages,
 /* Introspection for the conformance harness: which board page is currently in
  * `window` (EMS_NIL if unmapped). */
 unsigned int  ems_window_board_page(unsigned char window);
+
+/*============================================================================
+ * EMS 4.0 conveniences (handle names + move/exchange) -- tier-0 opportunistic
+ *============================================================================*/
+
+/* 53h get/set handle name. Names are EMS_HANDLE_NAME_LEN bytes (not NUL-term).
+ * An all-zero name un-names the handle. Set rejects a duplicate non-empty name
+ * (EMS_ERR_NAME_EXISTS). Both take NEAR buffers; the INT 67h trampoline copies
+ * the client's ES:DI / DS:SI buffer to/from a near buffer (wiring increment). */
+unsigned char ems_get_name(unsigned int handle, char *name8);          /* 53h/00 */
+unsigned char ems_set_name(unsigned int handle, const char *name8);    /* 53h/01 */
+
+/* 54h get handle directory. */
+unsigned char ems_handle_dir(unsigned int *handles, char *names,
+                             unsigned int max, unsigned int *n);        /* 54h/00 */
+unsigned char ems_find_name(const char *name8, unsigned int *handle);   /* 54h/01 */
+unsigned char ems_total_handles(unsigned int *total);                   /* 54h/02 */
+
+/* Physical (window) map snapshot/restore -- used internally by 57h to preserve
+ * the caller's mapping while it borrows windows; also the core of 4Eh. */
+void          ems_phys_snapshot(unsigned int out_pages[EMS_PHYS_PAGES]);
+unsigned char ems_phys_restore(const unsigned int pages[EMS_PHYS_PAGES]);
+
+/* 57h Move/Exchange request (parsed from the 18-byte wire struct, RBIL #03653).
+ * For EMS, (page,offset) = logical page + offset within it; for conventional,
+ * (page=segment, offset) form a real-mode seg:off address. */
+typedef struct {
+    unsigned long length;        /* bytes to move/exchange                     */
+    unsigned char src_type;      /* EMS_MEM_CONVENTIONAL / EMS_MEM_EXPANDED    */
+    unsigned int  src_handle;    /* EMS handle (0 if conventional)             */
+    unsigned int  src_offset;    /* offset in page (EMS) / segment offset (conv)*/
+    unsigned int  src_page_seg;  /* logical page (EMS) / segment (conv)        */
+    unsigned char dst_type;
+    unsigned int  dst_handle;
+    unsigned int  dst_offset;
+    unsigned int  dst_page_seg;
+} ems_move_t;
+
+/* 57h: move (exchange=0) or exchange (exchange=1) per the parsed request. */
+unsigned char ems_move(const ems_move_t *m, int exchange);
+
+/* Conventional-memory byte access seam (ems_conv.c): target uses far pointers;
+ * the host build simulates conventional space + the page-frame windows so the
+ * mover is data-integrity testable. */
+void ems_conv_read (unsigned int seg, unsigned int off, void *dst, unsigned int n);
+void ems_conv_write(unsigned int seg, unsigned int off, const void *src, unsigned int n);
+
+#if !defined(__WATCOMC__)
+void ems_conv_host_reset(void);   /* clear the host conventional + board sim */
+#endif
 
 /*============================================================================
  * INT 67h dispatcher (ems_core.c)

@@ -10,6 +10,7 @@
  *============================================================================*/
 
 #include <stdio.h>
+#include <string.h>
 #include "ems.h"
 
 static int g_pass = 0;
@@ -46,6 +47,31 @@ static ems_regs_t call(unsigned char ah, unsigned int al,
 
 #define AH(r)  ((unsigned char)((r).ax >> 8))
 #define AL(r)  ((unsigned char)((r).ax & 0x00FFu))
+
+/* full register block (for the ES:DI / DS:SI buffer functions) */
+static ems_regs_t callf(unsigned char ah, unsigned int al, unsigned int bx, unsigned int dx,
+                        unsigned int ds, unsigned int si, unsigned int es, unsigned int di)
+{
+    ems_regs_t r;
+    r.ax = (unsigned int)(((unsigned int)ah << 8) | (al & 0x00FFu));
+    r.bx = bx; r.cx = 0; r.dx = dx;
+    r.si = si; r.di = di; r.ds = ds; r.es = es;
+    ems_dispatch(&r);
+    return r;
+}
+
+/* write one byte / word into the conv sim (building client buffers) */
+static void sb(unsigned int seg, unsigned int off, unsigned int v)
+{
+    unsigned char b = (unsigned char)v;
+    ems_conv_write(seg, off, &b, 1u);
+}
+static void sw(unsigned int seg, unsigned int off, unsigned int v)
+{
+    unsigned char w[2];
+    w[0] = (unsigned char)(v & 0xFFu); w[1] = (unsigned char)((v >> 8) & 0xFFu);
+    ems_conv_write(seg, off, w, 2u);
+}
 
 int main(void)
 {
@@ -141,6 +167,93 @@ int main(void)
     r = call(EMS_FN_MAP, 0u, 0u, handle);
     check("44h map under hw fault -> AH=HARDWARE", AH(r) == EMS_ERR_HARDWARE);
     mock_fail = 0;
+
+    /* ===== EMS 4.0 dispatcher surface (4Dh fill, 53h, 54h, 57h) ===== */
+    ems_init();
+    ems_conv_host_reset();
+    {
+        unsigned int ha, hb;
+        char nbuf[EMS_HANDLE_NAME_LEN];
+
+        r = call(EMS_FN_ALLOC, 0, 3u, 0); ha = r.dx;
+        r = call(EMS_FN_ALLOC, 0, 2u, 0); hb = r.dx;
+
+        /* 53h/01 set name: DX=handle, DS:SI -> "WORKAREA" at 3000:0 */
+        ems_conv_write(0x3000u, 0u, "WORKAREA", EMS_HANDLE_NAME_LEN);
+        r = callf(EMS_FN_HANDLE_NAME, EMS_SUB_NAME_SET, 0, ha, 0x3000u, 0u, 0, 0);
+        check("53h set name -> OK", AH(r) == EMS_OK);
+
+        /* 53h/00 get name: DX=handle -> ES:DI at 3100:0 */
+        r = callf(EMS_FN_HANDLE_NAME, EMS_SUB_NAME_GET, 0, ha, 0, 0, 0x3100u, 0);
+        ems_conv_read(0x3100u, 0u, nbuf, EMS_HANDLE_NAME_LEN);
+        check("53h get name round-trips", AH(r) == EMS_OK && memcmp(nbuf, "WORKAREA", 8) == 0);
+
+        /* 53h set duplicate -> NAME_EXISTS */
+        r = callf(EMS_FN_HANDLE_NAME, EMS_SUB_NAME_SET, 0, hb, 0x3000u, 0u, 0, 0);
+        check("53h set dup -> NAME_EXISTS", AH(r) == EMS_ERR_NAME_EXISTS);
+
+        /* 53h bad subfunction -> SUBFUNCTION */
+        r = callf(EMS_FN_HANDLE_NAME, 0x05u, 0, ha, 0, 0, 0, 0);
+        check("53h bad subfn -> SUBFUNCTION", AH(r) == EMS_ERR_SUBFUNCTION);
+
+        /* 54h/01 search "WORKAREA" -> DX = ha */
+        ems_conv_write(0x3200u, 0u, "WORKAREA", EMS_HANDLE_NAME_LEN);
+        r = callf(EMS_FN_HANDLE_DIR, EMS_SUB_DIR_SEARCH, 0, 0, 0x3200u, 0u, 0, 0);
+        check("54h search -> DX=ha", AH(r) == EMS_OK && r.dx == ha);
+
+        /* 54h/01 search missing -> NAME_NOT_FOUND */
+        ems_conv_write(0x3200u, 0u, "MISSING ", EMS_HANDLE_NAME_LEN);
+        r = callf(EMS_FN_HANDLE_DIR, EMS_SUB_DIR_SEARCH, 0, 0, 0x3200u, 0u, 0, 0);
+        check("54h search missing -> NOT_FOUND", AH(r) == EMS_ERR_NAME_NOT_FOUND);
+
+        /* 54h/02 total handles -> BX */
+        r = callf(EMS_FN_HANDLE_DIR, EMS_SUB_DIR_COUNT, 0, 0, 0, 0, 0, 0);
+        check("54h count -> BX=MAX-1", AH(r) == EMS_OK && r.bx == EMS_MAX_HANDLES - 1u);
+
+        /* 54h/00 get-all: ES:DI <- entries at 3300:0, AL=count(2) */
+        r = callf(EMS_FN_HANDLE_DIR, EMS_SUB_DIR_GET_ALL, 0, 0, 0, 0, 0x3300u, 0);
+        check("54h dir -> AL=2 entries", AH(r) == EMS_OK && AL(r) == 2u);
+        {
+            unsigned char w[2];
+            ems_conv_read(0x3300u, 0u, w, 2u);        /* entry 0 handle */
+            check("54h dir entry0 handle == ha", (unsigned int)(w[0] | (w[1] << 8)) == ha);
+            ems_conv_read(0x3300u, 2u, nbuf, EMS_HANDLE_NAME_LEN);
+            check("54h dir entry0 name == WORKAREA", memcmp(nbuf, "WORKAREA", 8) == 0);
+        }
+
+        /* 4Dh: ES:DI <- {handle,pages} pairs at 3400:0, BX=count(2) */
+        r = callf(EMS_FN_ALL_PAGES, 0, 0, 0, 0, 0, 0x3400u, 0);
+        check("4Dh -> BX=2 entries", AH(r) == EMS_OK && r.bx == 2u);
+        {
+            unsigned char w[2];
+            ems_conv_read(0x3400u, 0u, w, 2u);
+            check("4Dh entry0 handle == ha", (unsigned int)(w[0] | (w[1] << 8)) == ha);
+            ems_conv_read(0x3400u, 2u, w, 2u);
+            check("4Dh entry0 pages == 3", (unsigned int)(w[0] | (w[1] << 8)) == 3u);
+        }
+
+        /* 57h/00 conv->conv move via the dispatcher: build the 18-byte request */
+        ems_conv_write(0x4000u, 0u, "0123456789ABCDEF", 16u);
+        sw(0x3500u, 0u, 16u);  sw(0x3500u, 2u, 0u);    /* length = 16            */
+        sb(0x3500u, 4u, EMS_MEM_CONVENTIONAL);          /* src type               */
+        sw(0x3500u, 5u, 0u);                            /* src handle             */
+        sw(0x3500u, 7u, 0u);                            /* src offset             */
+        sw(0x3500u, 9u, 0x4000u);                       /* src segment            */
+        sb(0x3500u, 11u, EMS_MEM_CONVENTIONAL);         /* dst type               */
+        sw(0x3500u, 12u, 0u);                           /* dst handle             */
+        sw(0x3500u, 14u, 0u);                           /* dst offset             */
+        sw(0x3500u, 16u, 0x4400u);                      /* dst segment            */
+        r = callf(EMS_FN_MOVE_REGION, EMS_SUB_MOVE, 0, 0, 0x3500u, 0u, 0, 0);
+        check("57h move -> OK", AH(r) == EMS_OK);
+        ems_conv_read(0x4400u, 0u, nbuf, 8u);
+        check("57h moved bytes match", memcmp(nbuf, "01234567", 8) == 0);
+
+        /* 57h bad subfunction -> SUBFUNCTION */
+        r = callf(EMS_FN_MOVE_REGION, 0x05u, 0, 0, 0x3500u, 0u, 0, 0);
+        check("57h bad subfn -> SUBFUNCTION", AH(r) == EMS_ERR_SUBFUNCTION);
+
+        (void)hb;
+    }
 
     printf("\n--------------------------------------------\n");
     printf("EMS dispatcher tests: %d passed, %d failed\n", g_pass, g_fail);
