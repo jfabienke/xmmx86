@@ -48,7 +48,7 @@ int main(void)
     /* --- accounting / identity --- */
     check("status ok (backend present)",  ems_status() == EMS_OK);
     check("frame segment == E000h",        ems_frame_segment() == 0xE000u);
-    check("version == 3.2 (0x32)",         ems_version(&bcd) == EMS_OK && bcd == 0x32u);
+    check("version == 4.0 (0x40)",         ems_version(&bcd) == EMS_OK && bcd == 0x40u);
     check("page count 8 total / 8 avail",  ems_page_count(&total, &avail) == EMS_OK
                                            && total == 8u && avail == 8u);
 

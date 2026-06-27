@@ -409,6 +409,53 @@ unsigned char ems_phys_restore(const unsigned int pages[EMS_PHYS_PAGES])
 }
 
 /*============================================================================
+ * 4.0 map-anywhere subset (58h mappable array + 50h map-multiple)
+ *============================================================================*/
+
+/* fn 58h - number of mappable physical pages (our four page-frame windows) */
+unsigned char ems_mappable_count(unsigned int *count)
+{
+    if (count) *count = EMS_PHYS_PAGES;
+    return EMS_OK;
+}
+
+/* fn 50h - map/unmap several pages of one handle in a single call. Each pair is
+ * [logical, physical]; physical is a window number (by_segment=0) or a window
+ * segment (by_segment=1). logical==EMS_PAGE_UNMAP unmaps that window. */
+unsigned char ems_map_multi(unsigned int handle, unsigned int count,
+                            const unsigned int *pairs, int by_segment)
+{
+    unsigned int  i, frame = g_frame_seg;
+
+    if (count == 0)              return EMS_OK;
+    if (count > EMS_PHYS_PAGES)  return EMS_ERR_PHYS_RANGE;   /* only 4 windows */
+    if (!handle_ok(handle))      return EMS_ERR_INVALID_HANDLE;
+
+    for (i = 0; i < count; i++) {
+        unsigned int logical = pairs[2 * i];
+        unsigned int phys    = pairs[2 * i + 1];
+        unsigned int window;
+        unsigned char rc;
+
+        if (by_segment) {
+            if (phys < frame) return EMS_ERR_PHYS_RANGE;
+            window = (phys - frame) / 0x400u;
+        } else {
+            window = phys;
+        }
+        if (window >= EMS_PHYS_PAGES) return EMS_ERR_PHYS_RANGE;
+
+        if (logical == EMS_PAGE_UNMAP) {
+            g_window[window] = EMS_NIL;                       /* unmap window */
+        } else {
+            rc = ems_map_page(handle, logical, (unsigned char) window);
+            if (rc != EMS_OK) return rc;
+        }
+    }
+    return EMS_OK;
+}
+
+/*============================================================================
  * INT 67h dispatcher
  *
  * Decodes AH and marshals the manager results back into the register block per
@@ -603,6 +650,75 @@ void ems_dispatch(ems_regs_t *r)
         m.dst_offset   = get_word(r->ds, r->si + 14u);
         m.dst_page_seg = get_word(r->ds, r->si + 16u);
         ems_set_ah(r, ems_move(&m, sub == EMS_SUB_EXCHANGE));
+        break;
+    }
+
+    case EMS_FN_PAGE_MAP: {                   /* 4Eh: AL=00 get/01 set/02 get+set/03 size */
+        unsigned char sub = (unsigned char)(r->ax & 0x00FFu);
+        unsigned int snap[EMS_PHYS_PAGES], w;
+        switch (sub) {
+        case EMS_SUB_PMAP_GET:                /* ES:DI <- current map (4 words) */
+            ems_phys_snapshot(snap);
+            for (w = 0; w < EMS_PHYS_PAGES; w++) put_word(r->es, r->di + w * 2u, snap[w]);
+            ems_set_ah(r, EMS_OK);
+            break;
+        case EMS_SUB_PMAP_SET:                /* DS:SI -> new map */
+            for (w = 0; w < EMS_PHYS_PAGES; w++) snap[w] = get_word(r->ds, r->si + w * 2u);
+            ems_set_ah(r, ems_phys_restore(snap));
+            break;
+        case EMS_SUB_PMAP_GETSET:             /* ES:DI <- current, then DS:SI -> new */
+            ems_phys_snapshot(snap);
+            for (w = 0; w < EMS_PHYS_PAGES; w++) put_word(r->es, r->di + w * 2u, snap[w]);
+            for (w = 0; w < EMS_PHYS_PAGES; w++) snap[w] = get_word(r->ds, r->si + w * 2u);
+            ems_set_ah(r, ems_phys_restore(snap));
+            break;
+        case EMS_SUB_PMAP_SIZE:               /* AL = save-array size in bytes */
+            r->ax = (unsigned int)(((unsigned int)EMS_OK << 8) | (EMS_PHYS_PAGES * 2u));
+            break;
+        default:
+            ems_set_ah(r, EMS_ERR_SUBFUNCTION);
+            break;
+        }
+        break;
+    }
+
+    case EMS_FN_MAP_MULTI: {                  /* 50h: DX=handle, CX=count, DS:SI=array */
+        unsigned char sub = (unsigned char)(r->ax & 0x00FFu);
+        unsigned int pairs[2 * EMS_PHYS_PAGES];
+        unsigned int cnt = r->cx, i;
+        if (sub != EMS_SUB_MAP_BY_PAGE && sub != EMS_SUB_MAP_BY_SEG) {
+            ems_set_ah(r, EMS_ERR_SUBFUNCTION);
+            break;
+        }
+        if (cnt > EMS_PHYS_PAGES) {           /* only four windows exist */
+            ems_set_ah(r, EMS_ERR_PHYS_RANGE);
+            break;
+        }
+        for (i = 0; i < cnt; i++) {
+            pairs[2 * i]     = get_word(r->ds, r->si + i * 4u + 0u);   /* logical  */
+            pairs[2 * i + 1] = get_word(r->ds, r->si + i * 4u + 2u);   /* physical */
+        }
+        ems_set_ah(r, ems_map_multi(r->dx, cnt, pairs, sub == EMS_SUB_MAP_BY_SEG));
+        break;
+    }
+
+    case EMS_FN_MAPPABLE: {                   /* 58h: AL=00 get array (ES:DI),CX=cnt / 01 CX=cnt */
+        unsigned char sub = (unsigned char)(r->ax & 0x00FFu);
+        unsigned int n, w, di = r->di, frame = ems_frame_segment();
+        ems_mappable_count(&n);
+        if (sub == EMS_SUB_MAPARR_GET) {
+            for (w = 0; w < n; w++) {
+                put_word(r->es, di, (unsigned int)(frame + w * 0x400u)); di += 2u; /* segment */
+                put_word(r->es, di, w);                                  di += 2u; /* page #  */
+            }
+            r->cx = n;
+            ems_set_ah(r, EMS_OK);
+        } else if (sub == EMS_SUB_MAPARR_COUNT) {
+            r->cx = n;
+            ems_set_ah(r, EMS_OK);
+        } else {
+            ems_set_ah(r, EMS_ERR_SUBFUNCTION);
+        }
         break;
     }
 

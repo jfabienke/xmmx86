@@ -49,13 +49,28 @@
 #define EMS_FN_ALL_PAGES      0x4Du  /* Get Pages for All Handles               */
 #define EMS_FN_PAGE_MAP       0x4Eu  /* Get/Set Page Map (AL=00..03)            */
 
-/* EMS 4.0 conveniences provided opportunistically on tier-0 (see EMS_DESIGN.md
- * s3a/s10): real value on an 8088, no map-anywhere hardware needed. We answer
- * them if called but still report version 3.2 (we do NOT claim the full 4.0
- * detection surface, 58h/50h/...). */
+/* EMS 4.0 subset provided on tier-0 (see EMS_DESIGN.md s3a/s10). We report
+ * version 4.0 (46h) and implement the detection-safe surface a 4.0-aware client
+ * exercises: 58h mappable-physical-array discovery + 50h map-multiple, plus the
+ * conveniences 53h/54h (names) and 57h (move/exchange). The map-ANYWHERE 4.0
+ * extras (4Fh partial map, 51h realloc, 5Ah raw pages, 55h/56h, 59h, 5Bh-5Dh)
+ * remain unimplemented -- a conformant client respects the 4-entry 58h array
+ * and behaves like 3.2 over our 4-window frame. */
+#define EMS_FN_MAP_MULTI      0x50u  /* Map/Unmap Multiple Handle Pages         */
 #define EMS_FN_HANDLE_NAME    0x53u  /* Get/Set Handle Name (AL=00 get/01 set)  */
 #define EMS_FN_HANDLE_DIR     0x54u  /* Get Handle Directory (AL=00/01/02)      */
 #define EMS_FN_MOVE_REGION    0x57u  /* Move (AL=00) / Exchange (AL=01) Region  */
+#define EMS_FN_MAPPABLE       0x58u  /* Get Mappable Physical Address Array     */
+
+/* 4Eh subfunctions (AL) */
+#define EMS_SUB_PMAP_GET      0x00u  /* 4Eh: get page map -> ES:DI              */
+#define EMS_SUB_PMAP_SET      0x01u  /* 4Eh: set page map <- DS:SI              */
+#define EMS_SUB_PMAP_GETSET   0x02u  /* 4Eh: get current then set new           */
+#define EMS_SUB_PMAP_SIZE     0x03u  /* 4Eh: get save-array size -> AL          */
+
+/* 50h subfunctions (AL) */
+#define EMS_SUB_MAP_BY_PAGE   0x00u  /* 50h: physical operand = window number   */
+#define EMS_SUB_MAP_BY_SEG    0x01u  /* 50h: physical operand = window segment  */
 
 /* 53h / 54h subfunctions (AL) */
 #define EMS_SUB_NAME_GET      0x00u  /* 53h: get handle name                    */
@@ -67,6 +82,12 @@
 /* 57h subfunctions (AL) */
 #define EMS_SUB_MOVE          0x00u  /* 57h: move region                        */
 #define EMS_SUB_EXCHANGE      0x01u  /* 57h: exchange regions                   */
+
+/* 58h subfunctions (AL) */
+#define EMS_SUB_MAPARR_GET    0x00u  /* 58h: get the mappable array -> ES:DI    */
+#define EMS_SUB_MAPARR_COUNT  0x01u  /* 58h: get the entry count -> CX          */
+
+#define EMS_PAGE_UNMAP        0xFFFFu /* 50h logical-page sentinel = unmap window */
 
 /* memory-region type byte in the 57h request (offsets 04h / 0Bh) */
 #define EMS_MEM_CONVENTIONAL  0x00u
@@ -108,10 +129,10 @@
 #define EMS_ERR_NAME_EXISTS     0xA1u  /* 53h set: that name is already in use */
 
 /*============================================================================
- * Version: packed BCD in AL for fn 46h. 3.2 = 0x32. (EMS 4.0 deferred -- see
- * docs/EMS_DESIGN.md s10.)
+ * Version: packed BCD in AL for fn 46h. 4.0 = 0x40. We report 4.0 and implement
+ * the detection-safe 4.0 subset (50h/58h + 53h/54h/57h); see EMS_DESIGN.md s3a.
  *============================================================================*/
-#define EMS_VERSION_BCD     0x32u
+#define EMS_VERSION_BCD     0x40u
 
 /*============================================================================
  * Backend seam
@@ -181,6 +202,16 @@ unsigned char ems_total_handles(unsigned int *total);                   /* 54h/0
  * the caller's mapping while it borrows windows; also the core of 4Eh. */
 void          ems_phys_snapshot(unsigned int out_pages[EMS_PHYS_PAGES]);
 unsigned char ems_phys_restore(const unsigned int pages[EMS_PHYS_PAGES]);
+
+/* 58h: number of mappable physical pages (the page-frame windows). The array of
+ * {segment, page#} entries is built from ems_frame_segment() in the dispatcher. */
+unsigned char ems_mappable_count(unsigned int *count);
+
+/* 50h: map (or unmap, logical==EMS_PAGE_UNMAP) `count` pages of `handle`. pairs
+ * is a flat [logical, physical] array; physical is a window number (by_segment=0)
+ * or a window segment (by_segment=1). */
+unsigned char ems_map_multi(unsigned int handle, unsigned int count,
+                            const unsigned int *pairs, int by_segment);
 
 /* 57h Move/Exchange request (parsed from the 18-byte wire struct, RBIL #03653).
  * For EMS, (page,offset) = logical page + offset within it; for conventional,
