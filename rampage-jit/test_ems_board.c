@@ -1,0 +1,106 @@
+/*============================================================================
+ * test_ems_board.c - host test: EMS manager backend over the board JIT
+ *
+ * Drives the full manager -> backend -> JIT path on the host and proves the
+ * backend emits the EXACT board-specific bank-switch primitive the golden
+ * emitter (bd_synthesize_map) would, for the three tier-0 board families the
+ * EMS design scopes: AST RAMpage (absolute-window), Lo-tech (consecutive port),
+ * Intel Above Board Plus 8 (high-offset port). No hardware: the emitted bytes
+ * are byte-compared, never executed.
+ *
+ * Build: cc -std=c89 -o t ems_core.c ems_board.c board.c jit.c test_ems_board.c
+ *============================================================================*/
+
+#include <stdio.h>
+#include <string.h>
+#include "ems.h"
+#include "ems_board.h"
+#include "board.h"
+
+static int g_pass = 0;
+static int g_fail = 0;
+
+static void check(const char *what, int cond)
+{
+    if (cond) { g_pass++; printf("  PASS  %s\n", what); }
+    else      { g_fail++; printf("  FAIL  %s\n", what); }
+}
+
+/* Assert the backend's last-emitted primitive == bd_synthesize_map(bd, native_window, page). */
+static void check_emits(const char *what, const board_descriptor_t *bd,
+                        unsigned int native_window, unsigned int page)
+{
+    unsigned char expect[64];
+    const unsigned char *got;
+    unsigned int glen = 0;
+    unsigned int elen;
+
+    elen = (unsigned int)bd_synthesize_map(bd, expect, (unsigned char)native_window, page);
+    got  = ems_board_last(&glen);
+    check(what, elen != 0 && glen == elen && memcmp(got, expect, elen) == 0);
+}
+
+int main(void)
+{
+    unsigned int total, avail, h, pages;
+
+    printf("=== EMS backend over the board JIT (host) ===\n\n");
+
+    /*------------------------------------------------------------------*
+     * Lo-tech 2MB EMS: consecutive ports, frame E000, 4 windows, base 0x260
+     *------------------------------------------------------------------*/
+    ems_board_install(&board_lotech_2mb, 0xE000u, 1000u);   /* over-large -> capped */
+    ems_init();
+    check("lotech: total capped to 128 pages",
+          ems_page_count(&total, &avail) == EMS_OK && total == 128u && avail == 128u);
+
+    check("lotech: alloc 4 -> handle 1", ems_alloc(4u, &h) == EMS_OK && h == 1u);
+    check("lotech: handle owns 4 pages", ems_handle_pages(h, &pages) == EMS_OK && pages == 4u);
+
+    /* logical 0 (board page 0) -> window 0  => native window 0, page 0 */
+    check("lotech: map L0->W0 ok", ems_map_page(h, 0u, 0u) == EMS_OK);
+    check_emits("lotech: emits consecutive(W0,P0)", &board_lotech_2mb, 0u, 0u);
+    /* logical 3 (board page 3) -> window 2  => native window 2, page 3 */
+    check("lotech: map L3->W2 ok", ems_map_page(h, 3u, 2u) == EMS_OK);
+    check_emits("lotech: emits consecutive(W2,P3)", &board_lotech_2mb, 2u, 3u);
+
+    /*------------------------------------------------------------------*
+     * AST RAMpage 286: absolute-window (seg>>10), frame E000 -> base win 56
+     *------------------------------------------------------------------*/
+    ems_board_install(&board_ast_rampage286, 0xE000u, 512u);
+    ems_init();
+    check("AST: base window 56 (E000>>10)",
+          ems_page_count(&total, &avail) == EMS_OK && total == 512u);
+    check("AST: alloc 8 -> handle 1", ems_alloc(8u, &h) == EMS_OK && h == 1u);
+
+    /* logical 0 -> window 0 => native window 56, page 0 */
+    check("AST: map L0->W0 ok", ems_map_page(h, 0u, 0u) == EMS_OK);
+    check_emits("AST: emits rampage(W56,P0)", &board_ast_rampage286, 56u, 0u);
+    /* logical 5 -> window 3 => native window 59, page 5 */
+    check("AST: map L5->W3 ok", ems_map_page(h, 5u, 3u) == EMS_OK);
+    check_emits("AST: emits rampage(W59,P5)", &board_ast_rampage286, 59u, 5u);
+
+    /*------------------------------------------------------------------*
+     * Intel Above Board Plus 8: high-offset port, frame C000 -> base win 0
+     *------------------------------------------------------------------*/
+    ems_board_install(&board_above_board_plus8, 0xC000u, 128u);
+    ems_init();
+    check("Plus8: total 128 pages",
+          ems_page_count(&total, &avail) == EMS_OK && total == 128u);
+    check("Plus8: alloc 4 -> handle 1", ems_alloc(4u, &h) == EMS_OK && h == 1u);
+
+    /* logical 2 (board page 2) -> window 2 => native window 2, page 2 */
+    check("Plus8: map L2->W2 ok", ems_map_page(h, 2u, 2u) == EMS_OK);
+    check_emits("Plus8: emits high-offset(W2,P2)", &board_above_board_plus8, 2u, 2u);
+
+    /*------------------------------------------------------------------*
+     * no board bound -> backend reports hardware error
+     *------------------------------------------------------------------*/
+    ems_board_install(0, 0u, 0u);
+    ems_init();
+    check("no board: status HARDWARE", ems_status() == EMS_ERR_HARDWARE);
+
+    printf("\n--------------------------------------------\n");
+    printf("EMS board-JIT backend tests: %d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}
