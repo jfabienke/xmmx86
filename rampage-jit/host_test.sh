@@ -132,6 +132,13 @@ TBD="$(mktemp -t rampage_boarddetect_test.XXXXXX)"
 rm -f "$TBD"
 
 echo
+echo "### RAM-board extended-extent probe (cache_detect) test ###"
+TCD="$(mktemp -t rampage_cachedetect_test.XXXXXX)"
+"$CC" -Wall -Wextra -std=c89 -o "$TCD" cache_detect.c test_cache_detect.c
+"$TCD"
+rm -f "$TCD"
+
+echo
 echo "### tier-0 EMS build inputs (compile + -dEMS assemble) ###"
 EMSBOK=1
 # Mirror build_loadhigh.sh's EMS object set exactly. ems_conv is deliberately NOT
