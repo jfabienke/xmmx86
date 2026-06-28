@@ -13,23 +13,13 @@
 #include "ems.h"
 
 #if defined(__WATCOMC__)
-#include <i86.h>   /* MK_FP */
 
-void ems_conv_read(unsigned int seg, unsigned int off, void *dst, unsigned int n)
-{
-    unsigned char far *s = (unsigned char far *)MK_FP(seg, off);
-    unsigned char *d = (unsigned char *)dst;
-    unsigned int i;
-    for (i = 0; i < n; i++) d[i] = s[i];
-}
-
-void ems_conv_write(unsigned int seg, unsigned int off, const void *src, unsigned int n)
-{
-    unsigned char far *d = (unsigned char far *)MK_FP(seg, off);
-    const unsigned char *s = (const unsigned char *)src;
-    unsigned int i;
-    for (i = 0; i < n; i++) d[i] = s[i];
-}
+/* The DOS-target copy primitives (ems_conv_read / ems_conv_write) are a
+ * hand-coded `rep movsw` + odd-tail `movsb` in ems_conv_asm.asm -- faster than a
+ * far byte loop on an 8088 and free of any C-runtime memcpy. Their byte-for-byte
+ * equivalence to the original loop (all lengths/alignments, no overrun) is
+ * locked by test_ems_conv.c. This translation unit keeps only the host
+ * simulation below; on the target it compiles to nothing. */
 
 #else /* ---- host simulation ---- */
 

@@ -180,6 +180,37 @@ size_t bd_synthesize_map(const board_descriptor_t *bd, unsigned char *buf,
     }
 }
 
+/* Direct-OUT fast path: the single-OUT families program a window with one
+ * `OUT DX, AL` -- consecutive boards with no per-map commit (Lo-tech, PicoMEM)
+ * and the high-offset family (Above Board, EMS-5150T). Computing the (port,
+ * value) here lets ems_board_map() drive the bank register directly on the
+ * target, skipping the JIT emit + indirect call on the hot 44h/50h map path.
+ * Returns 1 and fills port/val when eligible, else 0 (AST commit sequences,
+ * consecutive+commit, index/data -- those keep the full emitter). The bounds and
+ * encoding match synth_consecutive/synth_high_offset above byte-for-byte;
+ * test_ems_board.c asserts the two never diverge. */
+int bd_map_io(const board_descriptor_t *bd, unsigned char window, unsigned int page,
+              unsigned int *port, unsigned int *val)
+{
+    if (bd == 0)                     return 0;
+    if (window >= bd->window_count)  return 0;
+    if (page > bd->max_page)         return 0;
+
+    switch (bd->emitter) {
+    case EMIT_CONSECUTIVE:
+        if (bd->commit != COMMIT_NONE) return 0;     /* commit step needs the emitter */
+        *port = bd->io_base + window;
+        *val  = (page + bd->page_bias) & 0xFFu;
+        return 1;
+    case EMIT_HIGH_OFFSET:
+        *port = bd->io_base | ((unsigned int)window << 14);
+        *val  = (page | bd->attr_byte) & 0xFFu;
+        return 1;
+    default:
+        return 0;                                    /* AST / index-data: full emitter */
+    }
+}
+
 int bd_window_for_seg(const board_descriptor_t *bd, unsigned int seg)
 {
     switch (bd->emitter) {

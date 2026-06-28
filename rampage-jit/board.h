@@ -75,6 +75,13 @@ size_t bd_synthesize_map(const board_descriptor_t *bd, unsigned char *buf,
 /* Native window index for an absolute UMA segment, or -1 if unmappable. */
 int bd_window_for_seg(const board_descriptor_t *bd, unsigned int seg);
 
+/* Direct-OUT fast path for the single-OUT families (consecutive w/o commit,
+ * high-offset): fills port/val for one `OUT DX, AL` and returns 1, or 0 if the
+ * board needs the full emitter. Lets the hot map path skip the JIT round-trip;
+ * encoding matches bd_synthesize_map (verified in test_ems_board.c). */
+int bd_map_io(const board_descriptor_t *bd, unsigned char window, unsigned int page,
+              unsigned int *port, unsigned int *val);
+
 /*--- run-time board recognition (board_detect.c) ---------------------------*
  * The probe + selector live here, called from INIT (reclaimed init code) to
  * decide whether to provision EMS at all. All hardware access is through the
