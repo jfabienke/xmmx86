@@ -23,6 +23,9 @@
 ;   EB <rb0>     remap logical 0 -> window 0, read D000:0  (expect AA)
 ;   EC <rb1>     remap logical 1 -> window 0, read D000:0  (expect 55)
 ;   ED <stat>    AH=45h Deallocate handle        (00 ok)
+;   D0 <lo> D1 <hi>  largest free conv block in paragraphs (INT 21h 48h BX=FFFF)
+;                    -- emitted in BOTH scenarios; present-vs-absent delta = the
+;                       resident cost of the EMS blob (TSR footprint capture)
 ;   EF           done
 ;
 ; The EB/EC bank-switch read-back is the money shot: it proves the resident
@@ -197,6 +200,22 @@ start:
         EMIT
 
 .done:
+        ; --- runtime resident-footprint capture (BOTH scenarios reach here) ---
+        ; INT 21h 48h with BX=FFFF fails and returns BX = largest free block in
+        ; paragraphs (~free conventional). Card-present vs -absent delta = the
+        ; resident cost of the EMS blob. Framed D0 <lo> D1 <hi> (distinct markers).
+        mov     ah, 48h
+        mov     bx, 0FFFFh
+        int     21h
+        mov     [cs:v_free], bx
+        mov     al, 0D0h
+        EMIT
+        mov     al, [cs:v_free]
+        EMIT
+        mov     al, 0D1h
+        EMIT
+        mov     al, [cs:v_free+1]
+        EMIT
         MARK    0EFh
         mov     ax, 4C00h
         int     21h
@@ -210,3 +229,4 @@ v_total  dw 0
 v_handle dw 0
 v_rb0    db 0
 v_rb1    db 0
+v_free   dw 0
