@@ -186,7 +186,7 @@ HIGH=""
 [ "$1" = "LOADHIGH" ] && HIGH="-dLOADHIGH"
 [ -n "$LHTRACE" ] && HIGH="$HIGH -dLHTRACE"
 [ -n "$NASMEXTRA" ] && HIGH="$HIGH $NASMEXTRA"
-nasm -f obj -dENG_END0=$E0 -dENG_END1=$E1 -dENG_END2=$E2 $EMS_STUB $HIGH xmmx86.asm -o xmmx86.obj
+nasm -f obj -dENG_END0=$E0 -dENG_END1=$E1 -dENG_END2=$E2 $EMS_STUB $CACHE_STUB $HIGH xmmx86.asm -o xmmx86.obj
 wlink op quiet ORDER CLNAME CODE CLNAME ITEXT format raw bin name xmmx86.sys file xmmx86.obj
 
 echo "built xmmx86.sys ($(wc -c < xmmx86.sys) bytes)  mode=${1:-LOW}${EMS:+  EMS=on}"

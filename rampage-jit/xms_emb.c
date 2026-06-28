@@ -201,13 +201,16 @@ void cache_poke_c(unsigned long phys, unsigned int val)
 extern unsigned int (far *cseam_peek_fp)(unsigned long phys);
 extern void         (far *cseam_poke_fp)(unsigned long phys, unsigned int val);
 
-void cache_drive_seed(unsigned int cache_seg)
+void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off)
 {
     unsigned int        cfg_off;
     struct cache_cfg far *cfg;
     void (far *seed)(void);
 
-    cfg_off = *(unsigned int far *) MK_FP(cache_seg, CACHE_OFF_CFGPTR);
+    /* The blob was relocated for cache_off, so its published cfg pointer is
+     * already cache_off-relative and the entry jmps are PC-relative -- find both
+     * through cache_off. */
+    cfg_off = *(unsigned int far *) MK_FP(cache_seg, cache_off + CACHE_OFF_CFGPTR);
     cfg     = (struct cache_cfg far *) MK_FP(cache_seg, cfg_off);
 
     cfg->peek    = cseam_peek_fp;        /* borrowed-mover seam (built in asm)  */
@@ -216,7 +219,7 @@ void cache_drive_seed(unsigned int cache_seg)
     cfg->max_kb  = CACHE_MAX_KB;         /* search bound                        */
     cfg->size_kb = 0;
 
-    seed = (void (far *)(void)) MK_FP(cache_seg, CACHE_OFF_SEED);
+    seed = (void (far *)(void)) MK_FP(cache_seg, cache_off + CACHE_OFF_SEED);
     seed();                              /* blob probes the board's extent      */
 
     if (cfg->size_kb) xms_emb_add_slow(g_pool_end, cfg->size_kb);

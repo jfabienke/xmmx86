@@ -191,9 +191,10 @@ int xms_emb_add_slow(unsigned long base_kb, unsigned long size_kb);
 
 #if defined(XMM_CACHE)
 /* Driven once by xmmeng.asm on the first XMS call (g_xfer up) iff the stub placed
- * a caching blob. Wires the mover seam + window into the blob, far-calls its SEED
- * to size the board's slow extent, then registers it via xms_emb_add_slow. */
-void cache_drive_seed(unsigned int cache_seg);
+ * a caching blob (cache_seg:cache_off = its relocated base). Wires the mover seam
+ * + window into the blob, far-calls its SEED to size the board's slow extent,
+ * then registers it via xms_emb_add_slow. */
+void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off);
 #endif
 
 int xms_emb_query_free(unsigned long *largest_kb, unsigned long *total_kb);          /* 08h */
