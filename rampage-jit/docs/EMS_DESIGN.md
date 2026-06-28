@@ -5,12 +5,16 @@ handle/page manager (`ems_core.c`), INT 67h dispatcher (`ems_dispatch`), board-J
 (`ems_board.c`), INT 67h trampoline + EMMXXXX0 device (`ems67.asm`). Reports **EMS 4.0** with the
 detection-safe subset — 58h mappable array, 50h map-multiple, 4Eh page-map, 53h/54h names, 57h
 move/exchange (`ems_move.c`) — all over the `ems_conv` buffer seam. INIT seed logic
-(`ems_provider.c`) landed. **Build integration done**: `EMS=1 ./build_loadhigh.sh` links EMS into
-the tier-0 blob only and `-dEMS` names the header `EMMXXXX0` + hooks INT 67h via a fixed offset-8
-engine entry (`do_init`/`ems_wire`); tiers 1/2 unchanged; stub assembles with/without EMS. 171 EMS
-host checks + the tier-0 EMS build gate green; full INT 67h surface RBIL-conformant (§3a).
-Remaining: board recognition (slot_compat) to seed real pages, and on-hardware validation. Last
-updated: 2026-06-27 10:30 CEST._
+(`ems_provider.c`) and board recognition (`board_detect`, `slot_compat`/`bd_detect`) both landed.
+**Build integration done**: EMS is its **own** base-0 blob (`eng_ems.bin`/`reloc_ems.bin`, own
+DGROUP — *not* welded into the tier-0 XMS engine blob); `EMS=1 ./build_loadhigh.sh` builds it plus
+the low stub `-dEMS`, while tiers 1/2 and the tier-0 XMS engine blob carry no EMS code at all. The
+stub hooks INT 67h via the blob's fixed entry table (offset 0) and presents EMS only on tier 0 when
+a board is found, renaming the header `EMMXXXX0`→`XMSXXXX0` otherwise. 171 EMS host checks + the
+tier-0 EMS build gate green; full INT 67h surface RBIL-conformant (§3a). **Validated on 86Box**
+(2026-06-28, glabios 8088 + `ems5150` card): card-present → EMM live, EMS 4.0, D000/128-page, with a
+byte-verified board-JIT bank-switch; card-absent → blob reclaimed, header `XMSXXXX0`, XMS intact
+(§4). Remaining: accurate RAM-probe page sizing. Last updated: 2026-06-28 08:45 CEST._
 
 A LIM EMS (INT 67h / EMM) provider for XMMx86, **scoped to the 8088/8086 (tier 0)**, reusing
 the existing board bank-switch JIT, the UMA scan, and the device-driver framework. Companion
@@ -185,26 +189,75 @@ UMA scan; software-configurable boards get their frame register programmed there
 boards have the frame honoured with a conflict advisory (the recognize→configure ladder from
 `ISA_BOARD_MEMORY.md`).
 
-**Build integration.** EMS is tier-0-only and opt-in at build: `EMS=1 ./build_loadhigh.sh` adds
-the EMS objects (`ems_core`/`ems_move`/`ems_conv`/`ems_board`/`ems_provider` + `ems67`) to the
-**tier-0 blob only** and builds the tier-0 engine + the low stub `-dEMS`; tiers 1/2 are untouched,
-so their blobs do not grow. All tier-0 EMS inputs compile/assemble clean under the build flags
-(host-gated in `host_test.sh`); the stub assembles with and without `-dEMS`.
+**Build integration — a separate blob.** EMS is built as its **own** base-0 raw-bin blob
+(`eng_ems.bin` + `reloc_ems.bin`) with its **own DGROUP** — it is *not* welded into the tier-0 XMS
+engine blob. Why: Open Watcom keeps near data/BSS in DGROUP, so the EMS data/BSS cannot be
+tail-ordered out of the XMS engine's DGROUP; only an independent DGROUP reclaims fully (so the
+~6.6 KB stored / ~9.5 KB resident-equivalent reclaims cleanly when there is no board). The blob's
+objects: `ems_core`, `ems_move`, `ems_conv`, `ems_board`, `ems_provider`, `board`, `jit`,
+`board_detect`, `ck_io`, plus `ems67.asm` and `ems_head.asm`. `EMS=1 ./build_loadhigh.sh` builds
+this separate blob and the low stub `-dEMS`; tiers 1/2 and the tier-0 XMS engine blob are
+**unchanged** and carry no EMS code at all now. Measured: DGROUP `0x2978`, 6662 stored bytes. EMS
+is optional at **three** independent gates — build (`EMS=1`), tier (tier-0 only), and **board** (a
+recognized board present at INIT); all three must hold for EMS to be presented.
 
-**Resident presentation (the clean design).** Because XMS is detected via **INT 2Fh 4300h**, never
-its device name, a `-dEMS` build simply names the single driver header **`EMMXXXX0`** and hooks
-INT 67h to a stub trampoline (`ems_entry_tramp`) that far-jmps to the engine's fixed EMS entry
-(`xmmeng.asm` offset **8**, right after the boot header → `int67_handler`). That makes the
-canonical EMS probe (INT 67h vector → name at `[seg:000Ah]`) succeed **with no device chaining and
-no link-map offset extraction** — the one header serves both managers. `do_init` records the CPU
-tier and, on tier 0, calls `ems_wire` once the engine is placed (both the UMB-high and low-copydown
-paths) to point `ems_eng` at `engine:8` and install the vector.
+**Entry ABI (mirrors `xmmeng.asm`'s `eng_base`).** `ems_head.asm` is linked **first** so its entry
+table sits at the blob base. Two fixed entries:
+- offset **0** (`EMS_OFF_INT67`) — the INT 67h trampoline target: lazy seed-on-first-call (zero the
+  blob BSS, call `ems_autostart(0)` once, preserving client regs) then fall through to
+  `int67_handler`.
+- offset **3** (`EMS_OFF_DETECT`) — the INIT detect entry: the stub far-calls it; it runs
+  `bd_detect(0)` on the blob's private stack (no manager state touched) and returns AX = board
+  pointer (0 = none).
 
-**Still pending.** (1) **Board recognition** (`slot_compat`): until it lands and calls
-`ems_provider_init(bd, frame, pages)` (engine-side, lazily on first INT 67h), the manager is present
-but reports **0 pages** — "EMS present, no expanded memory", a safe interim. (2) **On-hardware
-validation** of the `-dEMS` driver in 86Box. The seed logic itself is host-tested
-(`test_ems_provider.c`).
+`jmp strict near` forces the 3-byte `E9` form (NASM optimizes a plain forward `jmp near` to a
+2-byte `EB` short jump), keeping these offsets deterministic.
+
+**Resident presentation — the stub owns it** (`xmmx86.asm`, resident `_TEXT`). `do_init` records
+the CPU tier; `ems_present` runs **only on tier 0**. It places the EMS blob right after the placed
+XMS engine (LOW path: relocate + copy-down via `ems_reloc_copy`; UMB-high path: in the UMB, having
+reserved `EMS_PARA` in the `uma_find` sizing), then far-calls the blob's DETECT entry (offset 3):
+- **Board found (AX≠0):** set `ems_eng` = blob:`EMS_OFF_INT67`, hook INT 67h to a resident
+  trampoline that `jmp far [cs:ems_eng]`, set `ems_kept=1`, keep the device header named
+  `EMMXXXX0`. Resident-end includes the blob.
+- **No board:** leave INT 67h unhooked, do **not** make the blob resident (the ~6.6 KB is
+  reclaimed), and rename the device header `EMMXXXX0`→`XMSXXXX0` (patch `[cs:header+0Ah]='X'`,
+  `[cs:header+0Ch]='S'`). The canonical EMS probe (INT 67h vector → name at `[seg:000Ah]`) then
+  does **not** find an EMM; the one header serves XMS only.
+
+Because XMS is detected via **INT 2Fh 4300h** (never a device name), one header cleanly serves both
+managers — **no device chaining and no link-map offset extraction**.
+
+**Board recognition — done.** `slot_compat_t {BUS8, BUS16_FALLBACK, BUS16_ONLY}` per descriptor;
+`bd_slot_eligible` (tier-0 declines `BUS16_ONLY`); `bd_probe` (non-destructive window-0 round-trip
+through the `io_read/write_byte` seam, gated on a descriptor `readable` flag); `bd_detect` walks a
+candidate table (`ems5150t`, `lotech_2mb`, `picomem_ems`, `above_board_plus8`, `above_board_plus`,
+`ast_rampage286`). `ems_autostart(tier)` = `bd_detect` then `ems_provider_init(bd, frame,
+autosize_pages(bd))`, run lazily on the first INT 67h call. Caveat: write-only boards (the real
+Lo-tech) and the AST family cannot be round-trip-probed (they need a memory-based probe — a noted
+TODO), so `bd_probe` only confirms `readable` boards.
+
+**Validated on 86Box (2026-06-28 08:45 CEST).** The `-dEMS` resident driver was exercised on the
+**glabios 8088** profile (tier 0, MS-DOS 6.22, 720 KB floppy) against 86Box's **`ems5150`** card
+(Micro Mainframe EMS-5150(T)) at base `0x208` / fixed `D000` frame / 2 MB, through a tiny INT 67h
+client (`emsprobe.com`; postcard → stderr `[POST80]`). Both conditional paths pass end-to-end:
+
+- **Card present:** EMM detected (`EMMXXXX0` at the INT 67h vector), Get Version → **`0x40` (EMS
+  4.0)**, Get Frame Segment → **`D000`**, Get Page Count → **128 pages (2 MB)**, Allocate / Map /
+  Deallocate all status `00`, and — the decisive check — a **bank-switch read-back**: map logical
+  page 0 → window 0, write `AA`; map page 1, write `55`; remap page 0 reads back **`AA`**, remap
+  page 1 reads back **`55`**. That exercises the whole resident path: INT 67h → `ems_dispatch` →
+  `ems_provider` → board JIT → the live `ems5150` page register → physical RAM swapped under the
+  `D000` window. (Postcard stream: `E0 01 E1 80 E2 00 E3 40 E4 00 E5 D0 E6 80 E7 00 E8 00 E9 00 EA
+  00 EB AA EC 55 ED 00 EF`.)
+- **Card absent:** no board found at INIT → the EMS blob is reclaimed, INT 67h left unhooked, the
+  header renamed `EMMXXXX0`→`XMSXXXX0`; the client sees **no EMM** (INT 67h vector segment name is
+  not `EMMXXXX0`) yet **XMS is still live** (INT 2Fh 4300h → `AL=80`). Stream: `E0 00 E1 80 EF`. One
+  driver, EMS presented only when a board is there.
+
+**Still pending.** **Accurate RAM-probe page sizing** — the seed currently uses the descriptor's
+declared capacity via `autosize_pages`, not a measured probe. (The UMB-high + EMS placement path
+shares the same free-UMA hardware gate as #67/#73 and is unexercised on a CPU for the same reason.)
 
 ---
 
