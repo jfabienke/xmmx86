@@ -65,6 +65,44 @@ static void check_fastpath(const char *what, const board_descriptor_t *bd,
     }
 }
 
+/* Assert the backend's last-emitted primitive == bd_synthesize_unmap(bd, native).
+ * Proves the manager actually drove the board to disable the window (the fix for
+ * the unmap / restore-of-NIL divergence) and emitted the unmap_value write. */
+static void check_emits_unmap(const char *what, const board_descriptor_t *bd,
+                              unsigned int native_window)
+{
+    unsigned char expect[64];
+    const unsigned char *got;
+    unsigned int glen = 0, elen;
+
+    elen = (unsigned int)bd_synthesize_unmap(bd, expect, (unsigned char)native_window);
+    got  = ems_board_last(&glen);
+    check(what, elen != 0 && glen == elen && memcmp(got, expect, elen) == 0);
+}
+
+/* Fast-path unmap equivalence: when the unmap emitter is a single OUT of
+ * unmap_value (10 bytes), bd_unmap_io must be eligible and return the SAME
+ * (port, unmap_value); otherwise it must decline. Mirrors check_fastpath. */
+static void check_unmap_fastpath(const char *what, const board_descriptor_t *bd,
+                                 unsigned int window)
+{
+    unsigned char buf[64];
+    unsigned int  elen, port = 0, val = 0;
+    int           elig;
+
+    elen = (unsigned int)bd_synthesize_unmap(bd, buf, (unsigned char)window);
+    elig = bd_unmap_io(bd, (unsigned char)window, &port, &val);
+
+    if (elen == 10u && buf[0] == 0x9Cu && buf[1] == 0xFAu && buf[2] == 0xBAu &&
+        buf[5] == 0xB0u && buf[7] == 0xEEu) {
+        unsigned int eport = (unsigned int)(buf[3] | (buf[4] << 8));
+        unsigned int eval  = buf[6];
+        check(what, elig == 1 && port == eport && val == eval);
+    } else {
+        check(what, elig == 0);   /* needs the full emitter -> must decline */
+    }
+}
+
 int main(void)
 {
     unsigned int total, avail, h, pages;
@@ -139,6 +177,56 @@ int main(void)
     /* out-of-range window/page -> decline (matches emitter returning 0) */
     check_fastpath("fast: lotech W4 out-of-range declines",        &board_lotech_2mb,     4u, 0u);
     check_fastpath("fast: ems5150 P128 out-of-range declines",     &board_ems5150t,       0u, 128u);
+
+    /*------------------------------------------------------------------*
+     * unmap drives the board (was a manager/hardware divergence). Unmap is a
+     * 4.0 API (50h) plus the restore paths (48h/4Eh/57h); each must emit the
+     * descriptor's unmap_value, not just poke g_window. 44h stays a pure 3.2
+     * map -- logical 0FFFFh is an out-of-range logical page, NOT an unmap (that
+     * would leak 4.0 unmap through a 3.2 function exposed in lean mode).
+     *------------------------------------------------------------------*/
+    ems_board_install(&board_lotech_2mb, 0xE000u, 1000u);   /* base window 0 */
+    ems_init();
+    ems_alloc(4u, &h);
+    check("lotech: map L0->W0 (setup)", ems_map_page(h, 0u, 0u) == EMS_OK);
+    check("lotech: 44h logical 0FFFFh -> LOG_RANGE (no unmap via 44h)",
+          ems_map_page(h, EMS_PAGE_UNMAP, 0u) == EMS_ERR_LOG_RANGE);
+
+    {
+        unsigned int pr[2];
+        pr[0] = EMS_PAGE_UNMAP; pr[1] = 2u;                 /* 50h: unmap window 2 */
+        check("lotech: 50h unmap W2 ok", ems_map_multi(h, 1u, pr, 0) == EMS_OK);
+        check_emits_unmap("lotech: 50h unmap emits OUT unmap_value(W2)", &board_lotech_2mb, 2u);
+    }
+
+    {   /* restore an all-unmapped snapshot over a fully-mapped frame: every
+         * window must be physically disabled (last emitted primitive = W3). */
+        unsigned int snap[EMS_PHYS_PAGES], w2;
+        for (w2 = 0; w2 < EMS_PHYS_PAGES; w2++) {
+            ems_map_page(h, w2, (unsigned char) w2);        /* map W0..W3 */
+            snap[w2] = EMS_NIL;                             /* snapshot: all unmapped */
+        }
+        check("lotech: phys_restore(all-NIL) ok", ems_phys_restore(snap) == EMS_OK);
+        check_emits_unmap("lotech: restore-of-NIL disables the window", &board_lotech_2mb, 3u);
+    }
+
+    /* high-offset board: 50h unmap clears the enable bit (unmap_value 0x00) */
+    ems_board_install(&board_ems5150t, 0xD000u, 128u);      /* base window 0 */
+    ems_init();
+    ems_alloc(4u, &h);
+    {
+        unsigned int pr[2];
+        pr[0] = EMS_PAGE_UNMAP; pr[1] = 0u;                 /* 50h: unmap window 0 */
+        check("ems5150: 50h unmap W0 ok", ems_map_multi(h, 1u, pr, 0) == EMS_OK);
+        check_emits_unmap("ems5150: 50h unmap emits OUT 0x00(W0)", &board_ems5150t, 0u);
+    }
+
+    /* direct-outp fast path for unmap: bd_unmap_io == bd_synthesize_unmap, or decline */
+    check_unmap_fastpath("fast-unmap: lotech consecutive(W0)",  &board_lotech_2mb,      0u);
+    check_unmap_fastpath("fast-unmap: ems5150 high-offset(W0)", &board_ems5150t,        0u);
+    check_unmap_fastpath("fast-unmap: ems5150 high-offset(W3)", &board_ems5150t,        3u);
+    check_unmap_fastpath("fast-unmap: AST declines",            &board_ast_rampage286,  0u);
+    check_unmap_fastpath("fast-unmap: lotech W4 out-of-range",  &board_lotech_2mb,      4u);
 
     printf("\n--------------------------------------------\n");
     printf("EMS board-JIT backend tests: %d passed, %d failed\n", g_pass, g_fail);

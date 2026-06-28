@@ -170,12 +170,35 @@ unsigned char ems_alloc(unsigned int pages, unsigned int *handle)
 }
 
 /*============================================================================
- * fn 44h - Map Handle Page (logical page of handle -> physical window)
+ * program one physical window and record it (internal physical-unmap helper)
+ *
+ * board == EMS_NIL disables the window: the backend writes the descriptor's
+ * unmap_value so the hardware tracks the manager's map. Without driving the
+ * backend on unmap, the manager could mark a window unmapped while the borrowed
+ * page stayed physically live -- the divergence the 50h unmap and the restore
+ * paths (48h/4Eh/57h) all hit. The client-facing unmap sentinel (EMS_PAGE_UNMAP)
+ * is a 4.0-only API reached through 50h, NOT through 44h (see ems_map_page).
+ *============================================================================*/
+static unsigned char window_set(unsigned int board, unsigned char window)
+{
+    unsigned char rc = EMS_OK;
+    if (g_backend != 0)
+        rc = g_backend(board, window);     /* EMS_NIL => backend unmaps */
+    if (rc != EMS_OK) return rc;
+    g_window[window] = board;
+    return EMS_OK;
+}
+
+/*============================================================================
+ * fn 44h - Map Handle Page (logical page of handle -> physical window).
+ * 44h is a 3.2 function with no unmap sentinel: a logical of 0FFFFh is just an
+ * out-of-range logical page (LOG_RANGE). The 4.0 unmap API is 50h /
+ * EMS_PAGE_UNMAP -- routing unmap through 44h would leak 4.0 behavior into lean
+ * 3.2 mode, where 44h is exposed but the 4.0 functions are gated off.
  *============================================================================*/
 unsigned char ems_map_page(unsigned int handle, unsigned int logical, unsigned char window)
 {
     unsigned int board;
-    unsigned char rc;
 
     if (!handle_ok(handle))            return EMS_ERR_INVALID_HANDLE;
     if (window >= EMS_PHYS_PAGES)      return EMS_ERR_PHYS_RANGE;
@@ -185,11 +208,7 @@ unsigned char ems_map_page(unsigned int handle, unsigned int logical, unsigned c
     board = nth_board_page(g_handle[handle].first, logical);
     if (board == EMS_NIL)              return EMS_ERR_INTERNAL;
 
-    rc = g_backend(board, window);
-    if (rc != EMS_OK)                  return rc;
-
-    g_window[window] = board;
-    return EMS_OK;
+    return window_set(board, window);
 }
 
 /*============================================================================
@@ -247,19 +266,15 @@ unsigned char ems_save_map(unsigned int handle)
  *============================================================================*/
 unsigned char ems_restore_map(unsigned int handle)
 {
-    unsigned int w, board;
+    unsigned int w;
     unsigned char rc;
 
     if (!handle_ok(handle))      return EMS_ERR_INVALID_HANDLE;
     if (!g_handle[handle].saved) return EMS_ERR_RESTORE_NONE;
 
     for (w = 0; w < EMS_PHYS_PAGES; w++) {
-        board = g_handle[handle].save[w];
-        if (board != EMS_NIL && g_backend != 0) {
-            rc = g_backend(board, (unsigned char) w);
-            if (rc != EMS_OK) return rc;
-        }
-        g_window[w] = board;
+        rc = window_set(g_handle[handle].save[w], (unsigned char) w);  /* EMS_NIL => unmap */
+        if (rc != EMS_OK) return rc;
     }
     g_handle[handle].saved = 0;
     return EMS_OK;
@@ -425,11 +440,8 @@ unsigned char ems_phys_restore(const unsigned int pages[EMS_PHYS_PAGES])
     unsigned int w;
     unsigned char rc;
     for (w = 0; w < EMS_PHYS_PAGES; w++) {
-        if (pages[w] != EMS_NIL && g_backend != 0) {
-            rc = g_backend(pages[w], (unsigned char) w);
-            if (rc != EMS_OK) return rc;
-        }
-        g_window[w] = pages[w];
+        rc = window_set(pages[w], (unsigned char) w);   /* EMS_NIL => unmap */
+        if (rc != EMS_OK) return rc;
     }
     return EMS_OK;
 }
@@ -471,12 +483,14 @@ unsigned char ems_map_multi(unsigned int handle, unsigned int count,
         }
         if (window >= EMS_PHYS_PAGES) return EMS_ERR_PHYS_RANGE;
 
-        if (logical == EMS_PAGE_UNMAP) {
-            g_window[window] = EMS_NIL;                       /* unmap window */
-        } else {
+        /* 50h is the 4.0 unmap API: logical==EMS_PAGE_UNMAP physically disables
+         * the window via the internal helper (drives the backend to write
+         * unmap_value, not a bare g_window poke); else map via the 44h path. */
+        if (logical == EMS_PAGE_UNMAP)
+            rc = window_set(EMS_NIL, (unsigned char) window);
+        else
             rc = ems_map_page(handle, logical, (unsigned char) window);
-            if (rc != EMS_OK) return rc;
-        }
+        if (rc != EMS_OK) return rc;
     }
     return EMS_OK;
 }

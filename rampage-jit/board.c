@@ -211,6 +211,79 @@ int bd_map_io(const board_descriptor_t *bd, unsigned char window, unsigned int p
     }
 }
 
+/*--- Unmap emitter ---------------------------------------------------------*
+ * Physically disable a window by writing the descriptor's unmap_value to its
+ * bank port -- the manager must call this when a window goes to EMS_NIL, else
+ * the borrowed page stays mapped while the manager records "unmapped". Same
+ * port computation as the map emitters; the value is unmap_value (0xFF on the
+ * clones, 0x00 = enable-bit-clear on the high-offset family) instead of
+ * (page|attr). A consecutive board that commits per map re-issues the commit so
+ * the disable takes effect. IF-preserving, near RET. Returns bytes written, or
+ * 0 for window-out-of-range / an unsupported family. AST/index-data unmap is
+ * not emitted here -- AST is BUS16_ONLY (never a tier-0 backend) and disables
+ * through its control bank, not a unmap_value write.                          */
+size_t bd_synthesize_unmap(const board_descriptor_t *bd, unsigned char *buf,
+                           unsigned char window)
+{
+    size_t       p = 0;
+    unsigned int port;
+
+    if (window >= bd->window_count) return 0;
+
+    switch (bd->emitter) {
+    case EMIT_CONSECUTIVE: port = bd->io_base + window;                       break;
+    case EMIT_HIGH_OFFSET: port = bd->io_base | ((unsigned int)window << 14); break;
+    default:               return 0;   /* AST / index-data: not emitted here  */
+    }
+
+    buf[p++] = 0x9C;                                /* PUSHF               */
+    buf[p++] = 0xFA;                                /* CLI                 */
+    buf[p++] = 0xBA;                                /* MOV DX, port        */
+    buf[p++] = (unsigned char)(port & 0xFF);
+    buf[p++] = (unsigned char)((port >> 8) & 0xFF);
+    buf[p++] = 0xB0;                                /* MOV AL, unmap_value */
+    buf[p++] = bd->unmap_value;
+    buf[p++] = 0xEE;                                /* OUT DX, AL          */
+
+    if (bd->emitter == EMIT_CONSECUTIVE && bd->commit == COMMIT_PER_MAP) {
+        buf[p++] = 0xBA;                            /* MOV DX, commit_port */
+        buf[p++] = (unsigned char)(bd->commit_port & 0xFF);
+        buf[p++] = (unsigned char)((bd->commit_port >> 8) & 0xFF);
+        buf[p++] = 0xB0; buf[p++] = 0x01;           /* MOV AL, 1           */
+        buf[p++] = 0xEE;                            /* OUT DX, AL          */
+    }
+
+    buf[p++] = 0x9D;                                /* POPF                */
+    buf[p++] = 0xC3;                                /* RET                 */
+    return p;
+}
+
+/* Direct-OUT fast path for unmap: the single-OUT families disable a window with
+ * one OUT of unmap_value. Mirrors bd_map_io's eligibility (consecutive w/o
+ * commit, high-offset); fills port/val and returns 1, else 0 (commit/AST/index
+ * keep the full emitter). Encoding matches bd_synthesize_unmap byte-for-byte
+ * (test_ems_board.c asserts the two never diverge). */
+int bd_unmap_io(const board_descriptor_t *bd, unsigned char window,
+                unsigned int *port, unsigned int *val)
+{
+    if (bd == 0)                     return 0;
+    if (window >= bd->window_count)  return 0;
+
+    switch (bd->emitter) {
+    case EMIT_CONSECUTIVE:
+        if (bd->commit != COMMIT_NONE) return 0;     /* commit step needs the emitter */
+        *port = bd->io_base + window;
+        *val  = bd->unmap_value;
+        return 1;
+    case EMIT_HIGH_OFFSET:
+        *port = bd->io_base | ((unsigned int)window << 14);
+        *val  = bd->unmap_value;
+        return 1;
+    default:
+        return 0;                                    /* AST / index-data: full emitter */
+    }
+}
+
 int bd_window_for_seg(const board_descriptor_t *bd, unsigned int seg)
 {
     switch (bd->emitter) {

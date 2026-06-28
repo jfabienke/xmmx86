@@ -82,6 +82,17 @@ int bd_window_for_seg(const board_descriptor_t *bd, unsigned int seg);
 int bd_map_io(const board_descriptor_t *bd, unsigned char window, unsigned int page,
               unsigned int *port, unsigned int *val);
 
+/* Disable a window: write the descriptor's unmap_value to its bank port. The
+ * manager calls this whenever a window goes to EMS_NIL (unmap / restore of an
+ * originally-unmapped window) so the hardware tracks the manager's map state.
+ * bd_synthesize_unmap emits the IF-preserving primitive (0 if out-of-range or an
+ * unsupported family); bd_unmap_io is the single-OUT fast-path twin (1 + port/val
+ * when eligible, else 0). Encodings match (verified in test_ems_board.c). */
+size_t bd_synthesize_unmap(const board_descriptor_t *bd, unsigned char *buf,
+                           unsigned char window);
+int bd_unmap_io(const board_descriptor_t *bd, unsigned char window,
+                unsigned int *port, unsigned int *val);
+
 /*--- run-time board recognition (board_detect.c) ---------------------------*
  * The probe + selector live here, called from INIT (reclaimed init code) to
  * decide whether to provision EMS at all. All hardware access is through the

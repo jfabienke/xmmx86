@@ -134,7 +134,13 @@ rm -f "$TBD"
 echo
 echo "### tier-0 EMS build inputs (compile + -dEMS assemble) ###"
 EMSBOK=1
-for f in ems_core ems_move ems_conv ems_board ems_provider board jit board_detect bd_io; do
+# Mirror build_loadhigh.sh's EMS object set exactly. ems_conv is deliberately NOT
+# in this C list: it is target-implemented in asm (ems_conv_asm.asm, checked in
+# the assemble block below) -- its C file holds only the host simulation and
+# compiles to no target code under Watcom, so listing it here would misrepresent
+# the target object set. (ems_conv.c's host sim is still exercised by the
+# ems_conv equivalence + ems_provider tests above.)
+for f in ems_core ems_move ems_board ems_provider board jit board_detect bd_io; do
     if "$CC" -Wall -Wextra -std=c89 -DXMM_TIER=0 -c "$f.c" -o "/tmp/rampage_$f.t0.o" 2>"/tmp/rampage_$f.err"; then
         echo "  $f.c: OK"
     else
