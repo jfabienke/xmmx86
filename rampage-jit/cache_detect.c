@@ -43,15 +43,7 @@ unsigned long cache_probe_extent(unsigned long base_kb, unsigned long max_kb)
     return i * CACHE_STEP_KB;                          /* contiguous KB from base_kb */
 }
 
-/*--- target memory seam: the CPU-dispatched >1 MB mover ---------------------*/
-#if defined(__WATCOMC__)
-#include "dma.h"   /* xmem_read16 / xmem_write16 */
-unsigned int cache_mem_read16(unsigned long phys)
-{
-    return (unsigned int) xmem_read16((uint32_t) phys);
-}
-void cache_mem_write16(unsigned long phys, unsigned int val)
-{
-    xmem_write16((uint32_t) phys, (uint16_t) val);
-}
-#endif
+/* The cache_mem_* seam is supplied by the link context: test_cache_detect.c
+ * injects a bounded board model; cache_seam.c (target) borrows the resident XMS
+ * engine's word-mover. cache_detect.c itself stays pure algorithm so it links
+ * unchanged into both. */
