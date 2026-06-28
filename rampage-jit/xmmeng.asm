@@ -304,7 +304,9 @@ cache_peek_thunk_:                      ; far unsigned int(unsigned long phys)
         cli
         push    cs
         pop     ss
-        mov     sp, cseam_stack_top
+        mov     sp, drv_stack+768       ; reuse the idle drv_stack: thunk takes the
+                                        ; bottom 768, leaving the top 256 for the
+                                        ; suspended cache_drive_seed frame (~60 B)
         push    cs
         pop     ds
         sti
@@ -323,7 +325,9 @@ cache_poke_thunk_:                      ; far void(unsigned long phys, unsigned 
         cli
         push    cs
         pop     ss
-        mov     sp, cseam_stack_top
+        mov     sp, drv_stack+768       ; reuse the idle drv_stack: thunk takes the
+                                        ; bottom 768, leaving the top 256 for the
+                                        ; suspended cache_drive_seed frame (~60 B)
         push    cs
         pop     ds
         sti
@@ -364,6 +368,4 @@ _cseam_poke_fp: resd 1                  ; runtime far ptr to cache_poke_thunk
 cseam_ss:       resw 1                  ; blob SS:SP:DS saved across the mover thunks
 cseam_sp:       resw 1
 cseam_ds:       resw 1
-cseam_stack:    resb 512                ; private engine stack for the word bounce
-cseam_stack_top:
 %endif
