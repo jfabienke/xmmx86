@@ -134,7 +134,7 @@ int xms_emb_init(unsigned long base_kb, unsigned long size_kb, unsigned int num_
 #pragma code_seg ("_TEXT", "CODE")
 #endif
 
-#if !defined(__WATCOMC__)
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
 /* Register an ISA RAM board as a slower XMS extent above the fast motherboard
  * pool (RAM-board caching, ISA_BOARD_MEMORY.md §6). The board's linear base must
  * lie at/above the fast pool end -- a hole between them is fine (the doc's
@@ -143,13 +143,12 @@ int xms_emb_init(unsigned long base_kb, unsigned long size_kb, unsigned int num_
  * motherboard RAM, so the existing first-fit serves the fast extent first and
  * spills to the board, and the existing mover reaches the board (linear).
  *
- * Residency: this is HOST-TEST SCAFFOLDING only (proves the resident allocator
- * handles a slow extent end-to-end). On the target the injection comes from the
- * SEPARATE, board-conditional caching blob -- never linked into the XMS engine
- * -- so a board-less machine carries ZERO caching code (Watcom keeps near
- * data/BSS in DGROUP, which cannot be tail-reclaimed from the engine; only an
- * independent blob reclaims cleanly, exactly as for the EMS provider). Returns
- * 1, or 0 if the base overlaps the fast pool or the free list is full. */
+ * Residency: this is the registration primitive the caching hook calls (target,
+ * gated XMM_CACHE) and host-test scaffolding (proves the resident allocator
+ * handles a slow extent end-to-end). The substantial caching logic -- recognize,
+ * probe -- stays in the SEPARATE, board-conditional blob (never linked into the
+ * engine), so a board-less machine carries only the minimal hook below, not the
+ * module. Returns 1, or 0 if the base overlaps the fast pool or the list is full. */
 int xms_emb_add_slow(unsigned long base_kb, unsigned long size_kb)
 {
     if (size_kb == 0)             return 1;          /* nothing to add */
@@ -159,6 +158,68 @@ int xms_emb_add_slow(unsigned long base_kb, unsigned long size_kb)
     extent_free(base_kb, size_kb);                   /* insert as a free extent */
     if (base_kb + size_kb > g_pool_end) g_pool_end = base_kb + size_kb;
     return 1;
+}
+#endif
+
+#if defined(XMM_CACHE)
+/*--- the minimal resident hook that drives the board-conditional caching blob --*
+ * Engine-side seam for RAM-board caching. The substantial logic (recognize +
+ * probe) lives in the separate blob the stub places only when a board is found;
+ * a board-less machine pays only what is below. cache_drive_seed runs once, from
+ * xmmeng.asm on the first XMS call, iff the stub placed a blob (boot_cache_seg
+ * != 0). It runs in engine context (SS=DS=CS=engine) AFTER g_xfer is up. */
+#include <dos.h>                         /* MK_FP / FP_SEG / FP_OFF */
+#include "cache_abi.h"
+
+#define CACHE_MAX_KB  8192UL             /* search bound above the fast pool (KB) */
+
+/* The blob calls these back through cfg->peek/poke via the stack-switching far
+ * thunks in xmmeng.asm, which enter here with engine SS=DS=CS. They bounce one
+ * word through the resident mover, exactly as xmem_read16/write16 do (xmem.c is
+ * not linked into the engine). A single DGROUP scratch word suffices -- the
+ * probe is single-threaded and INIT-time. */
+static unsigned char cseam_b2[2];
+static unsigned long cseam_lin(const void __far *p)
+{
+    return ((unsigned long) FP_SEG(p) << 4) + (unsigned long) FP_OFF(p);
+}
+unsigned int cache_peek_c(unsigned long phys)
+{
+    g_xfer_copy_lin(cseam_lin(cseam_b2), phys, 2UL);
+    return (unsigned int)(cseam_b2[0] | ((unsigned int) cseam_b2[1] << 8));
+}
+void cache_poke_c(unsigned long phys, unsigned int val)
+{
+    cseam_b2[0] = (unsigned char)(val & 0xFF);
+    cseam_b2[1] = (unsigned char)(val >> 8);
+    g_xfer_copy_lin(phys, cseam_lin(cseam_b2), 2UL);
+}
+
+/* Seam far pointers to the cache_peek/poke_thunk asm thunks, BUILT AT RUNTIME in
+ * xmmeng.asm: the engine's placement segment (CS) is unknown at link time, so a
+ * compile-time far pointer to the thunks is an invalid flat-model relocation. */
+extern unsigned int (far *cseam_peek_fp)(unsigned long phys);
+extern void         (far *cseam_poke_fp)(unsigned long phys, unsigned int val);
+
+void cache_drive_seed(unsigned int cache_seg)
+{
+    unsigned int        cfg_off;
+    struct cache_cfg far *cfg;
+    void (far *seed)(void);
+
+    cfg_off = *(unsigned int far *) MK_FP(cache_seg, CACHE_OFF_CFGPTR);
+    cfg     = (struct cache_cfg far *) MK_FP(cache_seg, cfg_off);
+
+    cfg->peek    = cseam_peek_fp;        /* borrowed-mover seam (built in asm)  */
+    cfg->poke    = cseam_poke_fp;
+    cfg->base_kb = g_pool_end;           /* board sits above the fast pool      */
+    cfg->max_kb  = CACHE_MAX_KB;         /* search bound                        */
+    cfg->size_kb = 0;
+
+    seed = (void (far *)(void)) MK_FP(cache_seg, CACHE_OFF_SEED);
+    seed();                              /* blob probes the board's extent      */
+
+    if (cfg->size_kb) xms_emb_add_slow(g_pool_end, cfg->size_kb);
 }
 #endif
 
