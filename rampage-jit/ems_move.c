@@ -16,6 +16,10 @@
 
 #include "ems.h"
 
+/* The whole 57h mover is 4.0-only: place it in CODE40 so the stub can reclaim
+ * it at INIT in lean 3.2 mode (see ems_core.c / docs/EMS_DESIGN.md). */
+#pragma code_seg ( "EMS40_TEXT", "CODE40" )
+
 /*--- a running operand cursor ----------------------------------------------*/
 typedef struct {
     unsigned char type;    /* EMS_MEM_CONVENTIONAL | EMS_MEM_EXPANDED       */

@@ -30,6 +30,9 @@ int          ems_provider_init(const board_descriptor_t *bd, unsigned int frame_
 /* INIT one-shot: recognize a slot-eligible board for `tier` (bd_detect) and seed
  * the provider over it. Returns 1 if EMS came up, 0 if no board / seed failed. */
 int          ems_autostart(int tier);
+/* INIT detect-probe: recognize a board and auto-pick the EMS API level from its
+ * capacity (sets g_ems_level). Returns 0x40 (full 4.0) / 0x32 (lean 3.2) / 0 (none). */
+int          ems_detect_level(int tier);
 int          ems_provider_active(void);
 unsigned int ems_provider_frame(void);
 

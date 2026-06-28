@@ -31,7 +31,7 @@
         segment _TEXT
 
         extern int67_handler            ; ems67.asm  - INT 67h dispatcher
-        extern bd_detect_               ; board_detect.c - int bd_detect(int tier)
+        extern ems_detect_level_        ; ems_provider.c - int ems_detect_level(int tier)
         extern ems_autostart_           ; ems_provider.c - int ems_autostart(int tier)
         extern _edata                   ; start of EMS blob BSS
         extern _end                     ; end   of EMS blob BSS
@@ -105,10 +105,12 @@ ems_int67_entry:
         jmp     int67_handler           ; now dispatch this call (regs intact)
 
 ;----------------------------------------------------------------------------
-; ems_detect_thunk: the stub far-calls this at INIT to decide keep vs reclaim.
-; Runs bd_detect on the blob's private stack (no manager state touched) and
-; returns AX != 0 iff a slot-eligible board answered. DS/ES are left = blob seg
-; (the caller restores its own).
+; ems_detect_thunk: the stub far-calls this at INIT to decide keep vs reclaim
+; AND which API level to keep. Runs ems_detect_level on the blob's private stack
+; (no manager state touched): it recognizes a board and auto-picks the EMS level
+; from the board's capacity, setting g_ems_level. Returns AX = 0 (no board), or
+; the level (0x40 full 4.0 / 0x32 lean 3.2) -- the stub keeps the CODE40 4.0-tail
+; resident only for 0x40. DS/ES are left = blob seg (the caller restores its own).
 ;----------------------------------------------------------------------------
 ems_detect_thunk:
         mov     [cs:ems_isave_ss], ss
@@ -120,13 +122,13 @@ ems_detect_thunk:
         sti
         mov     ds, ax
         mov     es, ax
-        xor     ax, ax                  ; bd_detect(0 /*tier 0*/) -> AX = bd* (0 if none)
-        call    bd_detect_
+        xor     ax, ax                  ; ems_detect_level(0 /*tier 0*/)
+        call    ems_detect_level_
         cli
         mov     ss, [cs:ems_isave_ss]
         mov     sp, [cs:ems_isave_sp]
         sti
-        retf                            ; AX = detected board ptr (0 = none)
+        retf                            ; AX = 0 none / 0x40 full / 0x32 lean
 
 ;----------------------------------------------------------------------------
 ; Initialised DATA (copied with the blob; survives the BSS-zero)

@@ -20,6 +20,14 @@
 #include "board.h"
 #include "ck_hal.h"   /* io_read_byte / io_write_byte */
 
+/* All of board_detect.c is INIT-only: it runs at the stub's detect-thunk and
+ * caches its result (ems_provider.c g_det) for the lazy seed, so it is placed in
+ * the CODEINIT segment and reclaimed from the resident image after INIT. Nothing
+ * here is on any run-time path. (No-op off-target; the host build ignores it.) */
+#if defined(__WATCOMC__)
+#pragma code_seg ( "EMS_INIT_TEXT", "CODEINIT" )
+#endif
+
 /* The window-0 page-register port for a probeable family, or 0 if the family is
  * not probed by the readable round-trip method. Window 0 is `io_base` for both
  * the consecutive (base+W) and high-offset (base|(W<<14)) models. */
@@ -72,6 +80,53 @@ int bd_probe(const board_descriptor_t *bd)
            (r2 == (unsigned char)(p2 | 0x80));
 }
 
+/* Latch `page` into window 0's page register (same encoding bd_probe writes:
+ * page | attr_byte -- attr 0x80 sets the high-offset enable bit, 0 on
+ * consecutive where the raw page value is the register). */
+static void bd_map_window0(const board_descriptor_t *bd, unsigned int page)
+{
+    io_write_byte(window0_port(bd), (unsigned char)(page | bd->attr_byte));
+}
+
+unsigned int bd_count_pages(const board_descriptor_t *bd)
+{
+    unsigned int  port, frame, p, installed;
+    unsigned char s0, sp, rb, a0;
+
+    if (bd == 0) return 0;
+    port  = window0_port(bd);
+    frame = bd->frame_seg;
+    if (port == 0 || frame < 0xA000u) return 0;    /* non-probeable / no UMA frame */
+
+    /* Anchor: page 0 must hold RAM, or we cannot size the board this way. */
+    bd_map_window0(bd, 0u);
+    s0 = 0xA5;
+    bd_mem_write(frame, 0u, s0);
+    if (bd_mem_read(frame, 0u) != s0) {
+        io_write_byte(port, bd->unmap_value);
+        return 0;
+    }
+    installed = 1u;
+
+    /* Walk up: a populated page round-trips its own signature AND leaves page 0
+     * intact. Open bus (rb != sp) ends a float board; a disturbed anchor
+     * (a0 != s0) ends a wrap-aliasing board. Signatures are 0x40..0x7F: never
+     * 0xFF (open bus) and never s0 (so an alias onto page 0 is detectable). */
+    for (p = 1u; p <= bd->max_page; p++) {
+        sp = (unsigned char)(0x40u | (p & 0x3Fu));
+        bd_map_window0(bd, p);
+        bd_mem_write(frame, 0u, sp);
+        rb = bd_mem_read(frame, 0u);
+        bd_map_window0(bd, 0u);                    /* anti-alias: re-check page 0 */
+        a0 = bd_mem_read(frame, 0u);
+        if (rb != sp || a0 != s0) break;
+        installed = p + 1u;
+    }
+
+    io_write_byte(port, bd->unmap_value);          /* leave window 0 unmapped */
+    return installed;
+}
+
 const board_descriptor_t *bd_detect(int tier)
 {
     /* Tier-0 candidate order: most-specific / likeliest first. A BUS16_ONLY
@@ -94,3 +149,7 @@ const board_descriptor_t *bd_detect(int tier)
     }
     return 0;
 }
+
+#if defined(__WATCOMC__)
+#pragma code_seg ( )                      /* back to default _TEXT */
+#endif

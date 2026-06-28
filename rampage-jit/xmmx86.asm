@@ -92,12 +92,28 @@ ems_det_ptr  dd 0                        ; far ptr to the EMS blob detect entry 
 r_engend     dw 0                        ; RESIDENT copy of sel_engend: the _ITEXT sel_* are
                                          ; clobbered by the engine copy-down + ems_reloc_copy,
                                          ; so the post-copy resident-end math must not re-read them
+r_ems_end    dw 0                        ; chosen EMS blob resident extent (bytes): set by
+                                         ; ems_present from the detected level (LTEMM-style):
+                                         ; ENG_END_EMS_40 (full 4.0) or ENG_END_EMS_32 (lean 3.2)
 EMS_OFF_INT67  equ 0                     ; EMS blob entry offsets (ems_head.asm ABI)
 EMS_OFF_DETECT equ 3
-%ifndef ENG_END_EMS
-%define ENG_END_EMS 0x2976               ; EMS blob DGROUP size (build_loadhigh passes the real one)
+; Three EMS-blob extents (build_loadhigh passes the real ones; segments are
+; ordered ...BSS CODE40 CODEINIT):
+;   _32   = DGROUP end (lean 3.2; the 4.0 CODE40 tail AND CODEINIT reclaimed)
+;   _40   = end of CODE40 (full 4.0; the CODEINIT detect tail reclaimed)
+;   _FULL = whole blob incl CODEINIT -- copied/relocated whole (the detect-thunk
+;           runs from CODEINIT at INIT) and the size the UMB run must reserve.
+; r_ems_end (resident-end) is set to _40 or _32; _FULL is only for copy + reserve.
+%ifndef ENG_END_EMS_32
+%define ENG_END_EMS_32 0x2190
 %endif
-EMS_PARA equ (ENG_END_EMS + 15) / 16     ; EMS blob size in paragraphs (UMB reservation)
+%ifndef ENG_END_EMS_40
+%define ENG_END_EMS_40 0x2800
+%endif
+%ifndef ENG_END_EMS_FULL
+%define ENG_END_EMS_FULL 0x2980
+%endif
+EMS_PARA equ (ENG_END_EMS_FULL + 15) / 16  ; UMB-high pre-reservation: whole blob (incl CODEINIT)
 %endif
 
 strategy:
@@ -190,7 +206,9 @@ ems_present:
         mov     ax, [cs:eng_entry+2]
         mov     [cs:ems_seg], ax
         call    ems_reloc_copy          ; relocate blob_ems for that base + place it there
-        ; far-call the blob's detect entry: bd_detect(0) -> AX = board ptr (0 = none)
+        ; far-call the blob's detect entry: ems_detect_level(0) -> AX = 0 (no board)
+        ; / 040h (full 4.0) / 032h (lean 3.2). The level also picks how much of the
+        ; blob stays resident (LTEMM-style API-level reclaim).
         mov     ax, [cs:ems_base_off]
         add     ax, EMS_OFF_DETECT
         mov     [cs:ems_det_ptr], ax
@@ -204,7 +222,14 @@ ems_present:
         pop     ds
         test    ax, ax
         jz      .noboard
-        ; board found: aim the INT 67h trampoline at the blob + hook the vector
+        ; board found: choose the EMS resident extent from the level (default lean,
+        ; bump to full only on 040h) BEFORE AX is reused for the hook below.
+        mov     word [cs:r_ems_end], ENG_END_EMS_32
+        cmp     ax, 040h
+        jne     .ems_lvlset
+        mov     word [cs:r_ems_end], ENG_END_EMS_40
+.ems_lvlset:
+        ; aim the INT 67h trampoline at the blob + hook the vector
         mov     ax, [cs:ems_base_off]
         add     ax, EMS_OFF_INT67
         mov     [cs:ems_eng], ax
@@ -279,11 +304,12 @@ finalize_low:
         mov     word [cs:eng_entry], init_base
         mov     [cs:eng_entry+2], cs
 %ifdef EMS
-        call    ems_present             ; tier-0: place + probe the EMS blob (sets ems_kept)
+        call    ems_present             ; tier-0: place + probe the EMS blob (sets ems_kept + r_ems_end)
         mov     ax, [cs:r_engend]        ; resident-end (r_engend: sel_engend is clobbered by now)
         cmp     byte [cs:ems_kept], 0
         je      .resend
-        add     ax, ENG_END_EMS          ; board found -> resident covers the EMS blob too
+        add     ax, [cs:r_ems_end]       ; board found -> resident covers the EMS blob; r_ems_end
+                                         ; is the level-tailored extent (lean 3.2 drops the 4.0 tail)
 .resend:
 %endif
         add     ax, init_base           ; resident-end = init_base + tier ENG_END (+EMS)
@@ -371,7 +397,18 @@ do_init:
 %ifdef EMS
         cmp     byte [cs:ems_kept], 0
         je      .umbused
-        add     ax, EMS_PARA            ; board found -> the EMS blob is part of the engine slice
+        ; the EMS blob is part of the engine slice, but only its level-tailored
+        ; extent (r_ems_end, rounded up to paragraphs) -- lean 3.2 hands the
+        ; reclaimed 4.0 tail back as free UMB remainder, not just EMS_PARA worth.
+        push    bx
+        push    cx
+        mov     bx, [cs:r_ems_end]
+        add     bx, 15
+        mov     cl, 4
+        shr     bx, cl                  ; bx = ceil(r_ems_end / 16) paragraphs
+        add     ax, bx
+        pop     cx
+        pop     bx
 .umbused:
 %endif
         mov     dx, ax                  ; dx = paragraphs used in the UMB

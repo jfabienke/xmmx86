@@ -94,4 +94,16 @@ int bd_probe(const board_descriptor_t *bd);
  * slot-eligible for `tier` AND whose probe succeeds, or NULL if none. */
 const board_descriptor_t *bd_detect(int tier);
 
+/* Count the board's INSTALLED 16 KB pages (vs the descriptor's max_page
+ * ceiling): walk window 0, map each page, round-trip a page-keyed signature
+ * through the UMA frame. A populated page survives; an unpopulated one reads
+ * open bus (the board disables the window past its size) -- the walk stops at
+ * the first gap. An anchor re-read of page 0 catches boards that wrap-alias
+ * rather than float. Restores window 0 to unmapped. Returns the installed page
+ * count, or 0 for a non-probeable family (AST/index-data) or no usable frame --
+ * the caller then falls back to the descriptor ceiling. The auto API-level
+ * decision (ems_detect_level) keys off this so a partially-stuffed board gets
+ * lean EMS 3.2. INIT-only; reaches RAM solely via the bd_mem_* seam. */
+unsigned int bd_count_pages(const board_descriptor_t *bd);
+
 #endif /* BOARD_H */

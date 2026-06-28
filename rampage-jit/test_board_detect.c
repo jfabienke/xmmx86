@@ -79,6 +79,47 @@ int main(void)
     cksim_board_clear();
     check("bd_detect(0) with no board -> NULL",     bd_detect(0) == 0);
 
+    /* === bd_count_pages: installed-RAM sizing (drives the auto API level) === */
+
+    /* fully-stuffed 2MB EMS-5150T -> all 128 pages installed */
+    cksim_reset();
+    cksim_board_install(0x0208, 1 /*high-offset*/, 4, 127);
+    check("count: full 2MB EMS-5150T -> 128 pages",  bd_count_pages(&board_ems5150t) == 128u);
+
+    /* half-populated 512KB -> 32 pages (< 64 = the lean-3.2 threshold) */
+    cksim_reset();
+    cksim_board_install(0x0208, 1, 4, 127);
+    cksim_board_set_installed(32u);
+    check("count: 512KB EMS-5150T -> 32 pages",      bd_count_pages(&board_ems5150t) == 32u);
+
+    /* exactly at the 1MB boundary -> 64 pages */
+    cksim_reset();
+    cksim_board_install(0x0208, 1, 4, 127);
+    cksim_board_set_installed(64u);
+    check("count: 1MB EMS-5150T -> 64 pages",        bd_count_pages(&board_ems5150t) == 64u);
+
+    /* a single populated page */
+    cksim_reset();
+    cksim_board_install(0x0208, 1, 4, 127);
+    cksim_board_set_installed(1u);
+    check("count: 1 page installed -> 1",            bd_count_pages(&board_ems5150t) == 1u);
+
+    /* board answers registers but page 0 has no RAM -> 0 (provider falls back) */
+    cksim_reset();
+    cksim_board_install(0x0208, 1, 4, 127);
+    cksim_board_set_installed(0u);
+    check("count: no RAM at page 0 -> 0",            bd_count_pages(&board_ems5150t) == 0u);
+
+    /* consecutive (PicoMEM) full population -> max_page+1 = 256 */
+    cksim_reset();
+    cksim_board_install(0x0268, 0 /*consecutive*/, 4, 255);
+    check("count: full PicoMEM -> 256 pages",        bd_count_pages(&board_picomem_ems) == 256u);
+
+    /* non-probeable family (AST: no window-0 page-register port) -> 0 */
+    cksim_reset();
+    cksim_board_install(0x0218, 1, 4, 127);
+    check("count: AST family not page-probed -> 0",  bd_count_pages(&board_ast_rampage286) == 0u);
+
     printf("\nresult: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -33,6 +33,22 @@ static struct {
 /*--- current window map ----------------------------------------------------*/
 static unsigned int g_window[EMS_PHYS_PAGES]; /* board page in each window/NIL */
 
+/*--- runtime EMS API level (LTEMM-style): 0x40 = full 4.0, 0x32 = lean 3.2.
+ * Set once at INIT by ems_detect_level() from the detected board's capacity;
+ * in INITIALISED data so it survives the lazy BSS-zero (like g_ems_inited).
+ * In lean mode the six 4.0 functions are refused (84h) and their handler code
+ * (the CODE40 class) is reclaimed by the stub -- the resident analogue of
+ * LTEMM setting its device break address to func16 vs emminit. ------------*/
+unsigned char g_ems_level = EMS_VERSION_BCD;
+
+/* the six functions beyond EMS 3.2 -- gated off (and code-reclaimed) in lean mode */
+static int ems_is_40_fn(unsigned char fn)
+{
+    return fn == EMS_FN_PAGE_MAP  || fn == EMS_FN_MAP_MULTI ||
+           fn == EMS_FN_HANDLE_NAME || fn == EMS_FN_HANDLE_DIR ||
+           fn == EMS_FN_MOVE_REGION || fn == EMS_FN_MAPPABLE;
+}
+
 /*============================================================================
  * backend registration
  *============================================================================*/
@@ -206,7 +222,7 @@ unsigned char ems_dealloc(unsigned int handle)
  *============================================================================*/
 unsigned char ems_version(unsigned char *bcd)
 {
-    if (bcd) *bcd = EMS_VERSION_BCD;
+    if (bcd) *bcd = g_ems_level;          /* 0x40 full / 0x32 lean (set at INIT) */
     return EMS_OK;
 }
 
@@ -297,6 +313,16 @@ unsigned int ems_window_board_page(unsigned char window)
 {
     return (window < EMS_PHYS_PAGES) ? g_window[window] : EMS_NIL;
 }
+
+/*============================================================================
+ * 4.0-ONLY helpers (53h/54h names, 4Eh/57h snapshot, 58h/50h map-anywhere).
+ * Placed in the CODE40 class so the stub can reclaim them at INIT when the
+ * detected board makes lean 3.2 the right level (LTEMM's reclaim trick). NONE
+ * of these may be called from a 3.2 path -- the dispatcher gates the six 4.0
+ * functions off in lean mode, so these are unreachable once reclaimed.
+ * (ems_conv stays resident: 4Dh, a 3.2 fn, reaches it via get_word/put_word.)
+ *============================================================================*/
+#pragma code_seg ( "EMS40_TEXT", "CODE40" )
 
 /*============================================================================
  * 4.0 handle names (fn 53h / 54h)
@@ -455,6 +481,8 @@ unsigned char ems_map_multi(unsigned int handle, unsigned int count,
     return EMS_OK;
 }
 
+#pragma code_seg ( )                      /* back to default _TEXT (resident) */
+
 /*============================================================================
  * INT 67h dispatcher
  *
@@ -517,6 +545,13 @@ void ems_dispatch(ems_regs_t *r)
     unsigned char fn = (unsigned char)(r->ax >> 8);
     unsigned int  a, b;
     unsigned char st, v;
+
+    /* lean 3.2 mode: the six 4.0 functions are refused -- their handler code
+     * (CODE40) was reclaimed at INIT, so we must never reach those arms. */
+    if (g_ems_level < EMS_VERSION_BCD && ems_is_40_fn(fn)) {
+        ems_set_ah(r, EMS_ERR_UNDEF_FUNCTION);
+        return;
+    }
 
     switch (fn) {
     case EMS_FN_STATUS:                       /* 40h */

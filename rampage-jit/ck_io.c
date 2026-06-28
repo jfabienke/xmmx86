@@ -14,6 +14,9 @@
 
 unsigned char io_read_byte(unsigned int port)            { return (unsigned char)inp(port); }
 void          io_write_byte(unsigned int port, unsigned char val) { outp(port, val); }
+/* bd_mem_read/bd_mem_write (the EMS frame probe seam) are TARGET-defined in
+ * bd_io.c, which the tier-0 EMS blob links instead of this file; the XMS tiers
+ * that link ck_io.c don't use them. The host simulation below provides them. */
 
 #else /* ---- host I/O simulation ---- */
 
@@ -37,6 +40,13 @@ static unsigned char sim_bd_windows;
 static unsigned int  sim_bd_maxpage;
 static unsigned char sim_bd_page[8];
 static unsigned char sim_bd_en[8];
+/* Installed-RAM model for the bd_count_pages probe: sim_bd_installed populated
+ * 16 KB pages, each holding one signature byte at frame offset 0 (the probe only
+ * touches offset 0 of window 0). A page >= sim_bd_installed has no RAM -> the
+ * frame reads open bus (0xFF) and writes are dropped, mirroring 86Box isamem
+ * disabling the window when the page exceeds the configured size. */
+static unsigned int  sim_bd_installed;
+static unsigned char sim_bd_cell[512];
 
 static int sim_bd_decode(unsigned int port, int *vpage)
 {
@@ -119,9 +129,39 @@ void cksim_board_install(unsigned int base, int high_offset,
     sim_bd_hioff   = high_offset;
     sim_bd_windows = (windows > 8) ? 8 : windows;
     sim_bd_maxpage = max_page;
+    sim_bd_installed = (max_page + 1u > 512u) ? 512u : (max_page + 1u);  /* full by default */
     for (i = 0; i < 8; i++) { sim_bd_page[i] = 0; sim_bd_en[i] = 0; }
+    for (i = 0; i < 512; i++) sim_bd_cell[i] = 0xFF;
 }
 void cksim_board_clear(void) { sim_bd_active = 0; }
+
+/* Restrict the populated page count (default = full = max_page+1). */
+void cksim_board_set_installed(unsigned int pages)
+{
+    sim_bd_installed = (pages > 512u) ? 512u : pages;
+}
+
+/* Absolute memory access through the simulated board: window 0's currently
+ * latched page selects a per-page signature cell when that page has RAM, else
+ * open bus. The probe uses only window 0 / frame offset 0, so seg/off only need
+ * to resolve "is this the frame?" -- modelled as "the board owns all reads here".*/
+unsigned char bd_mem_read(unsigned int seg, unsigned int off)
+{
+    unsigned int pg;
+    (void)seg; (void)off;
+    if (!sim_bd_active) return 0xFF;
+    pg = sim_bd_page[0];
+    if (sim_bd_en[0] && pg < sim_bd_installed && pg < 512u) return sim_bd_cell[pg];
+    return 0xFF;                                   /* no RAM behind this page */
+}
+void bd_mem_write(unsigned int seg, unsigned int off, unsigned char val)
+{
+    unsigned int pg;
+    (void)seg; (void)off;
+    if (!sim_bd_active) return;
+    pg = sim_bd_page[0];
+    if (sim_bd_en[0] && pg < sim_bd_installed && pg < 512u) sim_bd_cell[pg] = val;
+}
 
 #endif
 

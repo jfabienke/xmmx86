@@ -328,6 +328,46 @@ int main(void)
         (void)hb;
     }
 
+    /* ===== lean 3.2 mode: API-level reclaim gate (LTEMM-style) =============
+     * In lean mode the six 4.0 handlers (CODE40) are reclaimed at INIT, so the
+     * dispatcher refuses them up front with UNDEF_FUNCTION and 46h reports 3.2,
+     * while the whole 3.2 surface keeps working. */
+    g_ems_level = EMS_VERSION_32;
+    {
+        unsigned int h;
+
+        r = call(EMS_FN_VERSION, 0, 0, 0);
+        check("lean: 46h version -> AL=0x32", AL(r) == EMS_VERSION_32 && AH(r) == EMS_OK);
+
+        r = call(EMS_FN_PAGE_MAP, EMS_SUB_PMAP_SIZE, 0, 0);
+        check("lean: 4Eh -> UNDEF_FUNCTION", AH(r) == EMS_ERR_UNDEF_FUNCTION);
+        r = call50(EMS_SUB_MAP_BY_PAGE, 0u, 0u, 0u, 0u);
+        check("lean: 50h -> UNDEF_FUNCTION", AH(r) == EMS_ERR_UNDEF_FUNCTION);
+        r = callf(EMS_FN_HANDLE_NAME, EMS_SUB_NAME_GET, 0, 0, 0, 0, 0, 0);
+        check("lean: 53h -> UNDEF_FUNCTION", AH(r) == EMS_ERR_UNDEF_FUNCTION);
+        r = callf(EMS_FN_HANDLE_DIR, EMS_SUB_DIR_COUNT, 0, 0, 0, 0, 0, 0);
+        check("lean: 54h -> UNDEF_FUNCTION", AH(r) == EMS_ERR_UNDEF_FUNCTION);
+        r = callf(EMS_FN_MOVE_REGION, EMS_SUB_MOVE, 0, 0, 0, 0, 0, 0);
+        check("lean: 57h -> UNDEF_FUNCTION", AH(r) == EMS_ERR_UNDEF_FUNCTION);
+        r = callf(EMS_FN_MAPPABLE, EMS_SUB_MAPARR_COUNT, 0, 0, 0, 0, 0, 0);
+        check("lean: 58h -> UNDEF_FUNCTION", AH(r) == EMS_ERR_UNDEF_FUNCTION);
+
+        /* the 3.2 surface stays live in lean mode */
+        r = call(EMS_FN_STATUS, 0, 0, 0);
+        check("lean: 40h status still OK", AH(r) == EMS_OK);
+        r = call(EMS_FN_ALLOC, 0, 2u, 0); h = r.dx;
+        check("lean: 43h alloc still OK", AH(r) == EMS_OK);
+        r = call(EMS_FN_MAP, 0u, 0u, h);
+        check("lean: 44h map still OK", AH(r) == EMS_OK);
+        r = call(EMS_FN_SAVE_MAP, 0, 0, h);
+        check("lean: 47h save still OK", AH(r) == EMS_OK);
+        r = callf(EMS_FN_ALL_PAGES, 0, 0, 0, 0, 0, 0x3A00u, 0);  /* 4Dh: 3.2, not gated */
+        check("lean: 4Dh all-pages still OK", AH(r) == EMS_OK);
+        r = call(EMS_FN_DEALLOC, 0, 0, h);
+        check("lean: 45h dealloc still OK", AH(r) == EMS_OK);
+    }
+    g_ems_level = EMS_VERSION_BCD;             /* restore default for any later use */
+
     printf("\n--------------------------------------------\n");
     printf("EMS dispatcher tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

@@ -36,7 +36,17 @@ nasm -f obj ckhigh.asm  -o ckhigh.obj        # running_high      (all tiers)
 # wlink a base-0 raw-bin blob. ITEXT after CODE so the lazy init code stays
 # resident ahead of DATA/BSS and _end (DGROUP) covers the whole resident extent.
 link_eng() {   # $1=out  $2=OFFSET clause ("" for base 0)  $3=map opt  $4=objs
-  wlink op quiet $3 ORDER CLNAME CODE $2 CLNAME ITEXT CLNAME DATA CLNAME BSS \
+  # CODE40 is ordered AFTER BSS so the EMS blob's 4.0-only handlers sit past the
+  # DGROUP end: the stub keeps them resident only in full-4.0 mode and reclaims
+  # them in lean 3.2 (LTEMM's API-level reclaim). The tier engines carry no
+  # CODE40 segment, so the clause is a no-op for them.
+  # CODEINIT is ordered LAST (after CODE40): the EMS blob's INIT-only detect code
+  # (board_detect.c + ems_provider.c's detect path) sits past both the DGROUP end
+  # and the 4.0 tail, so the stub copies the whole blob (the detect-thunk runs at
+  # INIT) but reports a resident-end that excludes CODEINIT -- it is reclaimed in
+  # BOTH 3.2 and 4.0 modes. The tier engines carry no CODE40/CODEINIT, so the two
+  # clauses are no-ops for them.
+  wlink op quiet $3 ORDER CLNAME CODE $2 CLNAME ITEXT CLNAME DATA CLNAME BSS CLNAME CODE40 CLNAME CODEINIT \
         format raw bin name "$1" libpath "$LIBP" library clibs file "$4"
 }
 
@@ -98,19 +108,34 @@ build_tier 2 \
 #     is linked FIRST so its entry table is at the blob base (offset 0). ---
 if [ -n "$EMS" ]; then
   echo "== EMS: building the separate tier-0 EMS blob =="
-  for c in ems_core ems_move ems_conv ems_board ems_provider board jit board_detect ck_io; do
+  # bd_io (not ck_io): the EMS blob needs only io_read/write_byte + bd_mem_*, NOT
+  # ck_io.c's 286 chipset HAL -- linking the lean bd_io keeps that out of the blob.
+  for c in ems_core ems_move ems_conv ems_board ems_provider board jit board_detect bd_io; do
     wcc $CFLAGS -dXMM_TIER=0 -fo=$c.ems.obj $c.c
   done
   nasm -f obj -dXMM_TIER=0 ems67.asm    -o ems67.obj
   nasm -f obj -dXMM_TIER=0 ems_head.asm -o ems_head.obj
-  EMSOBJS="ems_head.obj,ems67.obj,ems_core.ems.obj,ems_move.ems.obj,ems_conv.ems.obj,ems_board.ems.obj,ems_provider.ems.obj,board.ems.obj,jit.ems.obj,board_detect.ems.obj,ck_io.ems.obj"
+  EMSOBJS="ems_head.obj,ems67.obj,ems_core.ems.obj,ems_move.ems.obj,ems_conv.ems.obj,ems_board.ems.obj,ems_provider.ems.obj,board.ems.obj,jit.ems.obj,board_detect.ems.obj,bd_io.ems.obj"
   link_eng eng_ems.bin  ""             "op map=eng_ems.map" "$EMSOBJS"
   link_eng eng_emsa.bin "OFFSET=0x800"  ""                  "$EMSOBJS"
   link_eng eng_emsb.bin "OFFSET=0x1000" ""                  "$EMSOBJS"
   derive_reloc eng_ems.bin eng_emsa.bin eng_emsb.bin reloc_ems.bin
-  EMS_END=0x$(grep -i '^DGROUP' eng_ems.map | awk '{print $3}')
-  echo "ENG_END_EMS=$EMS_END  ($(wc -c < eng_ems.bin) blob bytes)"
-  EMS_STUB="-dEMS -dENG_END_EMS=$EMS_END"
+  # Three extents for the layered reclaim (segments ordered ...BSS CODE40 CODEINIT):
+  #   ENG_END_EMS_32   = DGROUP end (CODE+ITEXT+DATA+BSS) -- lean-3.2 resident-end;
+  #                      the CODE40 4.0 tail beyond it is reclaimed.
+  #   ENG_END_EMS_40   = end of CODE40 (== start of CODEINIT) -- full-4.0
+  #                      resident-end; the CODEINIT detect tail beyond it is
+  #                      reclaimed even in 4.0 mode.
+  #   ENG_END_EMS_FULL = whole bin incl CODEINIT -- the stub copies THIS much (the
+  #                      detect-thunk runs from CODEINIT at INIT) and reserves THIS
+  #                      much UMB; resident-end (above) is always < this.
+  # (CODE40/CODEINIT after BSS make wlink emit BSS as zeros into the bin, so the
+  #  bin is contiguous and the byte offsets above are exact.)
+  EMS_END32=0x$(grep -i '^DGROUP' eng_ems.map | awk '{print $3}')
+  EMS_END40=0x$(grep -iE '^EMS_INIT_TEXT[[:space:]]' eng_ems.map | awk '{print $4}')
+  EMS_ENDFULL=$(wc -c < eng_ems.bin | tr -d '[:space:]')   # BSD wc pads with leading spaces
+  echo "ENG_END_EMS_32=$EMS_END32 (lean)  ENG_END_EMS_40=$EMS_END40 (full 4.0, end of CODE40)  FULL=$EMS_ENDFULL (incl CODEINIT, reclaimed)"
+  EMS_STUB="-dEMS -dENG_END_EMS_32=$EMS_END32 -dENG_END_EMS_40=$EMS_END40 -dENG_END_EMS_FULL=$EMS_ENDFULL"
 fi
 
 # per-tier resident extent = DGROUP size (end of BSS) from each map

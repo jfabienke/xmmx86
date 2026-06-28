@@ -132,7 +132,19 @@
  * Version: packed BCD in AL for fn 46h. 4.0 = 0x40. We report 4.0 and implement
  * the detection-safe 4.0 subset (50h/58h + 53h/54h/57h); see EMS_DESIGN.md s3a.
  *============================================================================*/
-#define EMS_VERSION_BCD     0x40u
+#define EMS_VERSION_BCD     0x40u    /* full LIM 4.0 (detection-safe subset)    */
+#define EMS_VERSION_32      0x32u    /* lean EMS 3.2 (4.0 fns refused/reclaimed) */
+
+/* Auto API-level threshold (LTEMM-style reclaim): a board with at least this
+ * many 16 KB pages (>= 1 MB) gets the full 4.0 surface -- the move/map-multiple/
+ * name machinery is worth its ~2.4 KB on a board big enough for 4.0-era,
+ * multitasker-style use. A smaller board gets lean 3.2 and that code is
+ * reclaimed at INIT. One tunable knob; see ems_detect_level() + EMS_DESIGN.md. */
+#define EMS_AUTO_40_MIN_PAGES  64u   /* 64 * 16 KB = 1 MB */
+
+/* Runtime API level (0x40 full / 0x32 lean), set once at INIT from board
+ * capacity by ems_detect_level(); read by the dispatcher (version + 4.0 gate). */
+extern unsigned char g_ems_level;
 
 /*============================================================================
  * Backend seam
