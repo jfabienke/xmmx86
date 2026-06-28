@@ -64,6 +64,7 @@ cache_blob_base:
 ; left = blob seg (the caller restores its own).
 ;----------------------------------------------------------------------------
 cache_detect_thunk:
+        mov     [cs:g_cache_tier], al   ; stash the tier the stub passed (AL) before AX is reused
         mov     [cs:cache_isave_ss], ss
         mov     [cs:cache_isave_sp], sp
         mov     ax, cs
@@ -74,7 +75,7 @@ cache_detect_thunk:
         mov     ds, ax
         mov     es, ax
         mov     al, [cs:g_cache_tier]
-        cbw                             ; AX = tier (Watcom passes the arg in AX)
+        cbw                             ; AX = tier
         call    cache_detect_board_     ; int cache_detect_board(int tier)
         cli
         mov     ss, [cs:cache_isave_ss]

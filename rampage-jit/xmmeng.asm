@@ -70,7 +70,8 @@ eng_base:
 boot_umb_seg    dw 0                    ; offset 4: claimable UMB region seg (0 = none) (#74)
 boot_umb_para   dw 0                    ; offset 6: UMB region size in paragraphs
 %ifdef XMM_CACHE
-boot_cache_seg  dw 0                    ; offset 8: placed caching blob seg (0 = none)
+boot_cache_seg  dw 0                    ; offset 8:  placed caching blob seg (0 = none)
+boot_cache_off  dw 0                    ; offset 10: placed caching blob base offset
 %endif
 
 ;----------------------------------------------------------------------------
@@ -176,7 +177,8 @@ xms_entry:
         mov     [cs:_cseam_peek_fp+2],      cs
         mov     word [cs:_cseam_poke_fp],   cache_poke_thunk_
         mov     [cs:_cseam_poke_fp+2],      cs
-        call    cache_drive_seed_       ; void cache_drive_seed(unsigned cache_seg)  [AX]
+        mov     dx, [cs:boot_cache_off]
+        call    cache_drive_seed_       ; cache_drive_seed(seg /*AX*/, off /*DX*/)
 .nocache:
 %endif
 
