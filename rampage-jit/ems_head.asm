@@ -37,12 +37,13 @@
         extern _end                     ; end   of EMS blob BSS
 
 ;----------------------------------------------------------------------------
-; Entry table at the blob base (offset 0). Near jmps (3 bytes) keep the offsets
-; deterministic so the stub's EMS_OFF_* constants stay valid.
+; Entry table at the blob base (offset 0). `strict near` forces the 3-byte E9
+; form (NASM optimizes a plain `jmp near` forward ref to a 2-byte EB), keeping
+; the offsets deterministic so the stub's EMS_OFF_* constants stay valid.
 ;----------------------------------------------------------------------------
 ems_blob_base:
-        jmp     near ems_int67_entry    ; offset 0  (EMS_OFF_INT67)
-        jmp     near ems_detect_thunk   ; offset 3  (EMS_OFF_DETECT)
+        jmp     strict near ems_int67_entry   ; offset 0  (EMS_OFF_INT67)
+        jmp     strict near ems_detect_thunk  ; offset 3  (EMS_OFF_DETECT)
 
 ;----------------------------------------------------------------------------
 ; ems_int67_entry: the hooked INT 67h vector (via the stub trampoline) lands
