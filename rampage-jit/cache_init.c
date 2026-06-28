@@ -25,12 +25,12 @@
 #if defined(__WATCOMC__)
 #include "board.h"
 #include "cache_detect.h"
+#include "cache_abi.h"
 
-/* INIT recognition result + lazy-seed I/O, in the blob's own DGROUP. */
-const board_descriptor_t *g_cache_bd      = 0;   /* board recognized at INIT      */
-unsigned long             g_cache_base_kb = 0;   /* engine-poked search base (KB)  */
-unsigned long             g_cache_max_kb  = 0;   /* engine-poked search bound (KB) */
-unsigned long             g_cache_size_kb = 0;   /* probed slow-extent size (KB)   */
+extern struct cache_cfg g_cache_cfg;             /* cache_seam.c (cache_abi.h)    */
+
+/* INIT recognition result, blob-internal. */
+const board_descriptor_t *g_cache_bd = 0;        /* board recognized at INIT      */
 
 int cache_detect_board(int tier)
 {
@@ -38,8 +38,10 @@ int cache_detect_board(int tier)
     return g_cache_bd != 0;
 }
 
+/* Engine has wired g_cache_cfg.peek/poke and the [base,max] window; size the
+ * extent over the borrowed mover and hand size_kb back through the same struct. */
 void cache_seed(void)
 {
-    g_cache_size_kb = cache_probe_extent(g_cache_base_kb, g_cache_max_kb);
+    g_cache_cfg.size_kb = cache_probe_extent(g_cache_cfg.base_kb, g_cache_cfg.max_kb);
 }
 #endif
