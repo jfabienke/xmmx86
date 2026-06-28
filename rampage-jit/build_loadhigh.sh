@@ -141,6 +141,35 @@ if [ -n "$EMS" ]; then
   EMS_STUB="-dEMS -dENG_END_EMS_32=$EMS_END32 -dENG_END_EMS_40=$EMS_END40 -dENG_END_EMS_FULL=$EMS_ENDFULL"
 fi
 
+# --- the separate RAM-board caching blob (CACHE=1): its own base-0 blob + reloc
+#     table, placed by the stub only when INIT recognizes a board on a tier-1/2
+#     machine (else reclaimed -- a board-less machine carries ZERO caching bytes).
+#     cache_head is linked FIRST so its entry table is at the blob base. The blob
+#     carries the I/O board recognizer (board JIT) for the INIT keep/reclaim
+#     decision plus the >1 MB extent prober; it borrows the engine's word-mover
+#     via cache_seam, so it links NO gxfer/loadall/unreal and stays tier-agnostic
+#     (one 286-safe blob for tiers 1 and 2). Tiers 0/1/2 and the EMS blob are
+#     unchanged; only the low stub learns to place it (next step). ---
+CACHE_STUB=""
+if [ -n "$CACHE" ]; then
+  echo "== CACHE: building the separate RAM-board caching blob =="
+  for c in cache_detect cache_seam cache_init board jit board_detect bd_io; do
+    wcc $CFLAGS -dXMM_TIER=1 -fo=$c.cache.obj $c.c
+  done
+  nasm -f obj -dXMM_TIER=1 cache_head.asm -o cache_head.obj
+  CACHEOBJS="cache_head.obj,cache_detect.cache.obj,cache_seam.cache.obj,cache_init.cache.obj,board.cache.obj,jit.cache.obj,board_detect.cache.obj,bd_io.cache.obj"
+  link_eng eng_cache.bin  ""             "op map=eng_cache.map" "$CACHEOBJS"
+  link_eng eng_cachea.bin "OFFSET=0x800"  ""                    "$CACHEOBJS"
+  link_eng eng_cacheb.bin "OFFSET=0x1000" ""                    "$CACHEOBJS"
+  derive_reloc eng_cache.bin eng_cachea.bin eng_cacheb.bin reloc_cache.bin
+  # resident extent = DGROUP end; FULL = whole bin (the stub copies FULL and
+  # reserves FULL UMB; the detect-thunk runs from the copied image at INIT).
+  CACHE_END=0x$(grep -i '^DGROUP' eng_cache.map | awk '{print $3}')
+  CACHE_ENDFULL=$(wc -c < eng_cache.bin | tr -d '[:space:]')
+  echo "ENG_END_CACHE=$CACHE_END (resident DGROUP)  FULL=$CACHE_ENDFULL bytes"
+  CACHE_STUB="-dCACHE -dENG_END_CACHE=$CACHE_END -dENG_END_CACHE_FULL=$CACHE_ENDFULL"
+fi
+
 # per-tier resident extent = DGROUP size (end of BSS) from each map
 E0=0x$(grep -i '^DGROUP' eng_t0.map | awk '{print $3}')
 E1=0x$(grep -i '^DGROUP' eng_t1.map | awk '{print $3}')
@@ -161,3 +190,4 @@ echo "built xmmx86.sys ($(wc -c < xmmx86.sys) bytes)  mode=${1:-LOW}${EMS:+  EMS
 # keep eng_ems.bin + reloc_ems.bin -- the stub incbin's them)
 rm -f *.t0.obj *.t1.obj *.t2.obj eng_t0a.bin eng_t0b.bin eng_t1a.bin eng_t1b.bin eng_t2a.bin eng_t2b.bin
 rm -f *.ems.obj eng_emsa.bin eng_emsb.bin
+rm -f *.cache.obj eng_cachea.bin eng_cacheb.bin
