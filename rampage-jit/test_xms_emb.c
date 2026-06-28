@@ -144,6 +144,72 @@ static void test_move(void)
     err = 0; check("dst offset out of range -> 0xA6", xms_emb_move(&m, &err) == 0 && err == XMS_ERR_DST_OFFSET);
 }
 
+/* RAM-board caching (ISA_BOARD_MEMORY.md §6): the board registers as a slower
+ * XMS extent above motherboard RAM (a disjoint extent -- the doc's "hole" case).
+ * Phase 1 is pure INIT-time registration: fast-first placement + spill fall out
+ * of the address-sorted first-fit, the existing mover reaches the board, and the
+ * address gap keeps the tiers separate with no runtime tier code at all (the
+ * tier-purity machinery eviction needs is Phase 2). Verifies fast-first + spill,
+ * gap-separated free (no cross-tier coalesce), and a cross-tier Move. */
+static void test_tiered(void)
+{
+    unsigned int   h1, h2, h3;
+    unsigned char  err;
+    unsigned long  largest, total, lin;
+    unsigned char *ext;
+    xms_move_t     m;
+    int            i, ok;
+
+    printf("\n[RAM-board caching: fast-first placement + spill, gap-separated free]\n");
+    /* fast = motherboard [1024,1152) KB; board = [1280,1408) KB with a hole at
+     * [1152,1280) KB (disjoint extent). All under the 1.5 MB host move model. */
+    xms_emb_init(1024UL, 128UL, 8);
+    check("add_slow below fast pool rejected", xms_emb_add_slow(1000UL, 64UL) == 0);
+    check("add_slow board ok",                 xms_emb_add_slow(1280UL, 128UL) == 1);
+
+    xms_emb_query_free(&largest, &total);
+    check("tiered: total == 256 (fast+board)",                total   == 256UL);
+    check("tiered: largest == 128 (largest single extent)",   largest == 128UL);
+    check("tiered: highest addr == 1408 KB",   xms_emb_highest_addr() == 1408UL * 1024UL);
+
+    /* fast-first: the first two allocs fill fast, the third spills to the board */
+    err = 1; xms_emb_alloc(64UL, &h1, &err);
+    err = 1; xms_emb_alloc(64UL, &h2, &err);
+    err = 1; xms_emb_alloc(64UL, &h3, &err);
+    err = 1; check("h1 at fast base 1024",    xms_emb_lock(h1,&lin,&err) && lin == 1024UL*1024UL);
+    err = 1; check("h2 at fast base 1088",    xms_emb_lock(h2,&lin,&err) && lin == 1088UL*1024UL);
+    err = 1; check("h3 SPILLS to board 1280", xms_emb_lock(h3,&lin,&err) && lin == 1280UL*1024UL);
+    xms_emb_unlock(h1,&err); xms_emb_unlock(h2,&err); xms_emb_unlock(h3,&err);
+
+    /* gap-separated free: the freed fast block and board block are non-adjacent
+     * (hole between them), so they never coalesce into one over-large extent. */
+    xms_emb_free(h3, &err);
+    xms_emb_free(h2, &err);
+    xms_emb_query_free(&largest, &total);
+    check("tiered: total free == 192 after free h2,h3", total   == 192UL);
+    check("tiered: largest == 128 (fast/board not merged across the hole)", largest == 128UL);
+
+    printf("\n[RAM-board caching: cross-tier move over the existing mover]\n");
+    xms_emb_init(1024UL, 128UL, 8);
+    xms_emb_add_slow(1280UL, 128UL);
+    err = 1; xms_emb_alloc(64UL, &h1, &err);      /* fast  base 1024             */
+    err = 1; xms_emb_alloc(64UL, &h2, &err);      /* fast  base 1088 (fills fast) */
+    err = 1; xms_emb_alloc(64UL, &h3, &err);      /* board base 1280             */
+    ext = xms_host_ext();                          /* model + 1024 KB             */
+    for (i = 0; i < 32; i++) ext[i] = (unsigned char)(0x5A + i);     /* h1 @ off 0 */
+    m.length = 32; m.src_handle = h1; m.src_offset = 0; m.dst_handle = h3; m.dst_offset = 0;
+    err = 1; check("cross-tier move fast->board ok", xms_emb_move(&m, &err) && err == 0);
+    ok = 1; for (i = 0; i < 32; i++)
+        if (ext[(1280UL - 1024UL) * 1024UL + i] != (unsigned char)(0x5A + i)) ok = 0;
+    check("  board received the motherboard bytes", ok);
+
+    /* a fast block cannot silently grow into the board across the hole: h2 ends
+     * at 1152, the board free space is at 1280 (non-adjacent), so grow fails. */
+    xms_emb_free(h3, &err);
+    err = 1; check("grow fast block into the board (across hole) -> 0xA0",
+                   xms_emb_realloc(h2, 128UL, &err) == 0 && err == XMS_ERR_NO_EXT_MEM);
+}
+
 int main(void)
 {
     printf("=== XMS EMB allocator + move (host) ===\n");
@@ -151,6 +217,7 @@ int main(void)
     test_alloc();
     test_realloc();
     test_move();
+    test_tiered();
     printf("\n--------------------------------------------\n");
     printf("XMS EMB host tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

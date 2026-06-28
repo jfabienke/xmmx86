@@ -179,6 +179,16 @@ typedef struct {
  * range minus any out-of-band DMA reservation); num_handles is /NUMHANDLES. */
 int xms_emb_init(unsigned long base_kb, unsigned long size_kb, unsigned int num_handles);
 
+/* RAM-board caching (ISA_BOARD_MEMORY.md §6): register an ISA board as a slower
+ * XMS extent above the fast motherboard pool; Alloc/Lock then serve the fast tier
+ * first and spill to the board (free, via address-sorted first-fit). HOST-TEST
+ * ONLY -- on the target the injection comes from a separate, board-conditional
+ * caching blob (never linked into the XMS engine), so a board-less machine
+ * carries zero caching code. See xms_emb.c. */
+#if !defined(__WATCOMC__)
+int xms_emb_add_slow(unsigned long base_kb, unsigned long size_kb);
+#endif
+
 int xms_emb_query_free(unsigned long *largest_kb, unsigned long *total_kb);          /* 08h */
 int xms_emb_alloc(unsigned long size_kb, unsigned int *handle, unsigned char *err);  /* 09h */
 int xms_emb_free(unsigned int handle, unsigned char *err);                           /* 0Ah */

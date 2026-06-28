@@ -129,8 +129,37 @@ int xms_emb_init(unsigned long base_kb, unsigned long size_kb, unsigned int num_
     }
     return 1;
 }
+
 #if defined(__WATCOMC__)
 #pragma code_seg ("_TEXT", "CODE")
+#endif
+
+#if !defined(__WATCOMC__)
+/* Register an ISA RAM board as a slower XMS extent above the fast motherboard
+ * pool (RAM-board caching, ISA_BOARD_MEMORY.md §6). The board's linear base must
+ * lie at/above the fast pool end -- a hole between them is fine (the doc's
+ * disjoint-extent case); extents never span it. Fast-first placement is then
+ * automatic and free: the free list is address-sorted and the board sits above
+ * motherboard RAM, so the existing first-fit serves the fast extent first and
+ * spills to the board, and the existing mover reaches the board (linear).
+ *
+ * Residency: this is HOST-TEST SCAFFOLDING only (proves the resident allocator
+ * handles a slow extent end-to-end). On the target the injection comes from the
+ * SEPARATE, board-conditional caching blob -- never linked into the XMS engine
+ * -- so a board-less machine carries ZERO caching code (Watcom keeps near
+ * data/BSS in DGROUP, which cannot be tail-reclaimed from the engine; only an
+ * independent blob reclaims cleanly, exactly as for the EMS provider). Returns
+ * 1, or 0 if the base overlaps the fast pool or the free list is full. */
+int xms_emb_add_slow(unsigned long base_kb, unsigned long size_kb)
+{
+    if (size_kb == 0)             return 1;          /* nothing to add */
+    if (base_kb < g_pool_end)     return 0;          /* board must sit above fast RAM */
+    if (g_freen >= (int)(XMS_MAX_HANDLES + 1)) return 0;
+
+    extent_free(base_kb, size_kb);                   /* insert as a free extent */
+    if (base_kb + size_kb > g_pool_end) g_pool_end = base_kb + size_kb;
+    return 1;
+}
 #endif
 
 /* Highest ending linear/physical address of the managed extended pool, in bytes
