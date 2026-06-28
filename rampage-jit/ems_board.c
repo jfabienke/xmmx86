@@ -18,6 +18,10 @@
 #include "ems_board.h"
 #include "board.h"   /* board_descriptor_t, bd_synthesize_map (pulls in rampage.h) */
 
+#if defined(__WATCOMC__)
+#include <conio.h>   /* outp() for the single-OUT fast path */
+#endif
+
 /*--- bound board ----------------------------------------------------------*/
 static const board_descriptor_t *g_bd;        /* selected board descriptor    */
 static int           g_base_window;            /* native window of EMS window 0 */
@@ -64,7 +68,22 @@ static unsigned char ems_board_map(unsigned int board_page, unsigned char window
     if (g_bd == 0 || g_base_window < 0) return EMS_ERR_HARDWARE;
 
     nw = (unsigned int)g_base_window + window;            /* native board window */
-    n  = bd_synthesize_map(g_bd, g_mapbuf, (unsigned char)nw, board_page);
+
+#if defined(__WATCOMC__)
+    /* Fast path: the single-OUT families (consecutive w/o commit, high-offset)
+     * are one `OUT DX, AL`; program the bank register directly and skip the JIT
+     * emit + indirect call on this hot map path. bd_map_io applies the same
+     * bounds + encoding as the emitter (test_ems_board.c asserts they match). */
+    {
+        unsigned int port, val;
+        if (bd_map_io(g_bd, (unsigned char)nw, board_page, &port, &val)) {
+            outp(port, (unsigned char)val);
+            return EMS_OK;
+        }
+    }
+#endif
+
+    n = bd_synthesize_map(g_bd, g_mapbuf, (unsigned char)nw, board_page);
     if (n == 0) return EMS_ERR_PHYS_RANGE;                /* window/page off board */
     g_maplen = (unsigned int)n;
 

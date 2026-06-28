@@ -40,6 +40,31 @@ static void check_emits(const char *what, const board_descriptor_t *bd,
     check(what, elen != 0 && glen == elen && memcmp(got, expect, elen) == 0);
 }
 
+/* Fast-path equivalence: when the emitter produces a pure single-OUT primitive
+ * (PUSHF CLI MOV DX,imm16 MOV AL,imm8 OUT POPF RET = 10 bytes), bd_map_io must
+ * be eligible and return the SAME (port, value) the emitter encodes; for any
+ * other layout (AST, consecutive+commit) bd_map_io must decline. This is what
+ * lets ems_board_map's direct-outp fast path stand in for the JIT. */
+static void check_fastpath(const char *what, const board_descriptor_t *bd,
+                           unsigned int window, unsigned int page)
+{
+    unsigned char buf[64];
+    unsigned int  elen, port = 0, val = 0;
+    int           elig;
+
+    elen = (unsigned int)bd_synthesize_map(bd, buf, (unsigned char)window, page);
+    elig = bd_map_io(bd, (unsigned char)window, page, &port, &val);
+
+    if (elen == 10u && buf[0] == 0x9Cu && buf[1] == 0xFAu && buf[2] == 0xBAu &&
+        buf[5] == 0xB0u && buf[7] == 0xEEu) {
+        unsigned int eport = (unsigned int)(buf[3] | (buf[4] << 8));
+        unsigned int eval  = buf[6];
+        check(what, elig == 1 && port == eport && val == eval);
+    } else {
+        check(what, elig == 0);   /* needs the full emitter -> must decline */
+    }
+}
+
 int main(void)
 {
     unsigned int total, avail, h, pages;
@@ -99,6 +124,21 @@ int main(void)
     ems_board_install(0, 0u, 0u);
     ems_init();
     check("no board: status HARDWARE", ems_status() == EMS_ERR_HARDWARE);
+
+    /*------------------------------------------------------------------*
+     * direct-outp fast path: bd_map_io must match the emitter for the
+     * single-OUT families, and decline the ones that need the full JIT.
+     *------------------------------------------------------------------*/
+    check_fastpath("fast: lotech consecutive(W0,P0) == emitter",  &board_lotech_2mb,      0u, 0u);
+    check_fastpath("fast: lotech consecutive(W3,P127) == emitter", &board_lotech_2mb,     3u, 127u);
+    check_fastpath("fast: picomem consecutive(W1,P200) == emitter",&board_picomem_ems,    1u, 200u);
+    check_fastpath("fast: ems5150 high-offset(W0,P0) == emitter",  &board_ems5150t,       0u, 0u);
+    check_fastpath("fast: ems5150 high-offset(W3,P127) == emitter",&board_ems5150t,       3u, 127u);
+    check_fastpath("fast: plus8 high-offset(W2,P2) == emitter",    &board_above_board_plus8, 2u, 2u);
+    check_fastpath("fast: AST declines (needs full emitter)",      &board_ast_rampage286, 0u, 0u);
+    /* out-of-range window/page -> decline (matches emitter returning 0) */
+    check_fastpath("fast: lotech W4 out-of-range declines",        &board_lotech_2mb,     4u, 0u);
+    check_fastpath("fast: ems5150 P128 out-of-range declines",     &board_ems5150t,       0u, 128u);
 
     printf("\n--------------------------------------------\n");
     printf("EMS board-JIT backend tests: %d passed, %d failed\n", g_pass, g_fail);

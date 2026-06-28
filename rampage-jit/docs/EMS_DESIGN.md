@@ -16,7 +16,7 @@ tier-0 EMS build gate green; full INT 67h surface RBIL-conformant (§3a). **Vali
 byte-verified board-JIT bank-switch; card-absent → blob reclaimed, header `XMSXXXX0`, XMS intact
 (§4). Measured resident footprint: 4,560 B no-board / 15,184 B with board (a low-path resident-end
 bug that bloated it to ~51 KB was found + fixed — §4). Remaining: accurate RAM-probe page sizing.
-Last updated: 2026-06-28 09:35 CEST._
+Last updated: 2026-06-28 14:08 CEST._
 
 A LIM EMS (INT 67h / EMM) provider for XMMx86, **scoped to the 8088/8086 (tier 0)**, reusing
 the existing board bank-switch JIT, the UMA scan, and the device-driver framework. Companion
@@ -90,6 +90,27 @@ The page frame and windows are in the UMA (<1 MB), so the client reads/writes ma
 with **plain real-mode addressing**. A bulk move (e.g. a client copying into expanded memory)
 is `rep movs` through the window after a bank-switch — **no A20, no LOADALL/unreal, no
 protected mode.** EMS on tier 0 never touches the XMS mover stack.
+
+### Hot-path performance (86Box PIT-timed, 4.77 MHz 8088, `ems5150`)
+Two hot paths carry hand-tuned target code; both were measured (PIT ch0, 1 count = 4 CPU
+cycles on this clock — see the bench note below), not just estimated:
+
+- **`ems_conv` bulk-move primitive** (`ems_conv_asm.asm`, `rep movsw` + odd-tail `movsb`,
+  replacing the old far byte loop): **5.57× faster** at the n=32 bounce-chunk size —
+  4491 → 806 CPU cycles per 32-byte copy. The byte loop ran ~140 cyc/byte (per-iteration
+  pointer recompute + far EA on a prefetch-starved 8088); the primed string op erases that.
+  This is the bigger, unambiguous win.
+- **44h map fast path** (`bd_map_io` + direct `outp`, skipping the JIT emit + indirect call
+  when the board is a single-`OUT` family): **1.25× faster** — 1130 → 906 CPU cycles per map.
+  Modest *by design*: both paths pay the same single ISA `OUT` to the bank register, and
+  `bd_map_io`/`outp` are themselves real calls, so skipping `bd_synthesize_map`'s 10 byte-writes
+  + the indirect call saves ~225 cyc, not a multiple. It is a **free** win — the emitter and
+  `bd_map_io` are asserted byte-equivalent in `test_ems_board.c` — but it should not be oversold
+  as the dominant cost on this path; the `OUT` itself is.
+
+*Caveat: 86Box's 808x core is cycle-faithful (prefetch queue, bus, ISA wait states) but is an
+emulator, not silicon — treat the figures as indicative. Verified via `wdis` that neither loop
+was hoisted or dead-store-eliminated.*
 
 ---
 

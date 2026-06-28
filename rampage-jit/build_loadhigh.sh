@@ -110,12 +110,15 @@ if [ -n "$EMS" ]; then
   echo "== EMS: building the separate tier-0 EMS blob =="
   # bd_io (not ck_io): the EMS blob needs only io_read/write_byte + bd_mem_*, NOT
   # ck_io.c's 286 chipset HAL -- linking the lean bd_io keeps that out of the blob.
-  for c in ems_core ems_move ems_conv ems_board ems_provider board jit board_detect bd_io; do
+  # ems_conv is target-implemented in asm (ems_conv_asm.asm); its C file holds
+  # only the host simulation, so it is NOT compiled into the blob here.
+  for c in ems_core ems_move ems_board ems_provider board jit board_detect bd_io; do
     wcc $CFLAGS -dXMM_TIER=0 -fo=$c.ems.obj $c.c
   done
-  nasm -f obj -dXMM_TIER=0 ems67.asm    -o ems67.obj
-  nasm -f obj -dXMM_TIER=0 ems_head.asm -o ems_head.obj
-  EMSOBJS="ems_head.obj,ems67.obj,ems_core.ems.obj,ems_move.ems.obj,ems_conv.ems.obj,ems_board.ems.obj,ems_provider.ems.obj,board.ems.obj,jit.ems.obj,board_detect.ems.obj,bd_io.ems.obj"
+  nasm -f obj -dXMM_TIER=0 ems67.asm        -o ems67.obj
+  nasm -f obj -dXMM_TIER=0 ems_head.asm     -o ems_head.obj
+  nasm -f obj -dXMM_TIER=0 ems_conv_asm.asm -o ems_conv_asm.obj
+  EMSOBJS="ems_head.obj,ems67.obj,ems_conv_asm.obj,ems_core.ems.obj,ems_move.ems.obj,ems_board.ems.obj,ems_provider.ems.obj,board.ems.obj,jit.ems.obj,board_detect.ems.obj,bd_io.ems.obj"
   link_eng eng_ems.bin  ""             "op map=eng_ems.map" "$EMSOBJS"
   link_eng eng_emsa.bin "OFFSET=0x800"  ""                  "$EMSOBJS"
   link_eng eng_emsb.bin "OFFSET=0x1000" ""                  "$EMSOBJS"

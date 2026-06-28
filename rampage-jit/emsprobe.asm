@@ -17,6 +17,9 @@
 ;   E3 <ver>     AH=46h Get Version             (40 = EMS 4.0 BCD / 32 = lean 3.2)
 ;   EE <fn40>    AH=58h/01 Get Mappable-Phys count (a 4.0-only fn): 00 = served
 ;                (full 4.0), 84 = UNDEF_FUNCTION (lean 3.2 reclaimed the handler)
+;   DC <lo> DD <hi>  58h/00 Get Mappable Array entry0.segment, copied out by the
+;                ems_conv_write rep-movsw port: 00 D0 (D000) on full 4.0 proves
+;                the copy works on hardware; 7E 7E sentinel when lean-gated
 ;   E4 <flo> E5 <fhi>   AH=41h Get Frame Segment (BX; expect 00 D0 = D000)
 ;   E6 <tlo> E7 <thi>   AH=42h Get Page Count    (DX total pages)
 ;   E8 <stat>    AH=43h Allocate 2 pages         (00 ok; handle in DX)
@@ -107,6 +110,28 @@ start:
         mov     [cs:v_fn40], ah         ; 00 = served (4.0); 84 = refused (lean 3.2)
         MARK    0EEh
         mov     al, [cs:v_fn40]
+        EMIT
+
+        ; 58h/00 Get Mappable Array -> ES:DI: the manager copies the entries out
+        ; with ems_conv_write (the rep movsw port). On full 4.0 entry0.segment ==
+        ; the page frame (D000), proving the copy ran correctly ON HARDWARE; on
+        ; lean 3.2 the fn is gated (AH=84) and the buffer keeps its 7E7E sentinel.
+        mov     word [cs:arraybuf], 07E7Eh
+        push    es
+        mov     ax, cs
+        mov     es, ax
+        mov     di, arraybuf
+        mov     ah, 58h
+        mov     al, 0
+        int     67h
+        pop     es
+        mov     ax, [cs:arraybuf]       ; entry0.segment
+        mov     [cs:v_arr0], ax
+        MARK    0DCh                     ; entry0 seg lo (expect 00 on 4.0)
+        mov     al, [cs:v_arr0]
+        EMIT
+        MARK    0DDh                     ; entry0 seg hi (expect D0 on 4.0)
+        mov     al, [cs:v_arr0+1]
         EMIT
 
         mov     ah, 41h                 ; Get Page Frame Segment -> BX
@@ -235,6 +260,8 @@ v_det    db 0
 v_xms    db 0
 v_ver    db 0
 v_fn40   db 0
+v_arr0   dw 0
+arraybuf resb 32                        ; 58h/00 mappable-array dest (ems_conv_write)
 v_frame  dw 0
 v_total  dw 0
 v_handle dw 0

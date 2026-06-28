@@ -104,6 +104,13 @@ TEMSM="$(mktemp -t rampage_emsmove_test.XXXXXX)"
 rm -f "$TEMSM"
 
 echo
+echo "### ems_conv copy port equivalence test ###"
+TEMSC="$(mktemp -t rampage_emsconv_test.XXXXXX)"
+"$CC" -Wall -Wextra -std=c89 -o "$TEMSC" ems_core.c ems_move.c ems_conv.c test_ems_conv.c
+"$TEMSC"
+rm -f "$TEMSC"
+
+echo
 echo "### EMS backend over the board JIT test ###"
 TEMSB="$(mktemp -t rampage_emsboard_test.XXXXXX)"
 "$CC" -Wall -Wextra -std=c89 -o "$TEMSB" ems_core.c ems_move.c ems_conv.c ems_board.c board.c jit.c test_ems_board.c
@@ -139,7 +146,8 @@ if command -v nasm >/dev/null 2>&1; then
     nasm -f obj -dXMM_TIER=0 -dEMS ems67.asm  -o /tmp/rampage_ems67ems.obj  && echo "  ems67.asm -dEMS: OK"  || EMSBOK=0
     nasm -f obj -dXMM_TIER=0 -dEMS xmmeng.asm -o /tmp/rampage_xmmengems.obj && echo "  xmmeng.asm -dEMS: OK" || EMSBOK=0
     nasm -f obj -dXMM_TIER=0 ems_head.asm     -o /tmp/rampage_emshead.obj   && echo "  ems_head.asm: OK"     || EMSBOK=0
-    rm -f /tmp/rampage_ems67ems.obj /tmp/rampage_xmmengems.obj /tmp/rampage_emshead.obj
+    nasm -f obj -dXMM_TIER=0 ems_conv_asm.asm -o /tmp/rampage_emsconv.obj   && echo "  ems_conv_asm.asm: OK" || EMSBOK=0
+    rm -f /tmp/rampage_ems67ems.obj /tmp/rampage_xmmengems.obj /tmp/rampage_emshead.obj /tmp/rampage_emsconv.obj
 else
     echo "  (nasm not on PATH; -dEMS asm checks skipped)"
 fi
