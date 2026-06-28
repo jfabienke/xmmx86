@@ -83,9 +83,18 @@ rh_seg    dw    0
 old_2f    dd    0
 eng_entry dd    0                        ; far ptr to the engine (UMB:0, or low fallback)
 %ifdef EMS
-cur_tier  db    0                        ; CPU tier (0/1/2); EMS wires only on tier 0
-ems_eng   dd    0                        ; far ptr to the engine EMS entry (engine:8)
-ENG_EMS_ENTRY equ 8                      ; fixed engine offset of ems_eng_entry (xmmeng.asm)
+cur_tier  db    0                        ; CPU tier (0/1/2); EMS only on tier 0
+ems_kept  db    0                        ; 1 if the EMS blob was placed (a board was found)
+ems_eng   dd    0                        ; far ptr to the placed EMS blob INT 67h entry
+ems_seg      dw 0                        ; placed EMS blob segment           (INIT scratch)
+ems_base_off dw 0                        ; placed EMS blob base offset        (INIT scratch)
+ems_det_ptr  dd 0                        ; far ptr to the EMS blob detect entry (INIT scratch)
+EMS_OFF_INT67  equ 0                     ; EMS blob entry offsets (ems_head.asm ABI)
+EMS_OFF_DETECT equ 3
+%ifndef ENG_END_EMS
+%define ENG_END_EMS 0x2976               ; EMS blob DGROUP size (build_loadhigh passes the real one)
+%endif
+EMS_PARA equ (ENG_END_EMS + 15) / 16     ; EMS blob size in paragraphs (UMB reservation)
 %endif
 
 strategy:
@@ -158,21 +167,44 @@ ems_entry_tramp:
         jmp     far [cs:ems_eng]
 
 ;----------------------------------------------------------------------------
-; ems_wire (resident _TEXT): present EMS on tier 0. eng_entry must already point
-; at the placed engine. Compute the engine EMS far-entry (base + ENG_EMS_ENTRY)
-; and hook INT 67h -> ems_entry_tramp. No device chaining and no map offsets: the
-; driver header is already named EMMXXXX0, and the engine EMS entry is at the
-; fixed offset 8. (Seeding a board via ems_provider_init is engine-side + pending
-; board recognition; until then the manager reports 0 pages -- EMS present, no
-; expanded memory.)
+; ems_present (resident _TEXT): on tier 0, place the SEPARATE EMS blob right
+; after the placed engine, ask its INIT probe (offset EMS_OFF_DETECT) whether a
+; board is present, and either KEEP it (hook INT 67h -> the blob) or RECLAIM it
+; (rename the header so EMS isn't detected). The caller adjusts resident-end /
+; the UMB claim from ems_kept. eng_entry must already point at the placed engine;
+; CS = this stub segment. No device chaining: the header is named EMMXXXX0 and
+; the blob exposes int67_handler at its base + EMS_OFF_INT67.
 ;----------------------------------------------------------------------------
-ems_wire:
+ems_present:
+        mov     byte [cs:ems_kept], 0
         cmp     byte [cs:cur_tier], 0
-        jne     .done
-        mov     ax, [cs:eng_entry]      ; engine base offset (0 high / init_base low)
-        add     ax, ENG_EMS_ENTRY
+        jne     .done                   ; EMS is tier-0 only
+        ; EMS blob base = engine base + engine extent (sel_engend = ENG_END0)
+        mov     ax, [cs:eng_entry]
+        add     ax, [cs:sel_engend]
+        mov     [cs:ems_base_off], ax
+        mov     ax, [cs:eng_entry+2]
+        mov     [cs:ems_seg], ax
+        call    ems_reloc_copy          ; relocate blob_ems for that base + place it there
+        ; far-call the blob's detect entry: bd_detect(0) -> AX = board ptr (0 = none)
+        mov     ax, [cs:ems_base_off]
+        add     ax, EMS_OFF_DETECT
+        mov     [cs:ems_det_ptr], ax
+        mov     ax, [cs:ems_seg]
+        mov     [cs:ems_det_ptr+2], ax
+        push    ds
+        push    es
+        xor     ax, ax                  ; tier 0
+        call    far [cs:ems_det_ptr]
+        pop     es
+        pop     ds
+        test    ax, ax
+        jz      .noboard
+        ; board found: aim the INT 67h trampoline at the blob + hook the vector
+        mov     ax, [cs:ems_base_off]
+        add     ax, EMS_OFF_INT67
         mov     [cs:ems_eng], ax
-        mov     ax, [cs:eng_entry+2]    ; engine segment
+        mov     ax, [cs:ems_seg]
         mov     [cs:ems_eng+2], ax
         push    es
         xor     cx, cx
@@ -182,7 +214,48 @@ ems_wire:
         mov     [es:67h*4+2], cs
         sti
         pop     es
+        mov     byte [cs:ems_kept], 1
+        ret
+.noboard:
+        ; no board: leave INT 67h unhooked and rename EMMXXXX0 -> XMSXXXX0 so the
+        ; device-open EMS probe fails too (DOS reads the name from the header per
+        ; open). The blob is not kept -> the caller reclaims its bytes.
+        mov     byte [cs:header+0Ah], 'X'
+        mov     byte [cs:header+0Ch], 'S'
 .done:  ret
+
+;----------------------------------------------------------------------------
+; ems_reloc_copy (resident _TEXT): relocate blob_ems (incbin'd in this stub's
+; _ITEXT) for base = ems_base_off, then copy it to ems_seg:ems_base_off. The
+; source sits far above the destination in both placement paths, so the forward
+; copy never overwrites a source byte before reading it. Runs from _TEXT (the
+; engine copy-down, if any, is already done and never reaches blob_ems).
+;----------------------------------------------------------------------------
+ems_reloc_copy:
+        push    ds
+        push    es
+        mov     si, reloc_ems
+        mov     cx, (reloc_ems_end - reloc_ems) / 2
+        mov     bp, blob_ems
+        mov     ax, [cs:ems_base_off]
+        jcxz    .rdone
+.rl:    mov     di, [cs:si]             ; reloc[i] = word offset within the blob
+        add     di, bp
+        add     [cs:di], ax             ; 0-based ref -> ems_base_off-based
+        add     si, 2
+        loop    .rl
+.rdone:
+        mov     ax, cs
+        mov     ds, ax                  ; source segment = this stub (blob_ems)
+        mov     si, blob_ems
+        mov     es, [cs:ems_seg]
+        mov     di, [cs:ems_base_off]
+        mov     cx, blob_ems_end - blob_ems
+        cld
+        rep     movsb
+        pop     es
+        pop     ds
+        ret
 %endif
 
 ;----------------------------------------------------------------------------
@@ -202,9 +275,14 @@ finalize_low:
         mov     word [cs:eng_entry], init_base
         mov     [cs:eng_entry+2], cs
 %ifdef EMS
-        call    ems_wire                ; tier-0 EMS: hook INT 67h at the placed engine
+        call    ems_present             ; tier-0: place + probe the EMS blob (sets ems_kept)
+        mov     ax, [cs:sel_engend]      ; recompute resident-end (ems_present clobbered AX)
+        cmp     byte [cs:ems_kept], 0
+        je      .resend
+        add     ax, ENG_END_EMS          ; board found -> resident covers the EMS blob too
+.resend:
 %endif
-        add     ax, init_base           ; resident-end = init_base + tier ENG_END
+        add     ax, init_base           ; resident-end = init_base + tier ENG_END (+EMS)
         les     bx, [cs:rh_off]
         mov     word [es:bx+14], ax
         mov     word [es:bx+16], cs
@@ -223,7 +301,7 @@ do_init:
 %endif
         call    detect_tier             ; AL = 0 (8086) / 1 (286) / 2 (386+)
 %ifdef EMS
-        mov     [cs:cur_tier], al       ; remember tier; ems_wire gates on tier 0
+        mov     [cs:cur_tier], al       ; remember tier; ems_present gates on tier 0
 %endif
         call    select_tier             ; fill sel_* from AL
 %ifdef LHTRACE
@@ -238,7 +316,13 @@ do_init:
 
 %ifdef LOADHIGH
         mov     ax, [cs:sel_engpara]
-        mov     [cs:eng_para], ax       ; uma_find sizes the run for THIS tier
+%ifdef EMS
+        cmp     byte [cs:cur_tier], 0
+        jne     .epdone
+        add     ax, EMS_PARA            ; reserve UMB room for the EMS blob too (tier 0)
+.epdone:
+%endif
+        mov     [cs:eng_para], ax       ; uma_find sizes the run for THIS tier (+EMS)
         call    uma_find                ; -> AX = UMB segment (0 if none)
         test    ax, ax
         jz      .low
@@ -260,16 +344,6 @@ do_init:
         mov     word [cs:eng_entry], 0
         mov     [cs:eng_entry+2], ax
 
-        ; --- hand the engine the UMB remainder (run - engine slice) (#74) ---
-        mov     ax, [cs:umb_run_para]
-        sub     ax, [cs:eng_para]       ; paragraphs left after the engine
-        jbe     .noumbrem
-        mov     es, [cs:umb_seg]
-        mov     [es:6], ax              ; boot_umb_para
-        mov     ax, [cs:umb_seg]
-        add     ax, [cs:eng_para]
-        mov     [es:4], ax              ; boot_umb_seg = remainder start
-.noumbrem:
 %ifdef LHTRACE
         mov     al, 06Ah                ; stage: high-placed, INT 2Fh next
         out     080h, al
@@ -277,8 +351,26 @@ do_init:
 %endif
         call    hook_2f
 %ifdef EMS
-        call    ems_wire                ; tier-0 EMS: hook INT 67h at the placed (UMB) engine
+        call    ems_present             ; tier-0: place + probe the EMS blob in the UMB
 %endif
+        ; --- hand the engine the UMB remainder after engine (+EMS if kept) (#74) ---
+        mov     ax, [cs:sel_engpara]    ; engine slice (NOT eng_para: that reserved EMS)
+%ifdef EMS
+        cmp     byte [cs:ems_kept], 0
+        je      .umbused
+        add     ax, EMS_PARA            ; board found -> the EMS blob is part of the engine slice
+.umbused:
+%endif
+        mov     dx, ax                  ; dx = paragraphs used in the UMB
+        mov     ax, [cs:umb_run_para]
+        sub     ax, dx                  ; paragraphs left after engine (+EMS)
+        jbe     .noumbrem
+        mov     es, [cs:umb_seg]
+        mov     [es:6], ax              ; boot_umb_para
+        mov     ax, [cs:umb_seg]
+        add     ax, dx
+        mov     [es:4], ax              ; boot_umb_seg = remainder start
+.noumbrem:
         ; --- resident-end = init_base: DOS reclaims _ITEXT (engine now in UMA) ---
         les     bx, [cs:rh_off]
         mov     word [es:bx+14], init_base
@@ -718,3 +810,13 @@ blob1_end:
         align   2
 blob2:  incbin  "eng_t2.bin"
 blob2_end:
+%ifdef EMS
+;--- the separate tier-0 EMS blob + reloc table (init-only; placed only when a
+;    board is found, else reclaimed with the rest of _ITEXT) ---
+        align   2
+reloc_ems: incbin "reloc_ems.bin"
+reloc_ems_end:
+        align   2
+blob_ems:  incbin "eng_ems.bin"
+blob_ems_end:
+%endif

@@ -46,28 +46,20 @@
         extern xms_umb_init_            ; int  xms_umb_init(const xms_umb_region_t*, int)  (#74)
         extern _edata                   ; start of engine BSS (0xC000-based)
         extern _end                     ; end   of engine BSS
-%ifdef EMS
-        extern int67_handler            ; EMS INT 67h handler (ems67.asm, tier 0 only)
-%endif
 
 ;----------------------------------------------------------------------------
 ; Entry at the blob base (0xC000): the low A20 trampoline far-jmps here.
 ; A fixed 8-byte header so the stub can hand us boot params by offset (an ABI,
 ; like eng_entry@0): [jmp near (3)][pad (1)][boot UMB region: seg, paras (4)].
-; With EMS (tier 0), a second fixed far-entry lands at offset 8: the low stub's
-; INT 67h trampoline far-jmps to engine:8, which jmps to int67_handler. Offset 8
-; is the ABI the stub's ENG_EMS_ENTRY constant relies on -- keep the boot header
-; exactly 4 bytes so this stays put.
+; EMS is no longer an entry here -- it lives in a SEPARATE tier-0 EMS blob
+; (ems_head.asm) the stub places only when a board is found, so the XMS engine
+; carries no EMS code regardless of the EMS build option.
 ;----------------------------------------------------------------------------
 eng_base:
         jmp     xms_entry               ; offset 0 (NASM may emit a 2- or 3-byte jmp)
         align   4                       ; force the boot header to offset 4 regardless
 boot_umb_seg    dw 0                    ; offset 4: claimable UMB region seg (0 = none) (#74)
 boot_umb_para   dw 0                    ; offset 6: UMB region size in paragraphs
-%ifdef EMS
-ems_eng_entry:                          ; offset 8: fixed EMS far-entry target
-        jmp     int67_handler           ;   (stub INT 67h trampoline jmps here)
-%endif
 
 ;----------------------------------------------------------------------------
 ; xms_entry: far-jmp'd here by the low A20 trampoline (the client far-called

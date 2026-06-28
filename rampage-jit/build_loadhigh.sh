@@ -68,27 +68,18 @@ build_tier() {  # $1=tier  $2=C source list (space)  $3=link objs (comma)  $4=xm
 }
 
 # EMS provider (LIM 4.0) is tier-0-only and opt-in: `EMS=1 ./build_loadhigh.sh`.
-# When enabled, its objects join the TIER-0 blob (and only that one), the tier-0
-# engine + the low stub are built -dEMS (EMS device name + INT 67h trampoline +
-# ems_wire). tiers 1/2 are untouched, so their blobs do not grow.
-# board.c + jit.c are pulled in because the EMS backend (ems_board.c) maps pages
-# by JITing the board bank-switch primitive via bd_synthesize_map/bd_window_for_seg
-# -- without them the tier-0 EMS link fails with unresolved symbols.
-EMS_C=""; EMS_OBJ=""; EMS_ENG=""; EMS_STUB=""
-if [ -n "$EMS" ]; then
-  echo "== EMS enabled: adding the LIM 4.0 provider to the tier-0 blob =="
-  nasm -f obj -dXMM_TIER=0 ems67.asm -o ems67.obj
-  EMS_C="ems_core ems_move ems_conv ems_board ems_provider board jit board_detect"
-  EMS_OBJ=",ems67.obj,ems_core.t0.obj,ems_move.t0.obj,ems_conv.t0.obj,ems_board.t0.obj,ems_provider.t0.obj,board.t0.obj,jit.t0.obj,board_detect.t0.obj"
-  EMS_ENG="-dEMS"
-  EMS_STUB="-dEMS"
-fi
+# It is built as its OWN base-0 blob (eng_ems.bin + reloc_ems.bin), NOT welded
+# into the tier-0 engine, so the low stub can place it only when INIT recognizes
+# a board and reclaim the whole blob (its own DGROUP, ~10 KB) otherwise. tiers
+# 1/2 and the tier-0 XMS engine are unchanged; only the low stub is built -dEMS.
+# The blob build itself is below (after the tier engines).
+EMS_STUB=""
 
-echo "== tier 0 (8086): UMB-only${EMS:+ + EMS} =="
+echo "== tier 0 (8086): UMB-only =="
 build_tier 0 \
-  "xms_core xms_a20 xms_umb mm_provider ck_io $EMS_C" \
-  "xmmeng.t0.obj,xms_core.t0.obj,xms_a20.t0.obj,xms_umb.t0.obj,mm_provider.t0.obj,ck_io.t0.obj,ckhigh.obj$EMS_OBJ" \
-  "$EMS_ENG"
+  "xms_core xms_a20 xms_umb mm_provider ck_io" \
+  "xmmeng.t0.obj,xms_core.t0.obj,xms_a20.t0.obj,xms_umb.t0.obj,mm_provider.t0.obj,ck_io.t0.obj,ckhigh.obj" \
+  ""
 
 echo "== tier 1 (286): +EMB/HMA/LOADALL =="
 build_tier 1 \
@@ -101,6 +92,26 @@ build_tier 2 \
   "xms_core xms_a20 xms_hma xms_emb xms_umb ext_mem gxfer mm_provider ck_io" \
   "xmmeng.t2.obj,xms_core.t2.obj,xms_a20.t2.obj,xms_hma.t2.obj,xms_emb.t2.obj,xms_umb.t2.obj,ext_mem.t2.obj,gxfer.t2.obj,unreal.obj,ckcpu.obj,ckhigh.obj,mm_provider.t2.obj,ck_io.t2.obj" \
   ""
+
+# --- the separate tier-0 EMS blob (EMS=1): its own base-0 blob + reloc table,
+#     placed by the stub only when a board is found (else reclaimed). ems_head
+#     is linked FIRST so its entry table is at the blob base (offset 0). ---
+if [ -n "$EMS" ]; then
+  echo "== EMS: building the separate tier-0 EMS blob =="
+  for c in ems_core ems_move ems_conv ems_board ems_provider board jit board_detect ck_io; do
+    wcc $CFLAGS -dXMM_TIER=0 -fo=$c.ems.obj $c.c
+  done
+  nasm -f obj -dXMM_TIER=0 ems67.asm    -o ems67.obj
+  nasm -f obj -dXMM_TIER=0 ems_head.asm -o ems_head.obj
+  EMSOBJS="ems_head.obj,ems67.obj,ems_core.ems.obj,ems_move.ems.obj,ems_conv.ems.obj,ems_board.ems.obj,ems_provider.ems.obj,board.ems.obj,jit.ems.obj,board_detect.ems.obj,ck_io.ems.obj"
+  link_eng eng_ems.bin  ""             "op map=eng_ems.map" "$EMSOBJS"
+  link_eng eng_emsa.bin "OFFSET=0x800"  ""                  "$EMSOBJS"
+  link_eng eng_emsb.bin "OFFSET=0x1000" ""                  "$EMSOBJS"
+  derive_reloc eng_ems.bin eng_emsa.bin eng_emsb.bin reloc_ems.bin
+  EMS_END=0x$(grep -i '^DGROUP' eng_ems.map | awk '{print $3}')
+  echo "ENG_END_EMS=$EMS_END  ($(wc -c < eng_ems.bin) blob bytes)"
+  EMS_STUB="-dEMS -dENG_END_EMS=$EMS_END"
+fi
 
 # per-tier resident extent = DGROUP size (end of BSS) from each map
 E0=0x$(grep -i '^DGROUP' eng_t0.map | awk '{print $3}')
@@ -118,5 +129,7 @@ wlink op quiet ORDER CLNAME CODE CLNAME ITEXT format raw bin name xmmx86.sys fil
 
 echo "built xmmx86.sys ($(wc -c < xmmx86.sys) bytes)  mode=${1:-LOW}${EMS:+  EMS=on}"
 
-# tidy the per-tier intermediates (keep the maps + reloc/bin for inspection)
+# tidy the per-tier intermediates (keep the maps + reloc/bin for inspection;
+# keep eng_ems.bin + reloc_ems.bin -- the stub incbin's them)
 rm -f *.t0.obj *.t1.obj *.t2.obj eng_t0a.bin eng_t0b.bin eng_t1a.bin eng_t1b.bin eng_t2a.bin eng_t2b.bin
+rm -f *.ems.obj eng_emsa.bin eng_emsb.bin
