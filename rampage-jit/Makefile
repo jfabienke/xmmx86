@@ -152,13 +152,16 @@ xmmx86.obj : xmmx86.asm
 
 # ---- LIM EMS provider (tier-0 only). The integrated driver is built via
 # ---- `EMS=1 ./build_loadhigh.sh` (adds these to the tier-0 blob, -dEMS the
-# ---- tier-0 engine + stub). These rules give wmake parity for the objects.
+# ---- tier-0 engine + stub); that script is authoritative for the EMS link set.
+# ---- These rules give wmake parity for the C/asm objects. NB the conv copy
+# ---- primitive is the nasm ems_conv_asm.obj: ems_conv.c is host-only (its
+# ---- target branch compiles to no code under Watcom), so it is not built here.
 ems_core.obj : ems_core.c ems.h
 	$(CC) $(CFLAGS) -fo=ems_core.obj ems_core.c
 ems_move.obj : ems_move.c ems.h
 	$(CC) $(CFLAGS) -fo=ems_move.obj ems_move.c
-ems_conv.obj : ems_conv.c ems.h
-	$(CC) $(CFLAGS) -fo=ems_conv.obj ems_conv.c
+ems_conv_asm.obj : ems_conv_asm.asm
+	$(AS) -f obj ems_conv_asm.asm -o ems_conv_asm.obj
 ems_board.obj : ems_board.c ems.h ems_board.h board.h rampage.h
 	$(CC) $(CFLAGS) -fo=ems_board.obj ems_board.c
 ems_provider.obj : ems_provider.c ems.h ems_board.h board.h
