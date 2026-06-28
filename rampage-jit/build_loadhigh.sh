@@ -69,8 +69,13 @@ print("  %s: %d reloc entries, %d engine bytes" % (os.environ["OUT"], cnt, len(b
 
 build_tier() {  # $1=tier  $2=C source list (space)  $3=link objs (comma)  $4=xmmeng extra-defs
   T="$1"
-  for c in $2; do wcc $CFLAGS -dXMM_TIER=$T -fo=$c.t$T.obj $c.c; done
-  nasm -f obj -dXMM_TIER=$T $4 xmmeng.asm -o xmmeng.t$T.obj
+  # CACHE=1 compiles the minimal RAM-board caching hook into the tier-1/2 engine
+  # (gated XMM_CACHE): the resident seam that drives the board-conditional caching
+  # blob. Building with and without CACHE measures its board-less resident cost.
+  XC=""
+  if [ -n "$CACHE" ] && [ "$T" -ge 1 ]; then XC="-dXMM_CACHE"; fi
+  for c in $2; do wcc $CFLAGS -dXMM_TIER=$T $XC -fo=$c.t$T.obj $c.c; done
+  nasm -f obj -dXMM_TIER=$T $XC $4 xmmeng.asm -o xmmeng.t$T.obj
   link_eng eng_t$T.bin    ""              "op map=eng_t$T.map" "$3"
   link_eng eng_t${T}a.bin "OFFSET=0x800"  ""                   "$3"
   link_eng eng_t${T}b.bin "OFFSET=0x1000" ""                   "$3"
