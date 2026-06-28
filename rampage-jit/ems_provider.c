@@ -8,6 +8,16 @@
  * after which INT 67h is live. Pure C (the asm does only the vector hook +
  * device chain), so the provisioning decision is host-testable.
  *
+ * Two-phase, cold/warm split (so the detect machinery is reclaimable):
+ *   - ems_detect_level() runs at the stub's INIT detect-thunk: it recognizes a
+ *     board, RAM-probes its installed pages, picks the API level, and CACHES the
+ *     result (board + frame + pages) for the seed. It and all of board_detect.c
+ *     live in the CODEINIT segment, which the stub drops from the resident image
+ *     after INIT -- nothing here is called again at run time.
+ *   - ems_autostart() runs (resident) on the first INT 67h and seeds purely from
+ *     the cache; it must NOT reference the detect code, or the linker would pull
+ *     that code back into the resident segment.
+ *
  * EMS is tier-0 only and opt-in (/EMS); the INIT path simply does not call this
  * on 286+ or without the option, and a return of 0 means "EMS not provisioned"
  * (no board, no valid frame, or no pages) -- INIT then skips the INT 67h hook
@@ -20,6 +30,18 @@
 
 static int          g_active;    /* 1 once EMS is provisioned                 */
 static unsigned int g_frame;     /* the active page-frame segment (0 if off)  */
+
+/* INIT-cached detection result: written by ems_detect_level() at the INIT
+ * detect-thunk, read by ems_autostart() at the first INT 67h. It MUST sit in
+ * _DATA, never _BSS -- the first-INT-67h BSS wipe (ems_head.asm) runs before
+ * ems_autostart, so a _BSS cache would be cleared before the seed reads it. The
+ * non-zero member initializer forces the whole aggregate into _DATA (the same
+ * reason g_ems_level survives). `bd == 0` means "no board detected". */
+static struct {
+    const board_descriptor_t *bd;
+    unsigned int              frame;
+    unsigned int              pages;
+} g_det = { 0, 0, 1u };
 
 /* A valid 64 KB EMS page frame sits in the UMA, is 16 KB-aligned, and its four
  * windows fit below 1 MB. (Whether the window is actually free is the UMA
@@ -56,11 +78,38 @@ int ems_provider_init(const board_descriptor_t *bd, unsigned int frame_seg,
     return 1;
 }
 
-/* Board capacity in 16 KB pages: a first-cut total for the provider. This is the
- * descriptor ceiling (max_page+1); a partially-populated board has fewer, so
- * accurate RAM-probe sizing (map each candidate page, test the frame through the
- * uma seam) is a refinement -- tracked with the write-only probe TODO in
- * board_detect.c. ems_board_install caps to the same ceiling and EMS_MAX_PAGES. */
+/* INIT one-shot (resident): bring EMS up over the board cached by the INIT
+ * detect-thunk. Runs on the first INT 67h, AFTER the detect code (CODEINIT) has
+ * been reclaimed, so it seeds purely from g_det -- it must not call bd_detect /
+ * installed_pages (that would drag the detect code back into the resident
+ * image). Returns 1 if EMS is now provisioned, 0 if no board was cached. */
+int ems_autostart(int tier)
+{
+    (void)tier;
+    if (g_det.bd == 0) return 0;                /* no board detected at INIT */
+    return ems_provider_init(g_det.bd, g_det.frame, g_det.pages);
+}
+
+/* INIT queries: did EMS come up, and at which frame? (asm uses these to decide
+ * whether to hook INT 67h / chain the device, and to fill 41h's frame.) */
+int          ems_provider_active(void) { return g_active; }
+unsigned int ems_provider_frame(void)  { return g_frame; }
+
+/*============================================================================
+ * INIT-only detect machinery (CODEINIT): reclaimed by the stub after INIT.
+ * Nothing below is called at run time -- ems_detect_level caches its result for
+ * the resident ems_autostart above, and the stub drops this segment (and all of
+ * board_detect.c) from the resident image once the detect-thunk returns.
+ *============================================================================*/
+#if defined(__WATCOMC__)
+#pragma code_seg ( "EMS_INIT_TEXT", "CODEINIT" )
+#endif
+
+/* Board capacity ceiling in 16 KB pages (descriptor max_page+1): the FALLBACK
+ * page count for a non-probeable family (AST / no UMA frame). For probeable
+ * boards installed_pages() supersedes this with the RAM-probed installed count
+ * (board_detect.c bd_count_pages). ems_board_install caps to this ceiling and
+ * EMS_MAX_PAGES. */
 static unsigned int autosize_pages(const board_descriptor_t *bd)
 {
     unsigned long n = (unsigned long)bd->max_page + 1u;
@@ -68,19 +117,45 @@ static unsigned int autosize_pages(const board_descriptor_t *bd)
     return (unsigned int)n;
 }
 
-/* INIT one-shot: recognize a slot-eligible board for this CPU tier and bring EMS
- * up over it. Returns 1 if EMS is now provisioned (INIT should hook INT 67h and
- * present EMMXXXX0), 0 if no board was found or seeding failed (INIT then leaves
- * EMS absent -- never advertises EMMXXXX0 with no backing). The whole decision is
- * host-testable end to end through the io + board-JIT seams. */
-int ems_autostart(int tier)
+/* Installed-RAM size in 16 KB pages: probe the board's populated pages
+ * (bd_count_pages), and fall back to the descriptor ceiling for a non-probeable
+ * family (AST / no UMA frame) where the probe returns 0. This is the accurate
+ * page count -- it both seeds the provider (so it never advertises pages the
+ * board can't back) and drives the auto API-level choice (a partially-stuffed
+ * board < 1 MB gets lean EMS 3.2). Capped to EMS_MAX_PAGES. */
+static unsigned int installed_pages(const board_descriptor_t *bd)
 {
-    const board_descriptor_t *bd = bd_detect(tier);
-    if (bd == 0) return 0;                          /* no recognized board */
-    return ems_provider_init(bd, bd->frame_seg, autosize_pages(bd));
+    unsigned int n = bd_count_pages(bd);
+    if (n == 0)              n = autosize_pages(bd);   /* non-probeable -> ceiling */
+    if (n > EMS_MAX_PAGES)   n = EMS_MAX_PAGES;
+    return n;
 }
 
-/* INIT queries: did EMS come up, and at which frame? (asm uses these to decide
- * whether to hook INT 67h / chain the device, and to fill 41h's frame.) */
-int          ems_provider_active(void) { return g_active; }
-unsigned int ems_provider_frame(void)  { return g_frame; }
+/* INIT detect-probe (runs at the stub's offset-3 entry, BEFORE any seeding):
+ * recognize a slot-eligible board and auto-pick the EMS API level from its
+ * INSTALLED RAM (bd_count_pages, not the descriptor ceiling) -- the automatic
+ * form of LTEMM's API-level reclaim: a board with < 1 MB populated gets lean
+ * 3.2 and its 4.0 handler tail is reclaimed at INIT. Caches the board + frame +
+ * page count for the lazy ems_autostart, sets g_ems_level (which drives 46h's
+ * version + the dispatcher's 4.0 gate), and returns it (EMS_VERSION_BCD=0x40
+ * full / EMS_VERSION_32=0x32 lean), or 0 if no board (EMS not presented). */
+int ems_detect_level(int tier)
+{
+    const board_descriptor_t *bd = bd_detect(tier);
+
+    g_det.bd = bd;
+    if (bd == 0) {                                  /* no recognized board */
+        g_det.frame = 0;
+        g_det.pages = 0;
+        return 0;
+    }
+    g_det.frame = bd->frame_seg;
+    g_det.pages = installed_pages(bd);
+    g_ems_level = (g_det.pages >= EMS_AUTO_40_MIN_PAGES)
+                ? EMS_VERSION_BCD : EMS_VERSION_32;
+    return (int)g_ems_level;
+}
+
+#if defined(__WATCOMC__)
+#pragma code_seg ( )                      /* back to default _TEXT */
+#endif

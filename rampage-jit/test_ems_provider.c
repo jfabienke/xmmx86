@@ -72,20 +72,60 @@ int main(void)
     check("re-init no board -> inactive",  ems_provider_init(0, 0u, 0u) == 0);
     check("  status unavailable again",    ems_status() == EMS_ERR_HARDWARE);
 
-    /* --- ems_autostart: no board present -> EMS stays absent --- */
+    /* --- ems_autostart: no board present -> EMS stays absent (detect first, as
+     *     the real INIT detect-thunk runs before the first-INT-67h autostart) --- */
     cksim_reset();
     cksim_board_clear();
+    (void)ems_detect_level(0);             /* caches "no board" */
     check("autostart, no board -> 0",      ems_autostart(0) == 0);
     check("  inactive (no false EMS)",     ems_provider_active() == 0);
 
     /* --- ems_autostart: EMS-5150T present -> recognized + provisioned --- */
     cksim_reset();
     cksim_board_install(0x0208, 1 /*high-offset*/, 4, 127);
+    (void)ems_detect_level(0);             /* caches board+frame+pages for the seed */
     check("autostart finds EMS-5150T -> 1", ems_autostart(0) == 1);
     check("  active",                      ems_provider_active() == 1);
     check("  frame == D000 (fixed)",       ems_provider_frame() == 0xD000u);
     check("  sized to board capacity 128", ems_page_count(&total, &avail) == EMS_OK
                                            && total == 128u);
+
+    /* === auto API-level from INSTALLED RAM (the LTEMM-style reclaim trigger) === */
+
+    /* no board -> level 0, EMS not presented */
+    cksim_reset();
+    cksim_board_clear();
+    check("detect_level no board -> 0",        ems_detect_level(0) == 0);
+
+    /* fully-stuffed 2MB EMS-5150T (128 pages >= 64) -> full 4.0 */
+    cksim_reset();
+    cksim_board_install(0x0208, 1, 4, 127);
+    check("detect_level full 2MB -> 4.0",      ems_detect_level(0) == EMS_VERSION_BCD);
+    check("  g_ems_level == 0x40",             g_ems_level == EMS_VERSION_BCD);
+
+    /* half-populated 512KB (32 pages < 64) -> lean 3.2 */
+    cksim_reset();
+    cksim_board_install(0x0208, 1, 4, 127);
+    cksim_board_set_installed(32u);
+    check("detect_level 512KB -> lean 3.2",    ems_detect_level(0) == EMS_VERSION_32);
+    check("  g_ems_level == 0x32",             g_ems_level == EMS_VERSION_32);
+
+    /* boundary: exactly 1MB (64 pages) -> still full 4.0 */
+    cksim_reset();
+    cksim_board_install(0x0208, 1, 4, 127);
+    cksim_board_set_installed(64u);
+    check("detect_level 1MB boundary -> 4.0",  ems_detect_level(0) == EMS_VERSION_BCD);
+
+    /* autostart on a partial board sizes the provider to INSTALLED pages, not the
+     * descriptor ceiling -- so it never advertises RAM the board cannot back */
+    cksim_reset();
+    cksim_board_install(0x0208, 1, 4, 127);
+    cksim_board_set_installed(32u);
+    (void)ems_detect_level(0);                 /* caches the 32-page result for the seed */
+    check("autostart 512KB -> provisioned",    ems_autostart(0) == 1);
+    check("  sized to installed 32 pages",     ems_page_count(&total, &avail) == EMS_OK
+                                               && total == 32u);
+    g_ems_level = EMS_VERSION_BCD;             /* restore default for any later use */
 
     printf("\n--------------------------------------------\n");
     printf("EMS provider tests: %d passed, %d failed\n", g_pass, g_fail);

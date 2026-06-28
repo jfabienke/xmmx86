@@ -14,7 +14,9 @@
 ;   E1 <xmsAL>   XMS install (INT 2Fh 4300h -> AL; 80 = XMS alive) -- both runs
 ;   --- the rest only when det==01 (safe to call INT 67h) ---
 ;   E2 <stat>    AH=40h Get Manager Status      (00 ok)
-;   E3 <ver>     AH=46h Get Version             (40 = EMS 4.0 BCD)
+;   E3 <ver>     AH=46h Get Version             (40 = EMS 4.0 BCD / 32 = lean 3.2)
+;   EE <fn40>    AH=58h/01 Get Mappable-Phys count (a 4.0-only fn): 00 = served
+;                (full 4.0), 84 = UNDEF_FUNCTION (lean 3.2 reclaimed the handler)
 ;   E4 <flo> E5 <fhi>   AH=41h Get Frame Segment (BX; expect 00 D0 = D000)
 ;   E6 <tlo> E7 <thi>   AH=42h Get Page Count    (DX total pages)
 ;   E8 <stat>    AH=43h Allocate 2 pages         (00 ok; handle in DX)
@@ -97,6 +99,14 @@ start:
         mov     [cs:v_ver], al          ; stash (MARK clobbers AL)
         MARK    0E3h
         mov     al, [cs:v_ver]
+        EMIT
+
+        mov     ah, 58h                 ; 4.0-only probe: Get Mappable Phys Array
+        mov     al, 1                   ;   01 = get the count (no buffer needed)
+        int     67h
+        mov     [cs:v_fn40], ah         ; 00 = served (4.0); 84 = refused (lean 3.2)
+        MARK    0EEh
+        mov     al, [cs:v_fn40]
         EMIT
 
         mov     ah, 41h                 ; Get Page Frame Segment -> BX
@@ -224,6 +234,7 @@ emm_name db 'EMMXXXX0'
 v_det    db 0
 v_xms    db 0
 v_ver    db 0
+v_fn40   db 0
 v_frame  dw 0
 v_total  dw 0
 v_handle dw 0

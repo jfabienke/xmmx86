@@ -13,7 +13,7 @@ T2="$(mktemp -t rampage_prov_test.XXXXXX)"
 trap 'rm -f "$T1" "$T2"' EXIT
 
 echo "### emitter golden-vector test ###"
-"$CC" -Wall -Wextra -std=c89 -o "$T1" jit.c main.c
+"$CC" -Wall -Wextra -std=c89 -o "$T1" jit.c jit_batch.c main.c
 "$T1"
 
 echo
@@ -127,7 +127,7 @@ rm -f "$TBD"
 echo
 echo "### tier-0 EMS build inputs (compile + -dEMS assemble) ###"
 EMSBOK=1
-for f in ems_core ems_move ems_conv ems_board ems_provider board jit board_detect; do
+for f in ems_core ems_move ems_conv ems_board ems_provider board jit board_detect bd_io; do
     if "$CC" -Wall -Wextra -std=c89 -DXMM_TIER=0 -c "$f.c" -o "/tmp/rampage_$f.t0.o" 2>"/tmp/rampage_$f.err"; then
         echo "  $f.c: OK"
     else
