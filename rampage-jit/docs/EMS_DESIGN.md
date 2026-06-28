@@ -14,7 +14,9 @@ a board is found, renaming the header `EMMXXXX0`→`XMSXXXX0` otherwise. 171 EMS
 tier-0 EMS build gate green; full INT 67h surface RBIL-conformant (§3a). **Validated on 86Box**
 (2026-06-28, glabios 8088 + `ems5150` card): card-present → EMM live, EMS 4.0, D000/128-page, with a
 byte-verified board-JIT bank-switch; card-absent → blob reclaimed, header `XMSXXXX0`, XMS intact
-(§4). Remaining: accurate RAM-probe page sizing. Last updated: 2026-06-28 08:45 CEST._
+(§4). Measured resident footprint: 4,560 B no-board / 15,184 B with board (a low-path resident-end
+bug that bloated it to ~51 KB was found + fixed — §4). Remaining: accurate RAM-probe page sizing.
+Last updated: 2026-06-28 09:35 CEST._
 
 A LIM EMS (INT 67h / EMM) provider for XMMx86, **scoped to the 8088/8086 (tier 0)**, reusing
 the existing board bank-switch JIT, the UMA scan, and the device-driver framework. Companion
@@ -254,6 +256,23 @@ client (`emsprobe.com`; postcard → stderr `[POST80]`). Both conditional paths 
   header renamed `EMMXXXX0`→`XMSXXXX0`; the client sees **no EMM** (INT 67h vector segment name is
   not `EMMXXXX0`) yet **XMS is still live** (INT 2Fh 4300h → `AL=80`). Stream: `E0 00 E1 80 EF`. One
   driver, EMS presented only when a board is there.
+
+**Measured TSR footprint (`MEM /C`, 2026-06-28 09:35 CEST).** The resident `XMMX86` size on the
+glabios 8088:
+
+| Build / scenario | Resident | Note |
+|---|---|---|
+| default (no EMS) | **4,336 B** | XMS-only tier-0 baseline (#77) |
+| `EMS=1`, **no board** | **4,560 B** | +224 B over default (the resident INT 67h trampolines) — EMS costs ~nothing when no board |
+| `EMS=1`, **board present** | **15,184 B** | + the **10,624 B** EMS blob (`ENG_END_EMS` ≈ 0x2978) over the no-board case |
+
+The board-present−absent delta (10,624 B) is the EMS blob, placed only when a board answers; the
+no-board build returns to the XMS-only footprint. **Bug found + fixed during this measurement:** the
+low-path resident-end math re-read `sel_engend` (and `ems_present` re-read it for the blob base)
+*after* the engine copy-down had overwritten that `_ITEXT` word, so the `-dEMS` driver reported a
+garbage break (~51 KB resident even with no board). Fixed by stashing the engine extent in a
+resident `_TEXT` word (`r_engend`) before any copy and reading that post-placement. The default
+(non-EMS) path was never affected — it reads `sel_engend` into a register *before* the copy.
 
 **Still pending.** **Accurate RAM-probe page sizing** — the seed currently uses the descriptor's
 declared capacity via `autosize_pages`, not a measured probe. (The UMB-high + EMS placement path

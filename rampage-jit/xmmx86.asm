@@ -89,6 +89,9 @@ ems_eng   dd    0                        ; far ptr to the placed EMS blob INT 67
 ems_seg      dw 0                        ; placed EMS blob segment           (INIT scratch)
 ems_base_off dw 0                        ; placed EMS blob base offset        (INIT scratch)
 ems_det_ptr  dd 0                        ; far ptr to the EMS blob detect entry (INIT scratch)
+r_engend     dw 0                        ; RESIDENT copy of sel_engend: the _ITEXT sel_* are
+                                         ; clobbered by the engine copy-down + ems_reloc_copy,
+                                         ; so the post-copy resident-end math must not re-read them
 EMS_OFF_INT67  equ 0                     ; EMS blob entry offsets (ems_head.asm ABI)
 EMS_OFF_DETECT equ 3
 %ifndef ENG_END_EMS
@@ -179,9 +182,10 @@ ems_present:
         mov     byte [cs:ems_kept], 0
         cmp     byte [cs:cur_tier], 0
         jne     .done                   ; EMS is tier-0 only
-        ; EMS blob base = engine base + engine extent (sel_engend = ENG_END0)
+        ; EMS blob base = engine base + engine extent (r_engend = resident sel_engend;
+        ; sel_engend itself may already be clobbered by the engine copy-down)
         mov     ax, [cs:eng_entry]
-        add     ax, [cs:sel_engend]
+        add     ax, [cs:r_engend]
         mov     [cs:ems_base_off], ax
         mov     ax, [cs:eng_entry+2]
         mov     [cs:ems_seg], ax
@@ -276,7 +280,7 @@ finalize_low:
         mov     [cs:eng_entry+2], cs
 %ifdef EMS
         call    ems_present             ; tier-0: place + probe the EMS blob (sets ems_kept)
-        mov     ax, [cs:sel_engend]      ; recompute resident-end (ems_present clobbered AX)
+        mov     ax, [cs:r_engend]        ; resident-end (r_engend: sel_engend is clobbered by now)
         cmp     byte [cs:ems_kept], 0
         je      .resend
         add     ax, ENG_END_EMS          ; board found -> resident covers the EMS blob too
@@ -304,6 +308,15 @@ do_init:
         mov     [cs:cur_tier], al       ; remember tier; ems_present gates on tier 0
 %endif
         call    select_tier             ; fill sel_* from AL
+%ifdef EMS
+        ; Stash the engine extent in RESIDENT _TEXT now, while sel_engend (in _ITEXT)
+        ; is still intact. The copy-down + ems_reloc_copy overwrite _ITEXT, so the
+        ; post-placement resident-end math (finalize_low / ems_present) reads r_engend.
+        push    ax
+        mov     ax, [cs:sel_engend]
+        mov     [cs:r_engend], ax
+        pop     ax
+%endif
 %ifdef LHTRACE
         push    ax
         mov     al, 074h                ; trace: tier-tailoring active ...
