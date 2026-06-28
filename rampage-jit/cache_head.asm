@@ -40,15 +40,20 @@
 
         extern cache_detect_board_      ; cache_init.c - int cache_detect_board(int tier)
         extern cache_seed_              ; cache_init.c - void cache_seed(void)
+        extern _g_cache_cfg             ; cache_seam.c - struct cache_cfg (cache_abi.h)
 
 ;----------------------------------------------------------------------------
 ; Entry table at the blob base (offset 0). `strict near` forces the 3-byte E9
 ; form (NASM would otherwise shrink a forward `jmp near` to a 2-byte EB), so the
-; stub's CACHE_OFF_* byte offsets stay deterministic.
+; stub's CACHE_OFF_* byte offsets stay deterministic. Offset 6 publishes the
+; near offset of the cache_cfg struct (CACHE_OFF_CFGPTR) so the engine can wire
+; the mover seam + search window + read back the size without a fixed data
+; offset. The dw is jumped over (never executed).
 ;----------------------------------------------------------------------------
 cache_blob_base:
         jmp     strict near cache_seed_entry    ; offset 0  (CACHE_OFF_SEED)
         jmp     strict near cache_detect_thunk  ; offset 3  (CACHE_OFF_DETECT)
+        dw      _g_cache_cfg                    ; offset 6  (CACHE_OFF_CFGPTR)
 
 ;----------------------------------------------------------------------------
 ; cache_detect_thunk: the stub far-calls this at INIT to decide keep vs reclaim.

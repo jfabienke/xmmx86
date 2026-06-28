@@ -17,19 +17,22 @@
  *============================================================================*/
 #if defined(__WATCOMC__)
 #include "cache_detect.h"
+#include "cache_abi.h"
 
-/* Wired by the resident engine to its xmem_read16 / xmem_write16 (dma.h) at the
- * point it drives the lazy seed. FAR because the engine and this blob are
- * distinct base-0 segments; the engine publishes far-callable thunks. */
-unsigned int (far *g_cache_peek)(unsigned long phys)                  = 0;
-void         (far *g_cache_poke)(unsigned long phys, unsigned int val) = 0;
+/* The single cross-blob ABI struct (cache_abi.h). cache_head.asm publishes its
+ * offset at the blob's CACHE_OFF_CFGPTR slot so the engine can find it without a
+ * fixed data offset. peek/poke are FAR pointers to the engine's word-mover
+ * thunks (the engine and this blob are distinct base-0 segments); until the
+ * engine wires them, reads return open bus and writes are discarded, so the
+ * prober safely concludes "no board" and the blob never pokes >1 MB on its own. */
+struct cache_cfg g_cache_cfg = { 0 };
 
 unsigned int cache_mem_read16(unsigned long phys)
 {
-    return g_cache_peek ? g_cache_peek(phys) : 0xFFFFu;   /* unwired -> open bus */
+    return g_cache_cfg.peek ? g_cache_cfg.peek(phys) : 0xFFFFu;   /* unwired -> open bus */
 }
 void cache_mem_write16(unsigned long phys, unsigned int val)
 {
-    if (g_cache_poke) g_cache_poke(phys, val);            /* unwired -> discard  */
+    if (g_cache_cfg.poke) g_cache_cfg.poke(phys, val);            /* unwired -> discard  */
 }
 #endif
