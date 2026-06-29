@@ -35,7 +35,16 @@ const board_descriptor_t *g_cache_bd = 0;        /* board recognized at INIT    
 int cache_detect_board(int tier)
 {
     g_cache_bd = bd_detect(tier);
+#if defined(CACHE_FORCE_BOARD)
+    /* Test override (no real board needed): force the board-found path so the
+     * residency footprint and the lazy recognize->probe->register->QueryFree
+     * path can be exercised under an emulator. Build the cache blob with
+     * -dCACHE_FORCE_BOARD (CACHE_XCFLAGS in build_loadhigh.sh). */
+    (void) tier;
+    return 1;
+#else
     return g_cache_bd != 0;
+#endif
 }
 
 /* Engine has wired g_cache_cfg.peek/poke and the [base,max] window; size the

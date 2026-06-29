@@ -159,7 +159,7 @@ CACHE_STUB=""
 if [ -n "$CACHE" ]; then
   echo "== CACHE: building the separate RAM-board caching blob =="
   for c in cache_detect cache_seam cache_init board jit board_detect bd_io; do
-    wcc $CFLAGS -dXMM_TIER=1 -fo=$c.cache.obj $c.c
+    wcc $CFLAGS ${CACHE_XCFLAGS:-} -dXMM_TIER=1 -fo=$c.cache.obj $c.c
   done
   nasm -f obj -dXMM_TIER=1 cache_head.asm -o cache_head.obj
   CACHEOBJS="cache_head.obj,cache_detect.cache.obj,cache_seam.cache.obj,cache_init.cache.obj,board.cache.obj,jit.cache.obj,board_detect.cache.obj,bd_io.cache.obj"
