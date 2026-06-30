@@ -103,10 +103,9 @@ static void check_unmap_fastpath(const char *what, const board_descriptor_t *bd,
     }
 }
 
-/* Kingston/82C631 (KTM-16AT) emitter: the base+2/+3/+4 map primitive disassembled
- * from KTCEMM.SYS. The board is gated out of bd_detect (no backend drives it), so
- * the synth encoding is verified directly. UNMAP + the single-OUT fast path stay
- * gated (return 0) -- open RE gates, EMS_BOARD_CATALOG.md §4.1. */
+/* Kingston/82C631 (KTM-16AT) emitter: the base+2/+3/+4 map + unmap primitives
+ * disassembled from KTCEMM.SYS. Verified by exact byte encoding (the board is
+ * BUS16_ONLY + a 3-OUT protocol, so no single-OUT fast path drives it). */
 static void test_kingston_emitter(void)
 {
     const board_descriptor_t *bd = &board_kingston_ktm16at;
@@ -120,9 +119,17 @@ static void test_kingston_emitter(void)
         0x42,             0xB0, 0x01, 0xEE, /* INC DX(020C); MOV AL,01; OUT (pg hi)  */
         0x9D, 0xC3                          /* POPF; RET                             */
     };
+    /* unmap window 2 = select 0x020A<-2, then physical page 0x3FF (lo 0xFF, hi 0x03) */
+    static const unsigned char want_un[] = {
+        0x9C, 0xFA,
+        0xBA, 0x0A, 0x02, 0xB0, 0x02, 0xEE, /* select map register 2                 */
+        0x42,             0xB0, 0xFF, 0xEE, /* base+3 <- 0xFF (page 0x3FF low)        */
+        0x42,             0xB0, 0x03, 0xEE, /* base+4 <- 0x03 (page 0x3FF high)       */
+        0x9D, 0xC3
+    };
     unsigned int port, val;
 
-    printf("\n[Kingston KTM-16AT / 82C631 emitter (gated; map primitive only)]\n");
+    printf("\n[Kingston KTM-16AT / 82C631 emitter (map + unmap, RE'd)]\n");
     n = bd_synthesize_map(bd, buf, 2u, 0x123u);
     check("kingston: map(W2,P0x123) is 18 bytes", n == sizeof want);
     check("kingston: map emits base+2 sel / base+3 lo / base+4 hi (exact)",
@@ -132,10 +139,12 @@ static void test_kingston_emitter(void)
     check("kingston: page > max_page(1023) declines",  bd_synthesize_map(bd, buf, 0u, 1024u) == 0);
     check("kingston: top window/page (W3,P1023) ok",   bd_synthesize_map(bd, buf, 3u, 1023u) != 0);
 
+    n = bd_synthesize_unmap(bd, buf, 2u);
+    check("kingston: unmap(W2) emits page 0x3FF sentinel (exact)",
+          n == sizeof want_un && memcmp(buf, want_un, sizeof want_un) == 0);
+
     check("kingston: bd_map_io declines (multi-OUT -> full emitter)",
           bd_map_io(bd, 0u, 0u, &port, &val) == 0);
-    check("kingston: UNMAP gated (synth_unmap returns 0)",
-          bd_synthesize_unmap(bd, buf, 0u) == 0);
 
     check("kingston: seg E000 -> window 0", bd_window_for_seg(bd, 0xE000u) == 0);
     check("kingston: seg E400 -> window 1", bd_window_for_seg(bd, 0xE400u) == 1);

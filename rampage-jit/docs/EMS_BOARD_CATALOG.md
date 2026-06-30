@@ -92,7 +92,7 @@ stands on validation (per [`BOARD_VALIDATION.md`](BOARD_VALIDATION.md)).
 | `board_above_board_plus8` — Intel Above Board Plus 8 | `EMIT_HIGH_OFFSET` | `0x258` | `0xC000` | 4 | 127 | 8 | `BUS8` | host-model (8-bit twin of `iab`) |
 | `board_above_board_plus` — Intel Above Board Plus | `EMIT_HIGH_OFFSET` | `0x258` | `0xC000` | 4 | 127 | 16 | `BUS16_ONLY` | **86Box ✅** (`iab`) |
 | `board_ast_rampage286` — AST RAMpage 286 | `EMIT_AST_RAMPAGE` | `0x218` | — (UMA-absolute) | 64 | 511 | 16 | `BUS16_ONLY` | golden-vector only; **86Box ⚠️ blocked** (`rampage` models the XT variant) |
-| `board_kingston_ktm16at` — Kingston KTM-16AT | `EMIT_INDEX_DATA` *(placeholder)* | `0x208` | `0xE000` (cfg) | 4 | 1023 | 16 | `BUS16_ONLY` | **register model partly RE'd from `KTCEMM.SYS`** — not high-offset; uses a Kingston/C&T contiguous base-port mapper; descriptor still placeholder and **NOT in `bd_detect`** until unmap/probe semantics are finalized (§4.1) |
+| `board_kingston_ktm16at` — Kingston KTM-16AT | `EMIT_KINGSTON_C631` | `0x208` | `0xE000` (cfg) | 4 | 1023 | 16 | `BUS16_ONLY` | **RE'd from `KTCEMM.SYS`** (map/unmap/probe, gates closed); a Kingston/C&T `base+2/+3/+4` mapper, not high-offset; **now in `bd_detect`** (286+); host-model only — §4.1 |
 
 Notes:
 - **Lo-tech 2MB** and **PicoMEM** are modern (2010s/2020s) retro-recreations, not in the 1989 guide; they implement the classic consecutive-register XT model and are the realistic tier-0 hardware targets.
@@ -286,17 +286,26 @@ selecting each logical map register through `base+2` and control state through
 4-hex-digit arguments and serializes them to ports `D200h` and `D202h`, not the EMS
 hot map path.
 
-**Remaining RE gates.** Before enabling `bd_detect`, still confirm:
+**RE gates — CLOSED** (resolved from the disassembly, now in `board.c`/`board_detect.c`):
 
-- Which logical map-register values correspond to the four ordinary 16 KB EMS frame
-  windows. The simple frame case is likely `0..3`, but the hardware exposes up to 64
-  logical registers.
-- The safe unmap/disable value. The driver uses `03FFh` as a sentinel in several
-  paths, but the exact descriptor `unmap_value` semantics need confirmation.
-- A non-destructive probe that saves/restores prior map-register values with the
-  readback primitive.
-- Whether `base+5` control bits are required before a standalone probe or only after
-  full driver initialization.
+- **Window numbering:** the map primitive (`@0x1744`) takes a *direct* logical register
+  (`AL & 0x3F`); for the 64 KB 4-window frame the windows are logical registers `0..3`
+  (identity). The emitter writes `window` to `base+2` as the selector.
+- **Unmap/disable value:** physical page **`0x3FF`** — confirmed at `@0x1759`, where a map
+  of `0x3FF` is kept verbatim in add-in-board mode. Unmap = select window, write
+  `base+3 ← 0xFF`, `base+4 ← 0x03` (`synth_kingston_unmap`).
+- **Probe:** modelled on the driver's register test (`@0x62f6`) — enable the mapper
+  (`base+5 |= 0xC0`, `@0x1602`), select register 0, round-trip `0x55`/`0xAA` through
+  `base+3` under a control value at `base+4`, verify both readbacks; leave the register
+  unmapped (`bd_probe_kingston`). At INIT nothing is mapped, so leaving register 0
+  unmapped is non-destructive.
+- **`base+5` control:** the mapper must be enabled (`base+5 |= 0xC0`) before it responds,
+  so the probe enables it first.
+
+The high-byte register stores `(page>>8) & 0x83` (`@0x1773`) — bit 7 is a control bit
+passed through (0 for valid `0..1023` pages). max_page `1023` is confirmed by the
+`0x3FF` page mask. Open *follow-ups* (not gates): the EMS-4.0 `>4`-window large-frame
+banking (the board exposes 64 logical registers), and the default `frame_seg`.
 
 **Relevance to XMMx86 — three angles:**
 1. **#78 / §5.4 (EMS on 286+):** a *hardware* EMS 4.0 board, not a 386 emulator. Once
@@ -314,12 +323,13 @@ hot map path.
 3. **RE platform:** switch-configured, a known controller family, and an ISA aperture
    whose page-window behavior is bus-observable.
 
-**Repository status:** `board_kingston_ktm16at` is in `board.c` (declared in
-`board.h`) with the documented metadata, but the emitter is still the unimplemented
-`EMIT_INDEX_DATA` placeholder (synth returns 0 -> cannot mis-drive hardware) and the
-board is deliberately **kept out of the `bd_detect` table**. The high-offset
-hypothesis is now rejected; the likely implementation is a dedicated Kingston/82C631
-emitter family with split index/page-low/page-high ports. See §6 action item 5.
+**Repository status:** `board_kingston_ktm16at` (`board.c`) uses the **`EMIT_KINGSTON_C631`**
+family — `bd_synthesize_map` + `synth_kingston_unmap` + `bd_probe_kingston`, all
+host-tested (`test_ems_board.c`, `test_board_detect.c`). It is **now wired into the
+`bd_detect` table**; being `BUS16_ONLY`, the slot gate recognizes it on 286+ and skips
+it on a tier-0 8-bit slot. The high-offset hypothesis is rejected. Not live-validated
+(no 86Box model / no hardware) — golden-vector/host-model only; the §6 follow-up is the
+EMS-4.0 large-frame banking and a real-hardware cross-check.
 
 ---
 

@@ -120,6 +120,31 @@ int main(void)
     cksim_board_install(0x0218, 1, 4, 127);
     check("count: AST family not page-probed -> 0",  bd_count_pages(&board_ast_rampage286) == 0u);
 
+    /* === Kingston/82C631 (EMIT_KINGSTON_C631): dedicated 3-port probe === */
+
+    /* present at 0x208: bd_probe_kingston enables base+5 then round-trips 0x55/0xAA */
+    cksim_reset();
+    cksim_kingston_install(0x0208);
+    check("Kingston present -> probe hit",            bd_probe(&board_kingston_ktm16at) == 1);
+    check("  mapper enabled (base+5 bit7 set)",       (io_read_byte(0x0208 + 5) & 0x80) != 0);
+
+    /* absent -> floating bus, no hit */
+    cksim_kingston_clear();
+    check("no Kingston -> probe miss",                bd_probe(&board_kingston_ktm16at) == 0);
+
+    /* BUS16_ONLY: declined on a tier-0 8-bit slot, accepted on 286+ */
+    check("Kingston declined on tier 0 (BUS16_ONLY)", bd_slot_eligible(&board_kingston_ktm16at, 0) == 0);
+    check("Kingston eligible on tier 1",              bd_slot_eligible(&board_kingston_ktm16at, 1) == 1);
+
+    /* bd_detect on a 286 (tier 1) selects the Kingston board when it's the one present */
+    cksim_reset();
+    cksim_kingston_install(0x0208);
+    check("bd_detect(1) finds Kingston",              bd_detect(1) == &board_kingston_ktm16at);
+    /* on tier 0 the slot gate skips it -> NULL (no other board present) */
+    cksim_reset();
+    cksim_kingston_install(0x0208);
+    check("bd_detect(0) skips Kingston (BUS16_ONLY)", bd_detect(0) == 0);
+
     printf("\nresult: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

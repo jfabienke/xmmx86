@@ -108,27 +108,34 @@ const board_descriptor_t board_ems5150t = {
  * context (EMS 4.0 save/restore). See docs/EMS_BOARD_CATALOG.md §4.1 for the full
  * switch/IOADDR/FRAME tables and the RE plan.
  *
- * REGISTER MODEL RE'd from KTCEMM.SYS. The add-in path is NOT high-offset: it is a
- * Kingston/C&T contiguous base-port mapper (base+1 register-set select, base+2
- * logical-map-register select, base+3/base+4 low/high physical-page, base+5
- * control), captured here as EMIT_KINGSTON_C631 -- the MAP primitive (KTCEMM @1744h)
- * is implemented + host-tested. max_page 1023 is CONFIRMED by the driver's 03FFh
- * page mask (10-bit page = 16 MB). Still GATED before bd_detect: the window->logical-
- * register numbering (assumed 0..3), the unmap value, a save/restore-safe probe, and
- * the base+4 control bits -- so UNMAP is not emitted, the board is kept OUT of
- * bd_detect, and nothing drives it at run time (the map synth is exercised only by
- * tests). frame_seg/attr/commit/readable below stay best-effort and flagged. */
+ * REGISTER MODEL RE'd from KTCEMM.SYS -- the 4 gates are now CLOSED. The add-in path
+ * is NOT high-offset: it is a Kingston/C&T contiguous base-port mapper, captured as
+ * EMIT_KINGSTON_C631. Confirmed from the disassembly:
+ *   base+0  status / current register-set (low 3 bits)        [@0x1590]
+ *   base+1  alternate register-set select                     [@0x6acc]
+ *   base+2  logical-map-register select (0..3Fh)              [map @0x1744]
+ *   base+3  physical page low                                 [map @0x1744]
+ *   base+4  physical page high / control (& 0x83)             [map @0x1773]
+ *   base+5  control/enable; OR 0xC0 to enable the mapper       [@0x1602]
+ * Gate resolutions: window W -> logical register W (0..3 for the 64KB frame; the
+ * primitive takes a direct 0..63 register). UNMAP = physical page 0x3FF (@0x1759,
+ * kept verbatim in board mode) -> synth_kingston_unmap. PROBE = enable base+5|0xC0
+ * then round-trip 0x55/0xAA through base+3 under control at base+4 (KTCEMM register
+ * test @0x62f6) -> bd_probe_kingston. max_page 1023 CONFIRMED by the 0x3FF page mask.
+ * Now WIRED INTO bd_detect (BUS16_ONLY -> the slot gate keeps it off a tier-0 8-bit
+ * slot; recognized on 286+). frame_seg default (E000) + the EMS-4.0 >4-window banking
+ * remain the open follow-ups, not gates. */
 const board_descriptor_t board_kingston_ktm16at = {
-    "Kingston KTM-16AT (ATaboard!)", EMIT_KINGSTON_C631, /* map RE'd; unmap+detect gated */
+    "Kingston KTM-16AT (ATaboard!)", EMIT_KINGSTON_C631, /* RE'd: map+unmap+probe */
     0x0208,            /* io_base (default; {0208,0218,0258,0268,02A8,02B8,02E8}) */
-    0xE000,            /* frame_seg (configurable C000..E000 + CC00/E400/E800/EC00; default unverified) */
-    4,                 /* window_count (standard 64KB frame; EMS-4.0 alt sets may expose more -- unverified) */
-    1023,              /* max_page (16 MB / 16 KB = 1024 pages ceiling; reg width unverified) */
+    0xE000,            /* frame_seg (configurable C000..E000 + CC00/E400/E800/EC00; default) */
+    4,                 /* window_count (64KB EMS frame; >4 EMS-4.0 banking is future) */
+    1023,              /* max_page (10-bit page reg, 0x3FF mask = 16 MB) -- CONFIRMED */
     0,                 /* page_bias                                */
-    0x00,              /* attr_byte  (UNVERIFIED)                  */
-    0x00,              /* unmap_value (UNVERIFIED)                 */
-    COMMIT_NONE, 0,    /* commit model UNVERIFIED                  */
-    1,                 /* readable (driver round-trips for "No Working Memory" -- likely; UNVERIFIED) */
+    0x00,              /* attr_byte (unused; selector carries no enable bit) */
+    0xFF,              /* unmap_value: page-low of the 0x3FF disable sentinel */
+    COMMIT_NONE, 0,    /* no per-map commit (the 3 OUTs take effect immediately) */
+    1,                 /* readable (base+3/+4 read back the page; base+5 enable first) */
     16,                /* bus_width: 16-bit AT card                */
     BUS16_ONLY         /* slot_compat: needs a 16-bit AT slot      */
 };
@@ -230,8 +237,39 @@ static size_t synth_kingston(const board_descriptor_t *bd, unsigned char *buf,
     buf[p++] = (unsigned char)(page & 0xFF);
     buf[p++] = 0xEE;                                /* OUT DX, AL                   */
     buf[p++] = 0x42;                                /* INC DX  (-> base+4)          */
-    buf[p++] = 0xB0;                                /* MOV AL, page high (bits 9:8) */
-    buf[p++] = (unsigned char)((page >> 8) & 0x03u);
+    buf[p++] = 0xB0;                                /* MOV AL, page high/ctrl       */
+    buf[p++] = (unsigned char)((page >> 8) & 0x83u); /* KTCEMM @1773: AH & 0x83     */
+    buf[p++] = 0xEE;                                /* OUT DX, AL                   */
+    buf[p++] = 0x9D;                                /* POPF                         */
+    buf[p++] = 0xC3;                                /* RET                          */
+    return p;
+}
+
+/* Kingston/82C631 UNMAP: select the window's logical register, then write physical
+ * page 0x3FF -- the disabled-window sentinel KTCEMM.SYS uses for the add-in board
+ * (confirmed at KTCEMM @0x1759: a map of page 0x3FF is kept verbatim in board mode).
+ * Same base+2/+3/+4 ports as the map; page 0x3FF = lo 0xFF, hi (0x3FF>>8)&0x83=0x03. */
+static size_t synth_kingston_unmap(const board_descriptor_t *bd, unsigned char *buf,
+                                   unsigned char window)
+{
+    size_t       p = 0;
+    unsigned int base = bd->io_base;
+
+    if (window >= bd->window_count) return 0;
+
+    buf[p++] = 0x9C;                                /* PUSHF                        */
+    buf[p++] = 0xFA;                                /* CLI                          */
+    buf[p++] = 0xBA;                                /* MOV DX, base+2 (map-reg sel) */
+    buf[p++] = (unsigned char)((base + 2) & 0xFF);
+    buf[p++] = (unsigned char)(((base + 2) >> 8) & 0xFF);
+    buf[p++] = 0xB0;                                /* MOV AL, window & 3Fh         */
+    buf[p++] = (unsigned char)(window & 0x3Fu);
+    buf[p++] = 0xEE;                                /* OUT DX, AL                   */
+    buf[p++] = 0x42;                                /* INC DX  (-> base+3)          */
+    buf[p++] = 0xB0; buf[p++] = 0xFF;               /* MOV AL, 0FFh (page 0x3FF lo) */
+    buf[p++] = 0xEE;                                /* OUT DX, AL                   */
+    buf[p++] = 0x42;                                /* INC DX  (-> base+4)          */
+    buf[p++] = 0xB0; buf[p++] = 0x03;               /* MOV AL, 03h  (page 0x3FF hi) */
     buf[p++] = 0xEE;                                /* OUT DX, AL                   */
     buf[p++] = 0x9D;                                /* POPF                         */
     buf[p++] = 0xC3;                                /* RET                          */
@@ -310,11 +348,13 @@ size_t bd_synthesize_unmap(const board_descriptor_t *bd, unsigned char *buf,
 
     if (window >= bd->window_count) return 0;
 
+    if (bd->emitter == EMIT_KINGSTON_C631)           /* 3-write base+2/+3/+4 unmap */
+        return synth_kingston_unmap(bd, buf, window);
+
     switch (bd->emitter) {
     case EMIT_CONSECUTIVE: port = bd->io_base + window;                       break;
     case EMIT_HIGH_OFFSET: port = bd->io_base | ((unsigned int)window << 14); break;
-    default:               return 0;   /* AST / index-data / Kingston (unmap GATED): */
-                                       /* not emitted here                          */
+    default:               return 0;   /* AST / index-data: not emitted here  */
     }
 
     buf[p++] = 0x9C;                                /* PUSHF               */
