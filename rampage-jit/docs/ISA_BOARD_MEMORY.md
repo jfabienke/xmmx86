@@ -319,7 +319,14 @@ backing store; we do **not** expose `INT 67h` expanded memory.
 2. **Board recognize + diagnose + advise** (rungs 1–4 of the ladder; per-board capability
    descriptor incl. jumper map). Init-only, all tiers.
 3. **Fast-first placement + migrate-on-Lock** (the minimal eviction: Lock forces residency;
-   no background LRU yet). 286+.
+   no background LRU yet). 286+. **Implemented** (`xms_emb_lock`, gated `XMM_CACHE`): at the
+   0→1 lock transition a wholly-slow block is copied into free fast RAM **iff** the SEED-time
+   `g_board_speed_class` is SLOW/VERYSLOW (skip COMPARABLE/UNKNOWN). The free list is
+   partitioned at the fast/slow boundary (`g_slow_base_kb`) so no block straddles. Phase-2
+   policy refinement of §7: **migrate into free fast space if worthwhile; never evict an
+   unlocked block, never fail** — a *linear* board's slow Lock is merely slow, so it succeeds
+   at the slow address rather than failing OOM (§7's strict-residency/fail wording applies to
+   the bank-switched board, Phase 4, and full-LRU, Phase 6).
 4. **XMS-from-EMS-board** (page-pool + windowed Move; Lock via migrate). Wire BOARD into the
    XMS provider. Reserve the UMA window (interacts with #74).
 5. **Auto-configure** software-configurable boards (rung 5).
