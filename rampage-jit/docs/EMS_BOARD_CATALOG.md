@@ -92,7 +92,7 @@ stands on validation (per [`BOARD_VALIDATION.md`](BOARD_VALIDATION.md)).
 | `board_above_board_plus8` — Intel Above Board Plus 8 | `EMIT_HIGH_OFFSET` | `0x258` | `0xC000` | 4 | 127 | 8 | `BUS8` | host-model (8-bit twin of `iab`) |
 | `board_above_board_plus` — Intel Above Board Plus | `EMIT_HIGH_OFFSET` | `0x258` | `0xC000` | 4 | 127 | 16 | `BUS16_ONLY` | **86Box ✅** (`iab`) |
 | `board_ast_rampage286` — AST RAMpage 286 | `EMIT_AST_RAMPAGE` | `0x218` | — (UMA-absolute) | 64 | 511 | 16 | `BUS16_ONLY` | golden-vector only; **86Box ⚠️ blocked** (`rampage` models the XT variant) |
-| `board_kingston_ktm16at` — Kingston KTM-16AT | `EMIT_INDEX_DATA` *(placeholder)* | `0x208` | `0xE000` (cfg) | 4 | 1023 | 16 | `BUS16_ONLY` | **register model UNVERIFIED** — descriptor present but emitter is the no-op placeholder; **NOT in `bd_detect`**; RE-gated (§4.1) |
+| `board_kingston_ktm16at` — Kingston KTM-16AT | `EMIT_INDEX_DATA` *(placeholder)* | `0x208` | `0xE000` (cfg) | 4 | 1023 | 16 | `BUS16_ONLY` | **register model partly RE'd from `KTCEMM.SYS`** — not high-offset; uses a Kingston/C&T contiguous base-port mapper; descriptor still placeholder and **NOT in `bd_detect`** until unmap/probe semantics are finalized (§4.1) |
 
 Notes:
 - **Lo-tech 2MB** and **PicoMEM** are modern (2010s/2020s) retro-recreations, not in the 1989 guide; they implement the classic consecutive-register XT model and are the realistic tier-0 hardware targets.
@@ -203,6 +203,14 @@ Per-bank size encoding (the two poles of SW2 / SW3): **No SIMMs** = ON,ON · **2
 = OFF,ON · **8 MB** = OFF,OFF. Bank 1 must be filled before Bank 2; highest-capacity
 SIMMs go in sockets P1/P2 first.
 
+**Photo/board markings.** The photographed board is silked `KTM-AT`, stickered
+`KTM-16AT/2`, copyright `KTC 1992`, and has a CHIPS `P82C631` controller plus a
+Kingston `ATaboard!` ASIC/PAL area. The visible switch tables match the manual:
+SW1-1 OFF enables the card, SW1-2 selects board #1/#2, and SW2/SW3 encode bank
+size (`ON,ON` = no SIMMs, `OFF,ON` = 2 MB, `OFF,OFF` = 8 MB). The board also has a
+visible `NON-EMS` jumper/block, likely related to the linear extended-memory mode
+that matters for #79.
+
 **Software — `KTCEMM.SYS`** (Kingston Option Diskette; `KTCSETUP` configures). EMS
 mode wants a `CONFIG.SYS` line, e.g. `DEVICE=C:\KTCEMM.SYS FRAME=C800 IOADDR=0208
 HANDLES=64`. Banner: *"Kingston Expanded Memory Manager Version 1.00 / Kingston EMS
@@ -218,8 +226,9 @@ Add-in Board Installed / N Alternate Register Set(s) Found / 256 EMS Pages Found
 | `SCAVENGE=xxxx[-cccc]` | reuse unused shadow-RAM as EMS |
 
 - **Valid IOADDR:** `0208` (default), `0218`, `0258`, `0268`, `02A8`, `02B8`, `02E8`
-  — *identical to the AST RAMpage / Above Board high-offset base family* (a hint, not
-  proof, about the register decode).
+  — validated directly by `KTCEMM.SYS`. This base list matches several high-offset
+  boards, but the driver disassembly rules out the `EMIT_HIGH_OFFSET` protocol for
+  the Kingston add-in board.
 - **Valid FRAME:** `C000 C400 C800 D000 D400 D800 DC00 E000`; troubleshooting adds
   `CC00 E400 E800 EC00`. Add `FRAME=XXXX` when the driver says *"No Working Memory
   Can Be Found"* (motherboard timing breaks auto-detect).
@@ -234,18 +243,60 @@ Add-in Board Installed / N Alternate Register Set(s) Found / 256 EMS Pages Found
 | `KTCEMM.EXE` | 42,851 B | standalone `KTCEMM.SYS` (with a Lotus 1-2-3 2.3 fix) — **the RE target** |
 | `16AT.EXE` | 135,514 B | KTM-16AT setup/config files, v1.01 |
 
-Extract with DOS-preserving `FILENAME.EXE -d`. (Both binaries confirmed present
-remotely; not yet pulled locally — a sandbox blocked saving DOS `.EXE` payloads.)
+The archives have been pulled locally under `artifacts/kingston-ktm16at/`. They are
+PKZIP self-extractors, not opaque installers: `KTCEMM.EXE` contains `KTCEMM.SYS` and
+`PKUNZIP.EXE`; `16AT.EXE` contains `KTCSETUP.EXE`, `KTCCONF.COM`, the same
+`KTCEMM.SYS`, and `PKUNZIP.EXE`. Extracted driver SHA-256:
+`e2cb0c294cd92ca3c94e23ccf814bd9887852701ffeaed5b7bfe9c0b7a30db0b`.
 
-**Reverse-engineering plan.** Triage: `file` / `7z l` / `lha l` / `strings -a`,
-then extract and grep for `EMMXXXX0`, `INT 67h`, `KTC`, `CHIPS`, `82C631`, `0208`,
-`FRAME`, `IOADDR`, `No Working Memory`, `Alternate Register`. The highest-value
-artifact is an **I/O trace** of `KTCEMM.SYS` init + INT 67h page-map calls on real
-hardware (every IN/OUT to the `0208h`-family ports) — that exposes the 82C631
-register model directly. Expected code paths: driver init → hardware detect at the
-base port → frame/UMB probe → `EMMXXXX0`/INT 67h registration → LIM 4.0 handle/
-page-map bookkeeping → board register programming (logical→physical page) → alt
-register-set support.
+**Reverse-engineering status.** `KTCEMM.SYS` is a DOS character device named
+`EMMXXXX0`, carrying CHIPS & Technologies strings (`V 1.20`, copyright 1989-91,
+`Chips and Technologies Neat System`, `Chips 250 System`, `LeAP System`) plus
+Kingston-specific strings (`82C631 EMS Mapper Installed`, `Kingston EMS Add-in
+Board Installed`, `Alternate register set(s) found`). It has two hardware paths:
+
+- **Native C&T chipset path:** uses the standard C&T indexed register pair
+  `OUT 22h,index` / `IN|OUT 23h,data` and family-specific internal register tables.
+  This path configures chipset EMS/shadow/UMB decode and mapper enable bits.
+- **Kingston add-in board path:** uses the selected `IOADDR` base block. This is the
+  path relevant to `board_kingston_ktm16at` and it is not `EMIT_HIGH_OFFSET`.
+
+The add-in-board map primitive at `KTCEMM.SYS` offset `1744h` is:
+
+```asm
+out base+2, logical_map_register & 3fh
+out base+3, physical_page_low
+out base+4, physical_page_high_control
+```
+
+The inferred Kingston/C&T base-port block is:
+
+| Port | Meaning |
+|---|---|
+| `base+0` | status / current register set, low 3 bits |
+| `base+1` | alternate register-set select |
+| `base+2` | logical map-register select (`0..3Fh`) |
+| `base+3` | physical page low byte |
+| `base+4` | physical page high/control bits (`page` readback masked to `03FFh`) |
+| `base+5` | board control/enable bits |
+
+The driver's register-test path round-trips `55h` and `AAh` through `base+3` after
+selecting each logical map register through `base+2` and control state through
+`base+4`. `KTCCONF.COM` is separate configuration plumbing: it parses two
+4-hex-digit arguments and serializes them to ports `D200h` and `D202h`, not the EMS
+hot map path.
+
+**Remaining RE gates.** Before enabling `bd_detect`, still confirm:
+
+- Which logical map-register values correspond to the four ordinary 16 KB EMS frame
+  windows. The simple frame case is likely `0..3`, but the hardware exposes up to 64
+  logical registers.
+- The safe unmap/disable value. The driver uses `03FFh` as a sentinel in several
+  paths, but the exact descriptor `unmap_value` semantics need confirmation.
+- A non-destructive probe that saves/restores prior map-register values with the
+  readback primitive.
+- Whether `base+5` control bits are required before a standalone probe or only after
+  full driver initialization.
 
 **Relevance to XMMx86 — three angles:**
 1. **#78 / §5.4 (EMS on 286+):** a *hardware* EMS 4.0 board, not a 386 emulator. Once
@@ -264,11 +315,11 @@ register-set support.
    whose page-window behavior is bus-observable.
 
 **Repository status:** `board_kingston_ktm16at` is in `board.c` (declared in
-`board.h`) with the documented metadata, but the emitter is the unimplemented
-`EMIT_INDEX_DATA` placeholder (synth returns 0 → cannot mis-drive hardware) and the
-board is deliberately **kept out of the `bd_detect` table**. Two emitter hypotheses
-(high-offset, per the shared IOADDR family, vs a C&T index/data pair) stay open until
-`KTCEMM.SYS` is RE'd or an I/O trace is captured. See §6 action item 5.
+`board.h`) with the documented metadata, but the emitter is still the unimplemented
+`EMIT_INDEX_DATA` placeholder (synth returns 0 -> cannot mis-drive hardware) and the
+board is deliberately **kept out of the `bd_detect` table**. The high-offset
+hypothesis is now rejected; the likely implementation is a dedicated Kingston/82C631
+emitter family with split index/page-low/page-high ports. See §6 action item 5.
 
 ---
 
@@ -334,4 +385,4 @@ list.
 2. Add `slot_compat` to `board_descriptor_t`; tag §2–§4 boards (the gate's test matrix).
 3. Board probe functions against the `io_read/write_byte` seam → host-tested present/absent/wrong (the `ck286.c` `*_probe()` pattern).
 4. `bd_detect()` table walk + the `slot_compat` gate.
-5. **RE the Kingston KTM-16AT / CHIPS 82C631 (§4.1):** pull `KTCEMM.EXE` (Ardent), disassemble `KTCEMM.SYS` (or capture an I/O trace), resolve the emitter family (high-offset vs C&T index/data), then fill `board_kingston_ktm16at`'s register fields and add it to `bd_detect`. Separately, validate its **linear EXTENDED mode** as a real #79 RAM-board-caching extent (no descriptor needed — `cache_probe_extent` finds it).
+5. **Finish the Kingston KTM-16AT / CHIPS 82C631 descriptor (§4.1):** `KTCEMM.SYS` has been pulled and the hot map path is partly RE'd: reject high-offset, implement a dedicated Kingston/82C631 base-port emitter (`base+2` index, `base+3/+4` page data), then confirm window numbering, unmap semantics, and a save/restore-safe probe before adding it to `bd_detect`. Separately, validate its **linear EXTENDED mode** as a real #79 RAM-board-caching extent (no descriptor needed — `cache_probe_extent` finds it).

@@ -18,7 +18,10 @@ typedef enum {
     EMIT_HIGH_OFFSET,  /* port = base | (W << 14); OUT page|enable  (Intel Above   */
                        /*   Board Plus family; value = page# | attr_byte (0x80))   */
     EMIT_AST_RAMPAGE,  /* window-bank + page-reg + commit (AST EEMS family)        */
-    EMIT_INDEX_DATA    /* index port selects W, data port = page  - TODO           */
+    EMIT_INDEX_DATA,   /* index port selects W, data port = page  - TODO           */
+    EMIT_KINGSTON_C631 /* Kingston/C&T 82C631 add-in: OUT base+2,window; base+3,   */
+                       /*   page_lo; base+4,page_hi  (KTCEMM.SYS @1744h). MAP only;*/
+                       /*   unmap + live-probe gated (EMS_BOARD_CATALOG.md §4.1).  */
 } emitter_family_t;
 
 typedef enum {
@@ -68,10 +71,12 @@ extern const board_descriptor_t board_above_board_plus8;  /*  8-bit ISA */
 extern const board_descriptor_t board_ems5150t;
 
 /* Kingston KTM-16AT ("ATaboard!"): 16-bit AT board, CHIPS P82C631 EMS controller,
- * hardware LIM EMS 4.0 on 286/386SX. Register model UNVERIFIED (emitter is the
- * EMIT_INDEX_DATA placeholder — no-op until RE'd from KTCEMM.SYS / an I/O trace),
- * so it is intentionally NOT in the bd_detect table. Documented here + in
- * docs/EMS_BOARD_CATALOG.md as the 82C631 hardware-EMS-on-286 RE target. */
+ * hardware LIM EMS 4.0 on 286/386SX. Register model RE'd from KTCEMM.SYS: the
+ * add-in path is the Kingston/C&T base+2/+3/+4 mapper (NOT high-offset), now the
+ * EMIT_KINGSTON_C631 family. The MAP primitive is implemented (host-tested); UNMAP
+ * and the live save/restore probe are still gated (open RE gates, §4.1), so the
+ * board is intentionally NOT in bd_detect and is never driven at run time.
+ * Documented in docs/EMS_BOARD_CATALOG.md as the 82C631 hardware-EMS-on-286 target. */
 extern const board_descriptor_t board_kingston_ktm16at;
 
 /* Descriptor-driven emitter: write the map primitive into buf, return its

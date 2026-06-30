@@ -5,6 +5,10 @@
 # The single REMM driver under study lives in remm-analysis/ and is tracked.
 AST SuperPak software - Version 6/
 
+# Vendor driver binaries pulled for reverse-engineering (copyrighted; not ours).
+# The RE findings live in docs/EMS_BOARD_CATALOG.md + board.c (tracked).
+artifacts/
+
 # DOS build artifacts (Open Watcom / NASM)
 *.obj
 *.OBJ
