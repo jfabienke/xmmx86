@@ -67,6 +67,13 @@ extern const board_descriptor_t board_above_board_plus8;  /*  8-bit ISA */
  * The one tier-0 board with an emulated end-to-end validation path. */
 extern const board_descriptor_t board_ems5150t;
 
+/* Kingston KTM-16AT ("ATaboard!"): 16-bit AT board, CHIPS P82C631 EMS controller,
+ * hardware LIM EMS 4.0 on 286/386SX. Register model UNVERIFIED (emitter is the
+ * EMIT_INDEX_DATA placeholder — no-op until RE'd from KTCEMM.SYS / an I/O trace),
+ * so it is intentionally NOT in the bd_detect table. Documented here + in
+ * docs/EMS_BOARD_CATALOG.md as the 82C631 hardware-EMS-on-286 RE target. */
+extern const board_descriptor_t board_kingston_ktm16at;
+
 /* Descriptor-driven emitter: write the map primitive into buf, return its
  * length, or 0 on out-of-range / unimplemented family. */
 size_t bd_synthesize_map(const board_descriptor_t *bd, unsigned char *buf,
