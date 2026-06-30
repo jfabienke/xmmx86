@@ -23,7 +23,17 @@
  * over I/O, size lazily over the mover. Lives in the SEPARATE caching blob.
  *============================================================================*/
 #if defined(__WATCOMC__)
+#if defined(__clang__)
+/* clangd may parse this target-only block with __WATCOMC__ injected but lacks
+ * Open Watcom's header path; declare the intrinsics it would miss. wcc uses the
+ * real <i86.h> (it never defines __clang__), mirroring the cache_abi.h far shim. */
+extern void _disable(void);
+extern void _enable(void);
+#else
+#include <i86.h>                                 /* _disable / _enable (cli/sti)  */
+#endif
 #include "board.h"
+#include "ck_hal.h"                              /* io_read_byte / io_write_byte  */
 #include "cache_detect.h"
 #include "cache_abi.h"
 
@@ -47,10 +57,110 @@ int cache_detect_board(int tier)
 #endif
 }
 
+/*----------------------------------------------------------------------------
+ * SEED-time latency calibration (ISA_BOARD_MEMORY.md §12)
+ *
+ * Once the extent is sized, time a fixed bulk copy over the FAST pool and over
+ * the BOARD extent and compare per-byte cost, so the static "slow extent" tag
+ * becomes a MEASURED verdict on whether tiering is worthwhile. Advisory only in
+ * Phase 1 (fast-first is already automatic via the address-sorted first-fit);
+ * Phase 2's migrate-on-Lock consumes speed_class.
+ *
+ * Calibration, not detection: runs ONLY on confirmed-real, already-sized memory.
+ * Two sizes per extent isolate the per-byte slope from the per-call mover
+ * overhead (slope = t(BIG) - t(SMALL) cancels the fixed setup), so the
+ * board/fast ratio is independent of how heavy the borrowed g_xfer path is.
+ * Timed under cli against the PIT, so the BIOS tick can't jitter the count; the
+ * copy thunk is IF-preserving for exactly this reason. One-time, on the first
+ * XMS call, riding the same lazy g_xfer window as cache_probe_extent.
+ *--------------------------------------------------------------------------*/
+#define BENCH_SMALL   512UL      /* small sample: copy this many bytes/rep   */
+#define BENCH_BIG    4096UL      /* big sample:   copy this many bytes/rep   */
+#define BENCH_REP      16        /* reps/sample (more PIT counts -> less noise) */
+
+/* PIT ch0 read-back latch: count is the live system-timer counter, decremented
+ * at 1.193182 MHz. Latch (cmd 0x00 = latch ch0), then read lo,hi from 0x40. */
+static unsigned int pit_read(void)
+{
+    unsigned char lo, hi;
+    io_write_byte(0x43, 0x00);
+    lo = io_read_byte(0x40);
+    hi = io_read_byte(0x40);
+    return (unsigned int) lo | ((unsigned int) hi << 8);
+}
+
+/* Time BENCH_REP borrowed-mover copies of `len` bytes dst<-src under cli; the
+ * count returned is PIT ticks elapsed (counter counts DOWN, hence c0-c1). */
+static unsigned int bench_copy(unsigned long dst, unsigned long src, unsigned int len)
+{
+    unsigned int c0, c1, k;
+    g_cache_cfg.bench_dst = dst;
+    g_cache_cfg.bench_src = src;
+    g_cache_cfg.bench_len = len;
+    _disable();
+    c0 = pit_read();
+    for (k = 0; k < BENCH_REP; ++k)
+        g_cache_cfg.copy();                 /* IF-preserving thunk -> stays cli */
+    c1 = pit_read();
+    _enable();
+    return (unsigned int) ((c0 - c1) & 0xFFFFU);
+}
+
+/* Measure board vs fast per-byte cost and record an advisory speed_class. The
+ * arithmetic (slope subtraction + ratio classification) lives in the host-tested
+ * cache_classify (cache_detect.c); here we only gather the four PIT samples. */
+static void cache_calibrate(void)
+{
+    g_cache_cfg.speed_class = SPEED_UNKNOWN;
+    g_cache_cfg.speed_x256  = 0;
+
+    /* Need a real fast reference (>=1 MB extended pool) and a board extent with
+     * room for two non-overlapping BIG blocks; below that there is nothing to
+     * measure. (No "return" -- fall through so the trace postcard still fires.) */
+    if (g_cache_cfg.fast_base_kb >= 1024UL &&
+        (unsigned long) g_cache_cfg.size_kb * 1024UL >= 2UL * BENCH_BIG) {
+        unsigned long fastb  = g_cache_cfg.fast_base_kb * 1024UL;
+        unsigned long boardb = g_cache_cfg.base_kb      * 1024UL;
+        unsigned int  tf_s, tf_b, tb_s, tb_b, ratio;
+
+        /* Warm-up: the first borrowed-mover call pays a one-time cost (the
+         * unreal/LOADALL mover's initial entry; on an emulator, the JIT
+         * compiling this path), which would otherwise inflate the first timed
+         * sample. Run one untimed copy to absorb it. */
+        (void) bench_copy(fastb, fastb + BENCH_BIG, (unsigned int) BENCH_BIG);
+
+        /* Intra-extent copies (block0 <- block1, block1 = +BENCH_BIG): both
+         * operands stay inside the same extent so each sample reflects it only. */
+        tf_s = bench_copy(fastb,  fastb  + BENCH_BIG, (unsigned int) BENCH_SMALL);
+        tf_b = bench_copy(fastb,  fastb  + BENCH_BIG, (unsigned int) BENCH_BIG);
+        tb_s = bench_copy(boardb, boardb + BENCH_BIG, (unsigned int) BENCH_SMALL);
+        tb_b = bench_copy(boardb, boardb + BENCH_BIG, (unsigned int) BENCH_BIG);
+
+        g_cache_cfg.speed_class = cache_classify(tf_s, tf_b, tb_s, tb_b, &ratio);
+        g_cache_cfg.speed_x256  = ratio;
+    }
+
+#if defined(CACHE_TRACE)
+    /* E5 <ratio_lo> <ratio_hi> <class>: advisory calibration postcard, emitted on
+     * EVERY path (incl. SPEED_UNKNOWN) so a trace run is positive proof the
+     * calibration executed -- a too-coarse host reads back E5 00 00 00. */
+    io_write_byte(0x80, 0xE5); io_write_byte(0xE9, 0xE5);
+    io_write_byte(0x80, (unsigned char) (g_cache_cfg.speed_x256 & 0xFF));
+    io_write_byte(0xE9, (unsigned char) (g_cache_cfg.speed_x256 & 0xFF));
+    io_write_byte(0x80, (unsigned char) (g_cache_cfg.speed_x256 >> 8));
+    io_write_byte(0xE9, (unsigned char) (g_cache_cfg.speed_x256 >> 8));
+    io_write_byte(0x80, g_cache_cfg.speed_class);
+    io_write_byte(0xE9, g_cache_cfg.speed_class);
+#endif
+}
+
 /* Engine has wired g_cache_cfg.peek/poke and the [base,max] window; size the
- * extent over the borrowed mover and hand size_kb back through the same struct. */
+ * extent over the borrowed mover and hand size_kb back through the same struct.
+ * When an extent exists, calibrate its speed (advisory) before returning. */
 void cache_seed(void)
 {
     g_cache_cfg.size_kb = cache_probe_extent(g_cache_cfg.base_kb, g_cache_cfg.max_kb);
+    if (g_cache_cfg.size_kb)
+        cache_calibrate();
 }
 #endif

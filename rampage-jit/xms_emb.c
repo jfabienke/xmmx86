@@ -195,11 +195,27 @@ void cache_poke_c(unsigned long phys, unsigned int val)
     g_xfer_copy_lin(phys, cseam_lin(cseam_b2), 2UL);
 }
 
-/* Seam far pointers to the cache_peek/poke_thunk asm thunks, BUILT AT RUNTIME in
- * xmmeng.asm: the engine's placement segment (CS) is unknown at link time, so a
- * compile-time far pointer to the thunks is an invalid flat-model relocation. */
+/* The blob's SEED-time latency probe drives a BULK copy through cfg->copy(); the
+ * params ride the cfg struct so the parameterless thunk needs no arg marshaling
+ * across the stack switch. The engine reads them through the far view it keeps of
+ * the blob cfg (cseam_cfg, set in cache_drive_seed). */
+static struct cache_cfg far *cseam_cfg = 0;
+void cache_copy_c(void)
+{
+    g_xfer_copy_lin(cseam_cfg->bench_dst, cseam_cfg->bench_src,
+                    (uint32_t) cseam_cfg->bench_len);
+}
+
+/* The advisory tiering verdict the SEED-time probe measured, kept resident for a
+ * future /STATUS line and Phase 2's migrate-on-Lock. SPEED_UNKNOWN until set. */
+unsigned char g_board_speed_class = SPEED_UNKNOWN;
+
+/* Seam far pointers to the asm thunks, BUILT AT RUNTIME in xmmeng.asm: the
+ * engine's placement segment (CS) is unknown at link time, so a compile-time far
+ * pointer to the thunks is an invalid flat-model relocation. */
 extern unsigned int (far *cseam_peek_fp)(unsigned long phys);
 extern void         (far *cseam_poke_fp)(unsigned long phys, unsigned int val);
+extern void         (far *cseam_copy_fp)(void);
 
 void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off)
 {
@@ -212,17 +228,24 @@ void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off)
      * through cache_off. */
     cfg_off = *(unsigned int far *) MK_FP(cache_seg, cache_off + CACHE_OFF_CFGPTR);
     cfg     = (struct cache_cfg far *) MK_FP(cache_seg, cfg_off);
+    cseam_cfg = cfg;                     /* far view for cache_copy_c            */
 
-    cfg->peek    = cseam_peek_fp;        /* borrowed-mover seam (built in asm)  */
-    cfg->poke    = cseam_poke_fp;
-    cfg->base_kb = g_pool_end;           /* board sits above the fast pool      */
-    cfg->max_kb  = CACHE_MAX_KB;         /* search bound                        */
-    cfg->size_kb = 0;
+    cfg->peek         = cseam_peek_fp;   /* borrowed-mover seam (built in asm)   */
+    cfg->poke         = cseam_poke_fp;
+    cfg->copy         = cseam_copy_fp;
+    cfg->base_kb      = g_pool_end;      /* board sits above the fast pool       */
+    cfg->fast_base_kb = g_pool_base;     /* fast reference for the latency probe */
+    cfg->max_kb       = CACHE_MAX_KB;    /* search bound                         */
+    cfg->size_kb      = 0;
+    cfg->speed_class  = SPEED_UNKNOWN;
 
     seed = (void (far *)(void)) MK_FP(cache_seg, cache_off + CACHE_OFF_SEED);
-    seed();                              /* blob probes the board's extent      */
+    seed();                              /* blob probes + calibrates the board   */
 
-    if (cfg->size_kb) xms_emb_add_slow(g_pool_end, cfg->size_kb);
+    if (cfg->size_kb) {
+        xms_emb_add_slow(g_pool_end, cfg->size_kb);
+        g_board_speed_class = (unsigned char) cfg->speed_class;  /* advisory; Phase 2 acts */
+    }
 }
 #endif
 

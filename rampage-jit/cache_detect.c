@@ -43,6 +43,36 @@ unsigned long cache_probe_extent(unsigned long base_kb, unsigned long max_kb)
     return i * CACHE_STEP_KB;                          /* contiguous KB from base_kb */
 }
 
+/* Advisory speed classification (RAM-board caching §12). The big sample copies
+ * more bytes than the small over the SAME per-call mover path, so big - small
+ * cancels the fixed setup and leaves a per-byte slope for each extent; the
+ * board/fast slope ratio is then independent of how heavy the borrowed g_xfer
+ * path is. Pure arithmetic, kept here (not in the target-only cache_init.c) so
+ * the classification is host-tested deterministically -- the actual PIT timing
+ * cannot be exercised on a too-fast emulator (slope_fast < CACHE_SLOPE_MIN ->
+ * UNKNOWN), so the math is proven in test_cache_detect.c instead. */
+unsigned char cache_classify(unsigned int tf_small, unsigned int tf_big,
+                             unsigned int tb_small, unsigned int tb_big,
+                             unsigned int *ratio_x256)
+{
+    int           slope_fast  = (int) tf_big - (int) tf_small;
+    int           slope_board = (int) tb_big - (int) tb_small;
+    unsigned long ratio;
+
+    if (ratio_x256) *ratio_x256 = 0;
+
+    /* timer too coarse to resolve the fast extent -> decline to classify */
+    if (slope_fast < CACHE_SLOPE_MIN) return SPEED_UNKNOWN;
+    if (slope_board < 0) slope_board = 0;   /* board faster than fast -> clamp to 0 */
+
+    ratio = ((unsigned long) slope_board * 256UL) / (unsigned long) slope_fast;
+    if (ratio_x256) *ratio_x256 = (unsigned int)(ratio > 0xFFFFUL ? 0xFFFFUL : ratio);
+
+    if (ratio < 320UL) return SPEED_COMPARABLE;   /* < ~1.25x  */
+    if (ratio < 512UL) return SPEED_SLOW;         /* ~1.25-2x  */
+    return SPEED_VERYSLOW;                         /* >= ~2x    */
+}
+
 /* The cache_mem_* seam is supplied by the link context: test_cache_detect.c
  * injects a bounded board model; cache_seam.c (target) borrows the resident XMS
  * engine's word-mover. cache_detect.c itself stays pure algorithm so it links

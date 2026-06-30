@@ -48,10 +48,13 @@
         extern cache_drive_seed_        ; void cache_drive_seed(unsigned cache_seg)   (xms_emb.c)
         extern cache_peek_c_            ; unsigned int cache_peek_c(unsigned long)     (xms_emb.c)
         extern cache_poke_c_            ; void cache_poke_c(unsigned long, unsigned)   (xms_emb.c)
+        extern cache_copy_c_            ; void cache_copy_c(void)  -- bulk g_xfer        (xms_emb.c)
         global cache_peek_thunk_        ; far thunks the caching blob calls back through
         global cache_poke_thunk_
+        global cache_copy_thunk_
         global _cseam_peek_fp           ; runtime far ptrs to the thunks (cache_drive_seed reads)
         global _cseam_poke_fp
+        global _cseam_copy_fp
 %endif
         extern _edata                   ; start of engine BSS (0xC000-based)
         extern _end                     ; end   of engine BSS
@@ -177,6 +180,8 @@ xms_entry:
         mov     [cs:_cseam_peek_fp+2],      cs
         mov     word [cs:_cseam_poke_fp],   cache_poke_thunk_
         mov     [cs:_cseam_poke_fp+2],      cs
+        mov     word [cs:_cseam_copy_fp],   cache_copy_thunk_
+        mov     [cs:_cseam_copy_fp+2],      cs
         mov     dx, [cs:boot_cache_off]
         call    cache_drive_seed_       ; cache_drive_seed(seg /*AX*/, off /*DX*/)
 .nocache:
@@ -340,6 +345,33 @@ cache_poke_thunk_:                      ; far void(unsigned long phys, unsigned 
         mov     ds, [cs:cseam_ds]
         sti
         retf
+
+;----------------------------------------------------------------------------
+; cache_copy_thunk: the bulk-copy seam the SEED-time latency probe calls (no
+; args -- the copy params ride the cfg struct). Unlike peek/poke this is
+; IF-PRESERVING: the probe times its g_xfer copies under interrupts-off (cli) to
+; keep the BIOS tick from jittering the PIT count, so the thunk must NOT force
+; sti. pushf is saved on the caller (blob) stack before the switch and popf'd
+; after restoring it, so the caller's IF (cli during timing) is preserved.
+;----------------------------------------------------------------------------
+cache_copy_thunk_:                      ; far void(void)
+        pushf                           ; save caller IF on the blob stack first
+        mov     [cs:cseam_ss], ss
+        mov     [cs:cseam_sp], sp       ; sp now points at the saved flags
+        mov     [cs:cseam_ds], ds
+        cli
+        push    cs
+        pop     ss
+        mov     sp, drv_stack+768
+        push    cs
+        pop     ds
+        call    cache_copy_c_           ; void: copies cfg->bench_* via g_xfer
+        cli                             ; the mover may have restored IF; force off for the switch
+        mov     ss, [cs:cseam_ss]
+        mov     sp, [cs:cseam_sp]
+        mov     ds, [cs:cseam_ds]
+        popf                            ; restore the caller's IF (cli during timing)
+        retf
 %endif
 
 ;----------------------------------------------------------------------------
@@ -367,6 +399,7 @@ drv_stack_top:
 %ifdef XMM_CACHE
 _cseam_peek_fp: resd 1                  ; runtime far ptr to cache_peek_thunk (built in hook)
 _cseam_poke_fp: resd 1                  ; runtime far ptr to cache_poke_thunk
+_cseam_copy_fp: resd 1                  ; runtime far ptr to cache_copy_thunk
 cseam_ss:       resw 1                  ; blob SS:SP:DS saved across the mover thunks
 cseam_sp:       resw 1
 cseam_ds:       resw 1
