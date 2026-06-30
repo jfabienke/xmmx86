@@ -50,6 +50,41 @@ int bd_slot_eligible(const board_descriptor_t *bd, int tier)
     return 1;                              /* BUS8 / BUS16_FALLBACK: any slot */
 }
 
+/* Kingston/82C631 add-in board presence probe (EMIT_KINGSTON_C631). Its 3-port
+ * protocol differs from the single-register consecutive/high-offset families, so it
+ * gets a dedicated probe modelled on KTCEMM.SYS: enable the mapper (base+5 |= 0xC0,
+ * @0x1602), select logical map register 0, and round-trip 0x55 then 0xAA through the
+ * page-low register (base+3) under a control value at base+4 -- the driver's own
+ * register test (@0x62f6), which rejects a floating bus and stuck lines. Leaves the
+ * register unmapped (physical page 0x3FF) on exit. INIT-only, I/O seam, host-testable. */
+static int bd_probe_kingston(const board_descriptor_t *bd)
+{
+    unsigned int  base;
+    unsigned char ctl;
+    int           ok;
+
+    if (bd == 0) return 0;
+    base = bd->io_base;
+
+    ctl = io_read_byte(base + 5);                    /* enable the mapper */
+    io_write_byte(base + 5, (unsigned char)(ctl | 0xC0));
+
+    io_write_byte(base + 2, 0x00);                   /* select logical map register 0 */
+    io_write_byte(base + 4, 0x01);                   /* page-high/control = 1 */
+    io_write_byte(base + 3, 0x55);                   /* page-low = 0x55 */
+    ok = ((io_read_byte(base + 4) & 0x03) == 0x01) && (io_read_byte(base + 3) == 0x55);
+    if (ok) {
+        io_write_byte(base + 4, 0x02);
+        io_write_byte(base + 3, 0xAA);
+        ok = ((io_read_byte(base + 4) & 0x03) == 0x02) && (io_read_byte(base + 3) == 0xAA);
+    }
+
+    io_write_byte(base + 2, 0x00);                   /* leave register 0 unmapped (page 0x3FF) */
+    io_write_byte(base + 3, 0xFF);
+    io_write_byte(base + 4, 0x03);
+    return ok;
+}
+
 int bd_probe(const board_descriptor_t *bd)
 {
     unsigned int  port;
@@ -57,7 +92,9 @@ int bd_probe(const board_descriptor_t *bd)
     /* Two distinct, in-range physical pages to round-trip. */
     const unsigned char p1 = 0x01, p2 = 0x02;
 
-    if (bd == 0 || !bd->readable) return 0;
+    if (bd == 0) return 0;
+    if (bd->emitter == EMIT_KINGSTON_C631) return bd_probe_kingston(bd);
+    if (!bd->readable) return 0;
     port = window0_port(bd);
     if (port == 0) return 0;
     if (p1 > bd->max_page || p2 > bd->max_page) return 0;
@@ -133,10 +170,10 @@ const board_descriptor_t *bd_detect(int tier)
      * card (AST RAMpage 286) is in the list but the slot gate skips it on an
      * 8-bit slot. Each board is probed at its default base; scanning a board's
      * full base-option list is a later refinement. */
-    /* NB: board_kingston_ktm16at (CHIPS 82C631) is intentionally absent. The
-     * KTCEMM.SYS map path is partly RE'd, but unmap/probe safety is not resolved
-     * yet; EMIT_INDEX_DATA remains a no-op placeholder, so probing it would
-     * mis-drive ports. */
+    /* board_kingston_ktm16at (CHIPS 82C631) last: fully RE'd now (map/unmap/probe),
+     * BUS16_ONLY so the slot gate skips it on a tier-0 8-bit slot (recognized on
+     * 286+). Its dedicated bd_probe_kingston enables base+5 and round-trips through
+     * base+3, so it never matches the single-register families probed before it. */
     static const board_descriptor_t *const table[] = {
         &board_ems5150t,
         &board_lotech_2mb,
@@ -144,6 +181,7 @@ const board_descriptor_t *bd_detect(int tier)
         &board_above_board_plus8,
         &board_above_board_plus,
         &board_ast_rampage286,
+        &board_kingston_ktm16at,
         0
     };
     int i;

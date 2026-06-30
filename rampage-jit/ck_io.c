@@ -48,6 +48,18 @@ static unsigned char sim_bd_en[8];
 static unsigned int  sim_bd_installed;
 static unsigned char sim_bd_cell[512];
 
+/* Simulated Kingston/82C631 add-in board (EMIT_KINGSTON_C631 probe tests): base+0
+ * status/regset, base+1 regset select, base+2 logical-register select, base+3/+4
+ * page lo/hi per register, base+5 control/enable. The page registers respond only
+ * when the mapper is enabled (base+5 bit7), mirroring KTCEMM's enable-then-test. */
+static int           sim_kbd_active;
+static unsigned int  sim_kbd_base;
+static unsigned char sim_kbd_sel;          /* current logical register (base+2)    */
+static unsigned char sim_kbd_lo[64];       /* page-low per register (base+3)       */
+static unsigned char sim_kbd_hi[64];       /* page-high/ctrl per register (base+4) */
+static unsigned char sim_kbd_ctl;          /* base+5 control/enable                */
+static unsigned char sim_kbd_regset;       /* base+1 register-set select           */
+
 static int sim_bd_decode(unsigned int port, int *vpage)
 {
     if (!sim_bd_active) return 0;
@@ -67,6 +79,15 @@ static int sim_bd_decode(unsigned int port, int *vpage)
 
 unsigned char io_read_byte(unsigned int port)
 {
+    if (sim_kbd_active && port >= sim_kbd_base && port <= sim_kbd_base + 5) {
+        unsigned int off = port - sim_kbd_base;
+        if (off == 0) return (unsigned char)(sim_kbd_regset & 0x07); /* status/current regset */
+        if (off == 5) return sim_kbd_ctl;
+        if (!(sim_kbd_ctl & 0x80)) return 0xFF;             /* mapper disabled -> float */
+        if (off == 3) return sim_kbd_lo[sim_kbd_sel & 0x3F];
+        if (off == 4) return sim_kbd_hi[sim_kbd_sel & 0x3F];
+        return 0xFF;
+    }
     if (port == 0x22) return sim_idx;   /* index latch reads back (real NEAT) */
     if (port == 0x23) {
         if ((int) sim_idx >= sim_win_lo && (int) sim_idx <= sim_win_hi)
@@ -89,6 +110,17 @@ unsigned char io_read_byte(unsigned int port)
 
 void io_write_byte(unsigned int port, unsigned char val)
 {
+    if (sim_kbd_active && port >= sim_kbd_base && port <= sim_kbd_base + 5) {
+        unsigned int off = port - sim_kbd_base;
+        if      (off == 1) sim_kbd_regset = val;
+        else if (off == 2) sim_kbd_sel = (unsigned char)(val & 0x3F);
+        else if (off == 5) sim_kbd_ctl = val;
+        else if (sim_kbd_ctl & 0x80) {              /* page regs writable only when enabled */
+            if      (off == 3) sim_kbd_lo[sim_kbd_sel] = val;
+            else if (off == 4) sim_kbd_hi[sim_kbd_sel] = val;
+        }
+        return;
+    }
     if (port == 0x22)      sim_idx = val;
     else if (port == 0x23) sim_regs[sim_idx] = val;
     else if (port == 0x92) sim_p92 = val;
@@ -108,7 +140,7 @@ void io_write_byte(unsigned int port, unsigned char val)
     }
 }
 
-void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; sim_bd_active=0; }
+void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; sim_bd_active=0; sim_kbd_active=0; }
 void          cksim_set_reg(unsigned char reg, unsigned char val) { sim_regs[reg] = val; }
 unsigned char cksim_get_reg(unsigned char reg)              { return sim_regs[reg]; }
 void          cksim_set_p92(unsigned char val)              { sim_p92 = val; }
@@ -132,8 +164,22 @@ void cksim_board_install(unsigned int base, int high_offset,
     sim_bd_installed = (max_page + 1u > 512u) ? 512u : (max_page + 1u);  /* full by default */
     for (i = 0; i < 8; i++) { sim_bd_page[i] = 0; sim_bd_en[i] = 0; }
     for (i = 0; i < 512; i++) sim_bd_cell[i] = 0xFF;
+    sim_kbd_active = 0;            /* mutually exclusive with the Kingston sim */
 }
 void cksim_board_clear(void) { sim_bd_active = 0; }
+
+/* Install a simulated Kingston/82C631 add-in board for the EMIT_KINGSTON_C631 probe
+ * (base+2 select / base+3 page-lo / base+4 page-hi per logical register, gated by
+ * the base+5 enable bit). Mutually exclusive with the simple-board sim above. */
+void cksim_kingston_install(unsigned int base)
+{
+    int i;
+    sim_kbd_active = 1; sim_kbd_base = base;
+    sim_kbd_sel = 0; sim_kbd_ctl = 0; sim_kbd_regset = 0;
+    for (i = 0; i < 64; i++) { sim_kbd_lo[i] = 0; sim_kbd_hi[i] = 0; }
+    sim_bd_active = 0;
+}
+void cksim_kingston_clear(void) { sim_kbd_active = 0; }
 
 /* Restrict the populated page count (default = full = max_page+1). */
 void cksim_board_set_installed(unsigned int pages)
