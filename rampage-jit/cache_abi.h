@@ -32,15 +32,33 @@
 #define CACHE_OFF_DETECT  3
 #define CACHE_OFF_CFGPTR  6
 
+/* speed_class: the advisory tiering verdict from the SEED-time latency probe
+ * (ISA_BOARD_MEMORY.md §12). Recorded only; Phase 1 takes no action on it
+ * (fast-first is already automatic via the address-sorted first-fit), Phase 2's
+ * migrate-on-Lock consumes it. */
+#define SPEED_UNKNOWN     0   /* not measured (board too small, or zero slope)   */
+#define SPEED_COMPARABLE  1   /* < ~1.25x motherboard -> tiering not worthwhile  */
+#define SPEED_SLOW        2   /* ~1.25-2x slower                                 */
+#define SPEED_VERYSLOW    3   /* >= ~2x slower -> tiering clearly worthwhile     */
+
 /* The struct uses the Watcom-only `far` keyword and is exercised only in the
- * target blob; host builds need just the offsets above. */
+ * target blob; host builds need just the offsets above. The engine finds it via
+ * CACHE_OFF_CFGPTR and accesses fields by name through that far pointer, so the
+ * field order is free to evolve. */
 #if defined(__WATCOMC__)
 struct cache_cfg {
-    unsigned int (far *peek)(unsigned long phys);            /* engine writes */
-    void         (far *poke)(unsigned long phys, unsigned int val); /* engine writes */
-    unsigned long base_kb;                                   /* engine writes */
-    unsigned long max_kb;                                    /* engine writes */
-    unsigned long size_kb;                                   /* SEED writes; engine reads */
+    unsigned int (far *peek)(unsigned long phys);            /* engine writes: word read  */
+    void         (far *poke)(unsigned long phys, unsigned int val); /* engine writes: word write */
+    void         (far *copy)(void);                          /* engine writes: bulk g_xfer of bench_* */
+    unsigned long base_kb;                                   /* engine writes: board (slow) extent base */
+    unsigned long max_kb;                                    /* engine writes: probe search bound */
+    unsigned long size_kb;                                   /* SEED writes:   probed extent size */
+    unsigned long fast_base_kb;                              /* engine writes: fast pool base (latency ref) */
+    unsigned long bench_dst;                                 /* SEED writes:   copy() dst linear */
+    unsigned long bench_src;                                 /* SEED writes:   copy() src linear */
+    unsigned int  bench_len;                                 /* SEED writes:   copy() byte count */
+    unsigned int  speed_x256;                                /* SEED writes:   board/fast per-byte ratio x256 */
+    unsigned char speed_class;                               /* SEED writes:   SPEED_* (engine reads) */
 };
 #endif
 

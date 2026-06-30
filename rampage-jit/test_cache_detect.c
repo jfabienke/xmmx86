@@ -80,6 +80,43 @@ int main(void)
     board(1024UL, 1088UL, 0);
     check("one 64 KB block -> 64",        cache_probe_extent(1024UL, 512UL) == 64UL);
 
+    /*--- speed classification (cache_classify) ---------------------------*
+     * slope_fast = tf_big - tf_small, slope_board = tb_big - tb_small;
+     * ratio_x256 = slope_board*256 / slope_fast. */
+    {
+        unsigned int  r;
+        unsigned char c;
+
+        /* equal slopes (board == fast speed) -> 256x -> COMPARABLE */
+        c = cache_classify(100, 200, 100, 200, &r);
+        check("equal slopes -> COMPARABLE", c == SPEED_COMPARABLE);
+        check("equal slopes -> ratio 256",  r == 256);
+
+        /* board slope 1.5x fast (100 vs 150) -> 384x -> SLOW */
+        c = cache_classify(100, 200, 100, 250, &r);
+        check("1.5x board -> SLOW",          c == SPEED_SLOW && r == 384);
+
+        /* board slope 3x fast (100 vs 300) -> 768x -> VERYSLOW */
+        c = cache_classify(100, 200, 100, 400, &r);
+        check("3x board -> VERYSLOW",        c == SPEED_VERYSLOW && r == 768);
+
+        /* ratio exactly 320 (the COMPARABLE/SLOW boundary) -> SLOW */
+        c = cache_classify(0, 256, 0, 320, &r);
+        check("ratio==320 boundary -> SLOW", c == SPEED_SLOW && r == 320);
+
+        /* fast slope below CACHE_SLOPE_MIN (timer too coarse) -> UNKNOWN, ratio 0 */
+        c = cache_classify(410, 412, 410, 460, &r);
+        check("coarse slope -> UNKNOWN",     c == SPEED_UNKNOWN && r == 0);
+
+        /* exactly at CACHE_SLOPE_MIN resolves (slope_fast == 16) */
+        c = cache_classify(0, 16, 0, 16, &r);
+        check("slope==MIN resolves",         c == SPEED_COMPARABLE && r == 256);
+
+        /* board faster than fast (negative board slope) clamps to ratio 0 */
+        c = cache_classify(100, 200, 200, 150, &r);
+        check("board faster -> ratio 0",     c == SPEED_COMPARABLE && r == 0);
+    }
+
     printf("\n--------------------------------------------\n");
     printf("RAM-board probe host tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
