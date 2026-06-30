@@ -18,6 +18,7 @@
 
 #include "xms.h"
 #include "gxfer.h"            /* g_xfer_copy_lin: the CPU-dispatched mover */
+#include "cache_abi.h"        /* SPEED_* classes (host-safe; struct is __WATCOMC__-gated) */
 
 #define EMB_NONE  0xFFFFFFFFUL
 
@@ -40,6 +41,24 @@ static emb_extent_t  g_free[XMS_MAX_HANDLES + 1];
 static int           g_freen = 0;
 static unsigned long g_pool_base = 0;   /* KB (used by the host move model) */
 static unsigned long g_pool_end  = 0;   /* KB: base + installed size (fn 88h ECX) */
+
+/* RAM-board caching (Phase 2) fast/slow boundary: the lowest board base, set in
+ * xms_emb_add_slow (which then bumps g_pool_end to the board TOP, erasing it).
+ * The free list is PARTITIONED here -- extent_free never coalesces across it --
+ * so every free extent, hence every allocation, is wholly fast (< boundary) or
+ * wholly slow (>= boundary), never straddling. On a non-board target build the
+ * symbol is absent and TIER_SPLIT collapses to 0 (plain coalescing, zero cost). */
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+static unsigned long g_slow_base_kb = 0;   /* 0 = no board registered */
+#define TIER_SPLIT(j)  ((g_slow_base_kb != 0) && ((j) == g_slow_base_kb))
+/* g_board_speed_class: advisory tiering verdict the SEED-time probe measured (set
+ * in cache_drive_seed); migrate-on-Lock acts only when the board is genuinely
+ * slower. Non-static -- the host test reads it via extern. */
+unsigned char g_board_speed_class = SPEED_UNKNOWN;
+#define MIGRATE_WORTHWHILE(c) ((c) == SPEED_SLOW || (c) == SPEED_VERYSLOW)
+#else
+#define TIER_SPLIT(j)  0
+#endif
 
 /*--- free-extent allocator -------------------------------------------------*/
 static unsigned long extent_alloc(unsigned long kb)
@@ -74,15 +93,18 @@ static void extent_free(unsigned long base, unsigned long size)
     g_free[pos].size_kb = size;
     g_freen++;
 
-    /* coalesce with the following extent, then with the preceding one */
+    /* coalesce with the following extent, then with the preceding one -- but
+     * NEVER across the fast/slow tier boundary (TIER_SPLIT), so no block straddles. */
     if (pos + 1 < g_freen &&
-        g_free[pos].base_kb + g_free[pos].size_kb == g_free[pos + 1].base_kb) {
+        g_free[pos].base_kb + g_free[pos].size_kb == g_free[pos + 1].base_kb &&
+        !TIER_SPLIT(g_free[pos + 1].base_kb)) {
         g_free[pos].size_kb += g_free[pos + 1].size_kb;
         for (i = pos + 1; i < g_freen - 1; i++) g_free[i] = g_free[i + 1];
         g_freen--;
     }
     if (pos > 0 &&
-        g_free[pos - 1].base_kb + g_free[pos - 1].size_kb == g_free[pos].base_kb) {
+        g_free[pos - 1].base_kb + g_free[pos - 1].size_kb == g_free[pos].base_kb &&
+        !TIER_SPLIT(g_free[pos].base_kb)) {
         g_free[pos - 1].size_kb += g_free[pos].size_kb;
         for (i = pos; i < g_freen - 1; i++) g_free[i] = g_free[i + 1];
         g_freen--;
@@ -127,6 +149,10 @@ int xms_emb_init(unsigned long base_kb, unsigned long size_kb, unsigned int num_
         g_free[0].size_kb = size_kb;
         g_freen = 1;
     }
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+    g_slow_base_kb      = 0;             /* no board until add_slow registers one  */
+    g_board_speed_class = SPEED_UNKNOWN; /* don't let a stale verdict fire migration */
+#endif
     return 1;
 }
 
@@ -155,7 +181,10 @@ int xms_emb_add_slow(unsigned long base_kb, unsigned long size_kb)
     if (base_kb < g_pool_end)     return 0;          /* board must sit above fast RAM */
     if (g_freen >= (int)(XMS_MAX_HANDLES + 1)) return 0;
 
-    extent_free(base_kb, size_kb);                   /* insert as a free extent */
+    if (g_slow_base_kb == 0 || base_kb < g_slow_base_kb)
+        g_slow_base_kb = base_kb;                    /* set boundary BEFORE the insert, so */
+    extent_free(base_kb, size_kb);                   /* extent_free won't coalesce a contiguous */
+                                                     /* board onto the fast tail (TIER_SPLIT). */
     if (base_kb + size_kb > g_pool_end) g_pool_end = base_kb + size_kb;
     return 1;
 }
@@ -169,7 +198,7 @@ int xms_emb_add_slow(unsigned long base_kb, unsigned long size_kb)
  * xmmeng.asm on the first XMS call, iff the stub placed a blob (boot_cache_seg
  * != 0). It runs in engine context (SS=DS=CS=engine) AFTER g_xfer is up. */
 #include <dos.h>                         /* MK_FP / FP_SEG / FP_OFF */
-#include "cache_abi.h"
+/* cache_abi.h is now included unconditionally at the top of the file. */
 
 #define CACHE_MAX_KB  8192UL             /* search bound above the fast pool (KB) */
 
@@ -206,9 +235,9 @@ void cache_copy_c(void)
                     (uint32_t) cseam_cfg->bench_len);
 }
 
-/* The advisory tiering verdict the SEED-time probe measured, kept resident for a
- * future /STATUS line and Phase 2's migrate-on-Lock. SPEED_UNKNOWN until set. */
-unsigned char g_board_speed_class = SPEED_UNKNOWN;
+/* g_board_speed_class (the advisory tiering verdict) is defined below in the
+ * broad RAM-board guard, so Phase 2's migrate-on-Lock -- which is NOT XMM_CACHE-
+ * only -- and the host tests can see it. cache_drive_seed sets it (line below). */
 
 /* Seam far pointers to the asm thunks, BUILT AT RUNTIME in xmmeng.asm: the
  * engine's placement segment (CS) is unknown at link time, so a compile-time far
@@ -306,8 +335,40 @@ int xms_emb_lock(unsigned int handle, unsigned long *linear, unsigned char *err)
     emb_handle_t *h = handle_get(handle);
     if (!h)            { if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
     if (h->lock == 0xFF) { if (err) *err = XMS_ERR_LOCK_OVERFLOW; return 0; } /* 0xAC */
+
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+    /* Migrate-on-Lock (RAM-board caching Phase 2, ISA_BOARD_MEMORY.md §7): at the
+     * 0->1 lock transition, a block living on a genuinely-slower board is copied
+     * down into free FAST RAM so the pinned address the client uses is fast. Only
+     * at lock==0 (never relocate a pinned block); only when the SEED-time probe
+     * judged the board worth tiering. Best-effort: Lock always succeeds -- if no
+     * fast space, A20 won't come up, or the copy fails, the block stays slow.
+     * The free list is partitioned at g_slow_base_kb, so the block is wholly slow
+     * and any fast destination is wholly below the boundary (no copy overlap). */
+    if (h->lock == 0 && h->size_kb && g_slow_base_kb &&
+        h->base_kb >= g_slow_base_kb && MIGRATE_WORTHWHILE(g_board_speed_class)) {
+        unsigned long nb = extent_alloc(h->size_kb);
+        if (nb == EMB_NONE) {
+            /* fast (and all) full: lock in place; nothing was allocated to free */
+        } else if (nb + h->size_kb <= g_slow_base_kb) {   /* a wholly-FAST block */
+            unsigned char a20err;
+            int rc;
+            xms_a20_local_enable(&a20err);                /* A20 up for the >1 MB copy */
+            rc = a20err ? -1                              /* enable failed: do NOT copy */
+                        : g_xfer_copy_lin((uint32_t)(nb * 1024UL),
+                                          (uint32_t)(h->base_kb * 1024UL),
+                                          (uint32_t)(h->size_kb * 1024UL));
+            xms_a20_local_disable(&a20err);               /* balance the enable */
+            if (rc == 0) { extent_free(h->base_kb, h->size_kb); h->base_kb = nb; }
+            else         { extent_free(nb, h->size_kb); }  /* A20/copy failed: stay slow */
+        } else {
+            extent_free(nb, h->size_kb);                  /* alloc not fast: give it back */
+        }
+    }
+#endif
+
     h->lock++;
-    if (linear) *linear = h->base_kb * 1024UL;     /* 286: linear == physical */
+    if (linear) *linear = h->base_kb * 1024UL;     /* 286: linear == physical (now fast if migrated) */
     if (err) *err = 0;
     return 1;
 }
