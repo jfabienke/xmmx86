@@ -9,6 +9,7 @@
  *
  *   boardmap lotech      (lotechems @ 0x260, frame E000)
  *   boardmap aboveboard  (iab       @ 0x258, frame C000)
+ *   boardmap ems5150     (ems5150   @ 0x208, fixed frame D000)
  *   boardmap ast         (rampage   @ 0x218, maps across the UMA)
  *
  * Build (DOS): wmake boardmap.exe   (needs __WATCOMC__ for the far call)
@@ -76,6 +77,7 @@ int main(int argc, char **argv)
     printf("--------------------------------------------\n");
 
     if      (!strcmp(which, "aboveboard")) bd = &board_above_board_plus;
+    else if (!strcmp(which, "ems5150"))    bd = &board_ems5150t;
     else if (!strcmp(which, "ast"))        bd = &board_ast_rampage286;
     else                                   bd = &board_lotech_2mb;
 
