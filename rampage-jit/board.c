@@ -97,6 +97,41 @@ const board_descriptor_t board_ems5150t = {
     BUS8               /* slot_compat: native 8-bit                */
 };
 
+/* Kingston KTM-16AT ("ATaboard!"): 16-bit ISA/AT RAM board for 286/386SX, up to
+ * 16 MB across two banks of 30-pin parity SIMMs, with a CHIPS & Technologies
+ * P82C631 EMS/memory controller giving HARDWARE LIM EMS 4.0 (the 82C631 does the
+ * EMS address translation / page-window mapping, so it does real EMS on a 286 with
+ * no 386 paging). Multi-mode: conventional backfill <640K, linear EXTENDED up to
+ * 16 MB, and paged EMS 4.0 up to 16 MB. Driver KTCEMM.SYS (Kingston Option Disk;
+ * KTCSETUP configures), default I/O 0208h, FRAME/IOADDR/HANDLES/EXCLUDE/INCLUDE/
+ * SCAVENGE options; reports "Alternate Register Set(s) Found" => >1 page-map
+ * context (EMS 4.0 save/restore). See docs/EMS_BOARD_CATALOG.md §4.1 for the full
+ * switch/IOADDR/FRAME tables and the RE plan.
+ *
+ * REGISTER MODEL UNVERIFIED. The page-mapping protocol is not yet RE'd (needs a
+ * KTCEMM.SYS disassembly or an I/O trace of driver init + INT 67h map calls).
+ * Two open hypotheses: EMIT_HIGH_OFFSET (its IOADDR family {0208,0218,0258,0268,
+ * 02A8,02B8,02E8} is identical to the AST/Above-Board high-offset base set) vs a
+ * C&T-specific index/data pair. Until resolved the emitter is the unimplemented
+ * EMIT_INDEX_DATA (synth returns 0 -> cannot mis-drive hardware), and the board is
+ * deliberately kept OUT of the bd_detect table. The non-emitter fields below are
+ * documented metadata; the register-dependent ones (max_page width, attr/unmap,
+ * commit, readable) are best-effort and flagged. */
+const board_descriptor_t board_kingston_ktm16at = {
+    "Kingston KTM-16AT (ATaboard!)", EMIT_INDEX_DATA, /* emitter UNVERIFIED (placeholder) */
+    0x0208,            /* io_base (default; {0208,0218,0258,0268,02A8,02B8,02E8}) */
+    0xE000,            /* frame_seg (configurable C000..E000 + CC00/E400/E800/EC00; default unverified) */
+    4,                 /* window_count (standard 64KB frame; EMS-4.0 alt sets may expose more -- unverified) */
+    1023,              /* max_page (16 MB / 16 KB = 1024 pages ceiling; reg width unverified) */
+    0,                 /* page_bias                                */
+    0x00,              /* attr_byte  (UNVERIFIED)                  */
+    0x00,              /* unmap_value (UNVERIFIED)                 */
+    COMMIT_NONE, 0,    /* commit model UNVERIFIED                  */
+    1,                 /* readable (driver round-trips for "No Working Memory" -- likely; UNVERIFIED) */
+    16,                /* bus_width: 16-bit AT card                */
+    BUS16_ONLY         /* slot_compat: needs a 16-bit AT slot      */
+};
+
 /*--- Consecutive-family emitter --------------------------------------------*
  * OUT (base+window), page+bias  [+ optional per-map commit], IF-preserving.  */
 static size_t synth_consecutive(const board_descriptor_t *bd, unsigned char *buf,

@@ -2,7 +2,7 @@
 
 _Status: **REFERENCE.** A catalog of the ISA expanded-memory boards XMMx86's
 board layer targets, classified for the tier-0 EMS provider (#78) board-
-recognition work. Last updated: 2026-06-27 16:12 CEST._
+recognition work. Last updated: 2026-06-30 07:41 CEST._
 
 This is the *catalog* (the universe of boards + how each maps onto our model).
 It complements — does not replace — the design and validation notes:
@@ -92,6 +92,7 @@ stands on validation (per [`BOARD_VALIDATION.md`](BOARD_VALIDATION.md)).
 | `board_above_board_plus8` — Intel Above Board Plus 8 | `EMIT_HIGH_OFFSET` | `0x258` | `0xC000` | 4 | 127 | 8 | `BUS8` | host-model (8-bit twin of `iab`) |
 | `board_above_board_plus` — Intel Above Board Plus | `EMIT_HIGH_OFFSET` | `0x258` | `0xC000` | 4 | 127 | 16 | `BUS16_ONLY` | **86Box ✅** (`iab`) |
 | `board_ast_rampage286` — AST RAMpage 286 | `EMIT_AST_RAMPAGE` | `0x218` | — (UMA-absolute) | 64 | 511 | 16 | `BUS16_ONLY` | golden-vector only; **86Box ⚠️ blocked** (`rampage` models the XT variant) |
+| `board_kingston_ktm16at` — Kingston KTM-16AT | `EMIT_INDEX_DATA` *(placeholder)* | `0x208` | `0xE000` (cfg) | 4 | 1023 | 16 | `BUS16_ONLY` | **register model UNVERIFIED** — descriptor present but emitter is the no-op placeholder; **NOT in `bd_detect`**; RE-gated (§4.1) |
 
 Notes:
 - **Lo-tech 2MB** and **PicoMEM** are modern (2010s/2020s) retro-recreations, not in the 1989 guide; they implement the classic consecutive-register XT model and are the realistic tier-0 hardware targets.
@@ -151,6 +152,7 @@ eligibility gate's test cases, and because the two emitter families they exercis
 | Fivestar AT Aboveboard | ≤3 MB | 4.0 | `BUS16_ONLY` |
 | ICS ATMEM300-SP | 3 MB | 3.2 | `BUS16_ONLY` |
 | **Intel Above Board Plus** | 8 MB | 4.0 | `BUS16_ONLY` (in `board.c`) |
+| **Kingston KTM-16AT (ATaboard!)** | 16 MB | 4.0 | `BUS16_ONLY` (in `board.c`; CHIPS 82C631; **§4.1**) |
 | Legacy AT Extended Memory | 3 MB | 4.0 | `BUS16_ONLY` |
 | Longshine Ready RAM (AT) | 2 MB | 4.0/EEMS | `BUS16_ONLY` |
 | Micron MB-18-DH / 28-DH / 48-DH | 1–4 MB | 4.0 | `BUS16_ONLY` |
@@ -171,6 +173,102 @@ eligibility gate's test cases, and because the two emitter families they exercis
 | Wells American 1MB Module | 1–4 MB | 4.0 | `BUS16_ONLY` |
 
 (The guide's PS/2 MicroChannel and Apple/Amiga/Mac sections are omitted — not ISA, not in any tier's scope.)
+
+### 4.1 Kingston KTM-16AT ("ATaboard!") — the CHIPS 82C631 hardware-EMS reference (RE target)
+
+A 16-bit ISA/AT RAM board for **286 and 386SX** systems, marked `KTM-AT` with a
+`KTM-16AT/2` sticker (so sold as the 2 MB SKU; actual capacity = installed SIMMs +
+SW2/SW3). Up to **16 MB** across two banks of **30-pin 1Mx9 or 4Mx9 parity SIMMs**
+in matched pairs. Up to **two boards** per system. Performance claim: **0 WS reads,
+1 WS write**. The photographed unit has all four sockets filled (both banks) with
+Hyundai HY514400J-70 DRAM + parity.
+
+**Why it's notable:** the **CHIPS & Technologies P82C631** EMS/memory controller on
+the board does the EMS address translation / page-window mapping in *hardware* (a
+patent reference names the 82C631 for exactly this). That is how the KTM-16AT
+delivers **real LIM EMS 4.0 on a 286** — where you *cannot* fall back on 386 paging
+(EMM386-style). It is **multi-mode / split**: conventional **backfill** below 640 K,
+linear **EXTENDED** memory ≤ 16 MB, and paged **EMS 4.0** ≤ 16 MB, all selectable.
+
+**Switches (from the manual):**
+
+| Switch | Function |
+|---|---|
+| SW1-1 | Memory enable. **OFF = enabled**, ON = disabled |
+| SW1-2 | Board number. **ON = board #1**, OFF = board #2 |
+| SW2 | Bank 1 size (2-pole) |
+| SW3 | Bank 2 size (2-pole) |
+
+Per-bank size encoding (the two poles of SW2 / SW3): **No SIMMs** = ON,ON · **2 MB**
+= OFF,ON · **8 MB** = OFF,OFF. Bank 1 must be filled before Bank 2; highest-capacity
+SIMMs go in sockets P1/P2 first.
+
+**Software — `KTCEMM.SYS`** (Kingston Option Diskette; `KTCSETUP` configures). EMS
+mode wants a `CONFIG.SYS` line, e.g. `DEVICE=C:\KTCEMM.SYS FRAME=C800 IOADDR=0208
+HANDLES=64`. Banner: *"Kingston Expanded Memory Manager Version 1.00 / Kingston EMS
+Add-in Board Installed / N Alternate Register Set(s) Found / 256 EMS Pages Found
+(4096KB)…"*. Options:
+
+| Option | Function |
+|---|---|
+| `HANDLES=hhh` | EMS handles/names, 16–255, default **64** |
+| `EXCLUDE=xxxx[-cccc]` / `INCLUDE=…` | exclude / force upper-memory ranges |
+| `FRAME=aaaa` | 64 KB EMS page-frame segment |
+| `IOADDR=aaaa` | card base I/O address |
+| `SCAVENGE=xxxx[-cccc]` | reuse unused shadow-RAM as EMS |
+
+- **Valid IOADDR:** `0208` (default), `0218`, `0258`, `0268`, `02A8`, `02B8`, `02E8`
+  — *identical to the AST RAMpage / Above Board high-offset base family* (a hint, not
+  proof, about the register decode).
+- **Valid FRAME:** `C000 C400 C800 D000 D400 D800 DC00 E000`; troubleshooting adds
+  `CC00 E400 E800 EC00`. Add `FRAME=XXXX` when the driver says *"No Working Memory
+  Can Be Found"* (motherboard timing breaks auto-detect).
+- **"Alternate Register Set(s) Found"** ⇒ the hardware keeps **more than one page-map
+  context** — the basis for EMS 4.0 save/restore-page-map and multitasker (DESQview /
+  Windows-286) fast context switching.
+
+**Source (Ardent Tool of Capitalism, Kingston archive, ex-Kingston website):**
+
+| File | Size | Contents |
+|---|---|---|
+| `KTCEMM.EXE` | 42,851 B | standalone `KTCEMM.SYS` (with a Lotus 1-2-3 2.3 fix) — **the RE target** |
+| `16AT.EXE` | 135,514 B | KTM-16AT setup/config files, v1.01 |
+
+Extract with DOS-preserving `FILENAME.EXE -d`. (Both binaries confirmed present
+remotely; not yet pulled locally — a sandbox blocked saving DOS `.EXE` payloads.)
+
+**Reverse-engineering plan.** Triage: `file` / `7z l` / `lha l` / `strings -a`,
+then extract and grep for `EMMXXXX0`, `INT 67h`, `KTC`, `CHIPS`, `82C631`, `0208`,
+`FRAME`, `IOADDR`, `No Working Memory`, `Alternate Register`. The highest-value
+artifact is an **I/O trace** of `KTCEMM.SYS` init + INT 67h page-map calls on real
+hardware (every IN/OUT to the `0208h`-family ports) — that exposes the 82C631
+register model directly. Expected code paths: driver init → hardware detect at the
+base port → frame/UMB probe → `EMMXXXX0`/INT 67h registration → LIM 4.0 handle/
+page-map bookkeeping → board register programming (logical→physical page) → alt
+register-set support.
+
+**Relevance to XMMx86 — three angles:**
+1. **#78 / §5.4 (EMS on 286+):** a *hardware* EMS 4.0 board, not a 386 emulator. Once
+   the 82C631 model is RE'd it is a genuine new emitter family (the C&T controller
+   used across many period boards) and the reference for the "hardware/emulated EMS
+   on 286" path. It is `BUS16_ONLY`, so out of scope for the tier-0 8-bit provider —
+   its EMS relevance is the 286/386 (tier-1/2) context.
+2. **#79 RAM-board caching:** in **EXTENDED (linear) mode** it is precisely the
+   *extended-configurable linear* board class (§1, `ISA_BOARD_MEMORY.md`) that the
+   slow-XMS-extent feature wants — **the class 86Box's bank-switched `isamem` cards
+   cannot emulate.** Importantly, in linear mode it needs **no descriptor**:
+   `cache_probe_extent` finds it generically by walking linear RAM above the
+   motherboard top. So a real KTM-16AT in extended mode is a strong candidate for the
+   first *real* (non-synthetic) #79 board-found validation.
+3. **RE platform:** switch-configured, a known controller family, and an ISA aperture
+   whose page-window behavior is bus-observable.
+
+**Repository status:** `board_kingston_ktm16at` is in `board.c` (declared in
+`board.h`) with the documented metadata, but the emitter is the unimplemented
+`EMIT_INDEX_DATA` placeholder (synth returns 0 → cannot mis-drive hardware) and the
+board is deliberately **kept out of the `bd_detect` table**. Two emitter hypotheses
+(high-offset, per the shared IOADDR family, vs a C&T index/data pair) stay open until
+`KTCEMM.SYS` is RE'd or an I/O trace is captured. See §6 action item 5.
 
 ---
 
@@ -236,3 +334,4 @@ list.
 2. Add `slot_compat` to `board_descriptor_t`; tag §2–§4 boards (the gate's test matrix).
 3. Board probe functions against the `io_read/write_byte` seam → host-tested present/absent/wrong (the `ck286.c` `*_probe()` pattern).
 4. `bd_detect()` table walk + the `slot_compat` gate.
+5. **RE the Kingston KTM-16AT / CHIPS 82C631 (§4.1):** pull `KTCEMM.EXE` (Ardent), disassemble `KTCEMM.SYS` (or capture an I/O trace), resolve the emitter family (high-offset vs C&T index/data), then fill `board_kingston_ktm16at`'s register fields and add it to `bd_detect`. Separately, validate its **linear EXTENDED mode** as a real #79 RAM-board-caching extent (no descriptor needed — `cache_probe_extent` finds it).

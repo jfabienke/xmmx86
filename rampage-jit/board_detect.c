@@ -133,6 +133,9 @@ const board_descriptor_t *bd_detect(int tier)
      * card (AST RAMpage 286) is in the list but the slot gate skips it on an
      * 8-bit slot. Each board is probed at its default base; scanning a board's
      * full base-option list is a later refinement. */
+    /* NB: board_kingston_ktm16at (CHIPS 82C631) is intentionally absent -- its
+     * register model is unverified (EMIT_INDEX_DATA placeholder), so probing it
+     * would mis-drive ports. Add it here once KTCEMM.SYS is RE'd. */
     static const board_descriptor_t *const table[] = {
         &board_ems5150t,
         &board_lotech_2mb,
