@@ -103,6 +103,44 @@ static void check_unmap_fastpath(const char *what, const board_descriptor_t *bd,
     }
 }
 
+/* Kingston/82C631 (KTM-16AT) emitter: the base+2/+3/+4 map primitive disassembled
+ * from KTCEMM.SYS. The board is gated out of bd_detect (no backend drives it), so
+ * the synth encoding is verified directly. UNMAP + the single-OUT fast path stay
+ * gated (return 0) -- open RE gates, EMS_BOARD_CATALOG.md §4.1. */
+static void test_kingston_emitter(void)
+{
+    const board_descriptor_t *bd = &board_kingston_ktm16at;
+    unsigned char buf[64];
+    size_t n;
+    /* base 0x208: base+2=0x020A; window 2; page 0x123 -> lo 0x23, hi 0x01 (bits 9:8) */
+    static const unsigned char want[] = {
+        0x9C, 0xFA,                         /* PUSHF; CLI                            */
+        0xBA, 0x0A, 0x02, 0xB0, 0x02, 0xEE, /* MOV DX,020A; MOV AL,02; OUT (map sel) */
+        0x42,             0xB0, 0x23, 0xEE, /* INC DX(020B); MOV AL,23; OUT (pg lo)  */
+        0x42,             0xB0, 0x01, 0xEE, /* INC DX(020C); MOV AL,01; OUT (pg hi)  */
+        0x9D, 0xC3                          /* POPF; RET                             */
+    };
+    unsigned int port, val;
+
+    printf("\n[Kingston KTM-16AT / 82C631 emitter (gated; map primitive only)]\n");
+    n = bd_synthesize_map(bd, buf, 2u, 0x123u);
+    check("kingston: map(W2,P0x123) is 18 bytes", n == sizeof want);
+    check("kingston: map emits base+2 sel / base+3 lo / base+4 hi (exact)",
+          n == sizeof want && memcmp(buf, want, sizeof want) == 0);
+
+    check("kingston: window >= window_count declines", bd_synthesize_map(bd, buf, 4u, 0u) == 0);
+    check("kingston: page > max_page(1023) declines",  bd_synthesize_map(bd, buf, 0u, 1024u) == 0);
+    check("kingston: top window/page (W3,P1023) ok",   bd_synthesize_map(bd, buf, 3u, 1023u) != 0);
+
+    check("kingston: bd_map_io declines (multi-OUT -> full emitter)",
+          bd_map_io(bd, 0u, 0u, &port, &val) == 0);
+    check("kingston: UNMAP gated (synth_unmap returns 0)",
+          bd_synthesize_unmap(bd, buf, 0u) == 0);
+
+    check("kingston: seg E000 -> window 0", bd_window_for_seg(bd, 0xE000u) == 0);
+    check("kingston: seg E400 -> window 1", bd_window_for_seg(bd, 0xE400u) == 1);
+}
+
 int main(void)
 {
     unsigned int total, avail, h, pages;
@@ -227,6 +265,8 @@ int main(void)
     check_unmap_fastpath("fast-unmap: ems5150 high-offset(W3)", &board_ems5150t,        3u);
     check_unmap_fastpath("fast-unmap: AST declines",            &board_ast_rampage286,  0u);
     check_unmap_fastpath("fast-unmap: lotech W4 out-of-range",  &board_lotech_2mb,      4u);
+
+    test_kingston_emitter();
 
     printf("\n--------------------------------------------\n");
     printf("EMS board-JIT backend tests: %d passed, %d failed\n", g_pass, g_fail);
