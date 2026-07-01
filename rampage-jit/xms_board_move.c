@@ -53,15 +53,29 @@ static void xb_bank(const board_descriptor_t *bd, unsigned int frame_seg, unsign
     }
 }
 
-/* Copy `len` bytes between frame_seg:within and the linear `other_lin` (<1 MB conv
- * in increment 1). Byte far-copy; the rep-movsw fast path is a later increment. */
+/* Copy `len` bytes between frame_seg:within and the linear `other_lin`. Conventional
+ * endpoint (other_is_ext==0): byte far-copy, real-mode addressable. Extended endpoint
+ * (>1 MB): the mapped frame IS the staging buffer -- copy between its linear address
+ * and other_lin through the engine's mover, wired in increment 4. Byte far-copy; the
+ * rep-movsw fast path is a later increment. */
 static void xb_frame_copy(unsigned int frame_seg, unsigned int within,
-                          unsigned long other_lin, int to_board, unsigned int len)
+                          unsigned long other_lin, int to_board, int other_is_ext,
+                          unsigned int len)
 {
-    unsigned char far *bp = (unsigned char far *) MK_FP(frame_seg, within);
-    unsigned char far *op = (unsigned char far *)
-        MK_FP((unsigned int)(other_lin >> 4), (unsigned int)(other_lin & 0x0FUL));
+    unsigned char far *bp, *op;
     unsigned int i;
+    if (other_is_ext) {
+        /* The other endpoint is extended memory (>1 MB), not real-mode addressable.
+         * On target the CACHE blob reaches g_xfer only through the borrowed-mover
+         * thunk (cfg->copy, like cache_copy_c), never a direct g_xfer_copy_lin, so
+         * this seam is wired in increment 4. The HOST build below implements it fully;
+         * on target it is inert until then (the engine's board branch is host-only
+         * until increment 4, so the walk is never called with other_is_ext there). */
+        return;
+    }
+    bp = (unsigned char far *) MK_FP(frame_seg, within);
+    op = (unsigned char far *)
+        MK_FP((unsigned int)(other_lin >> 4), (unsigned int)(other_lin & 0x0FUL));
     if (to_board) for (i = 0; i < len; i++) bp[i] = op[i];
     else          for (i = 0; i < len; i++) op[i] = bp[i];
 }
@@ -82,13 +96,15 @@ static void xb_bank(const board_descriptor_t *bd, unsigned int frame_seg, unsign
 }
 
 /* The board side stays in sim_board (NOT the flat g_xfer model, which frame_seg<<4
- * would alias into low conv); the other endpoint is the g_xfer model at other_lin. */
+ * would alias into low conv); the other endpoint is the g_xfer model at other_lin.
+ * conv vs ext is a no-op distinction on the host: both are the single flat model. */
 static void xb_frame_copy(unsigned int frame_seg, unsigned int within,
-                          unsigned long other_lin, int to_board, unsigned int len)
+                          unsigned long other_lin, int to_board, int other_is_ext,
+                          unsigned int len)
 {
     unsigned char *bp = sim_board[sim_win_page] + within;
     unsigned char *op = gxfer_test_mem() + other_lin;
-    (void) frame_seg;
+    (void) frame_seg; (void) other_is_ext;
     if (to_board) memcpy(bp, op, len); else memcpy(op, bp, len);
 }
 
@@ -108,7 +124,8 @@ unsigned char *xms_board_host_page(unsigned int page)
  * to_board: 1 = other->board, 0 = board->other. boff = byte offset in the EMB. */
 void xms_board_move_walk(const board_descriptor_t *bd, unsigned int frame_seg,
                          unsigned int board_page, unsigned long boff,
-                         unsigned long other_lin, int to_board, unsigned long len)
+                         unsigned long other_lin, int to_board, int other_is_ext,
+                         unsigned long len)
 {
     while (len > 0) {
         unsigned int  page   = board_page + (unsigned int)(boff >> 14);   /* /16384 */
@@ -116,7 +133,7 @@ void xms_board_move_walk(const board_descriptor_t *bd, unsigned int frame_seg,
         unsigned long chunk  = 16384UL - within;
         if (chunk > len) chunk = len;
         xb_bank(bd, frame_seg, page);
-        xb_frame_copy(frame_seg, within, other_lin, to_board, (unsigned int) chunk);
+        xb_frame_copy(frame_seg, within, other_lin, to_board, other_is_ext, (unsigned int) chunk);
         boff      += chunk;
         other_lin += chunk;
         len       -= chunk;
