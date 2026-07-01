@@ -161,6 +161,14 @@ void cache_seed(void)
 {
     g_cache_cfg.board_pages = 0;
     g_cache_cfg.size_kb = cache_probe_extent(g_cache_cfg.base_kb, g_cache_cfg.max_kb);
+    /* A single-block (<= CACHE_STEP_KB) hit is not a usable linear board extent: on a
+     * 286 the borrowed word-mover can self-alias -- block 1 wraps onto the anchor, so
+     * the walk stops after one block WHEREVER it starts (proven on 86Box: the 64 KB
+     * "extent" tracked base_kb from 1024 to 1088) -- and a lone block also just catches
+     * the HMA. Reject it so a bank-switched board (§8) is not pre-empted by a phantom
+     * extent; the board's own move path is real-mode frame copies, not this mover. A
+     * genuine linear board spans many blocks and survives. */
+    if (g_cache_cfg.size_kb <= CACHE_STEP_KB) g_cache_cfg.size_kb = 0;
     if (g_cache_cfg.size_kb) {
         cache_calibrate();                       /* linear board -> slow XMS extent (#79) */
     } else if (g_cache_bd != 0) {

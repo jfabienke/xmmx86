@@ -364,7 +364,14 @@ void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off)
     cfg->peek         = cseam_peek_fp;   /* borrowed-mover seam (built in asm)   */
     cfg->poke         = cseam_poke_fp;
     cfg->copy         = cseam_copy_fp;
-    cfg->base_kb      = g_pool_end;      /* board sits above the fast pool       */
+    /* A linear board extent always sits above the motherboard extended top, which
+     * is above the reserved 64 KB HMA (1024..1088 KB). On a machine with 0
+     * motherboard-extended RAM, g_pool_end is 1024, so an unclamped probe starts
+     * AT the HMA -- and where the HMA is real RAM (e.g. 86Box provides it even at
+     * mem_size=640, with BIOS Ext=0 so the engine never claims it) it latches a
+     * phantom 64 KB "extent" that pre-empts a bank-switched board. Never probe the
+     * HMA: clamp the search base to the top of the HMA. */
+    cfg->base_kb      = (g_pool_end < 1088UL) ? 1088UL : g_pool_end;
     cfg->fast_base_kb = g_pool_base;     /* fast reference for the latency probe */
     cfg->max_kb       = CACHE_MAX_KB;    /* search bound                         */
     cfg->size_kb      = 0;
@@ -372,10 +379,21 @@ void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off)
     cfg->speed_class  = SPEED_UNKNOWN;
 
     seed = (void (far *)(void)) MK_FP(cache_seg, cache_off + CACHE_OFF_SEED);
-    seed();                              /* blob probes + calibrates the board   */
+    /* cache_probe_extent / cache_calibrate touch LINEAR addresses >= 1 MB (base_kb
+     * = g_pool_end). A20 MUST be on for that, or 0x100000 wraps to conventional 0
+     * and the probe latches a PHANTOM 64 KB "extent" (the 1 MB->0 alias) -- which
+     * then pre-empts the bank-switched board registration and makes every board
+     * Move take the linear path and fail. The first XMS call can arrive with A20
+     * off (FreeDOS, no DOS=HIGH), so bracket the probe exactly like Move does. */
+    {
+        unsigned char a20err;
+        xms_a20_local_enable(&a20err);
+        seed();                          /* blob probes + calibrates the board   */
+        xms_a20_local_disable(&a20err);
+    }
 
     if (cfg->size_kb) {                  /* linear board -> slow XMS extent (#79) */
-        xms_emb_add_slow(g_pool_end, cfg->size_kb);
+        xms_emb_add_slow(cfg->base_kb, cfg->size_kb);   /* register where the probe verified RAM */
         g_board_speed_class = (unsigned char) cfg->speed_class;  /* advisory; Phase 2 acts */
     } else if (cfg->board_pages) {       /* bank-switched board -> XMS page pool (§8) */
         /* The board descriptor + frame live in the blob (g_cache_bd); the engine's
