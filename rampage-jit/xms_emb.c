@@ -368,14 +368,20 @@ void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off)
     cfg->fast_base_kb = g_pool_base;     /* fast reference for the latency probe */
     cfg->max_kb       = CACHE_MAX_KB;    /* search bound                         */
     cfg->size_kb      = 0;
+    cfg->board_pages  = 0;               /* Phase 4: 0 unless SEED finds a bank-switched board */
     cfg->speed_class  = SPEED_UNKNOWN;
 
     seed = (void (far *)(void)) MK_FP(cache_seg, cache_off + CACHE_OFF_SEED);
     seed();                              /* blob probes + calibrates the board   */
 
-    if (cfg->size_kb) {
+    if (cfg->size_kb) {                  /* linear board -> slow XMS extent (#79) */
         xms_emb_add_slow(g_pool_end, cfg->size_kb);
         g_board_speed_class = (unsigned char) cfg->speed_class;  /* advisory; Phase 2 acts */
+    } else if (cfg->board_pages) {       /* bank-switched board -> XMS page pool (§8) */
+        /* The board descriptor + frame live in the blob (g_cache_bd); the engine's
+         * board_move_dispatch far-calls the blob for the actual banking, so bd is 0
+         * here -- only the page count + frame need registering. */
+        xms_board_pool_init(0, cfg->board_frame, 0, cfg->board_pages);
     }
 }
 #endif

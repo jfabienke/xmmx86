@@ -70,6 +70,11 @@ struct cache_cfg {
     unsigned int  mv_page;                                   /* engine writes: first board page of the EMB */
     unsigned char mv_toboard;                                /* engine writes: 1 = other->board, 0 = board->other */
     unsigned char mv_ext;                                    /* engine writes: 1 = other endpoint is extended (>1 MB) */
+    /* Phase 4 registration (§8): when SEED finds a board that answers detection but
+     * has NO linear extent (size_kb==0), it is bank-switched -- SEED sizes its pages
+     * and reports them here for the engine to register as an XMS page pool. */
+    unsigned int  board_pages;                               /* SEED writes: installed board pages (0 = linear/none) */
+    unsigned int  board_frame;                               /* SEED writes: the board's UMA page-frame segment */
 };
 #endif
 

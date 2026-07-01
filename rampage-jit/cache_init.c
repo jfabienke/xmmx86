@@ -159,8 +159,17 @@ static void cache_calibrate(void)
  * When an extent exists, calibrate its speed (advisory) before returning. */
 void cache_seed(void)
 {
+    g_cache_cfg.board_pages = 0;
     g_cache_cfg.size_kb = cache_probe_extent(g_cache_cfg.base_kb, g_cache_cfg.max_kb);
-    if (g_cache_cfg.size_kb)
-        cache_calibrate();
+    if (g_cache_cfg.size_kb) {
+        cache_calibrate();                       /* linear board -> slow XMS extent (#79) */
+    } else if (g_cache_bd != 0) {
+        /* A board answered detection but has NO linear extent above the motherboard
+         * top: it is bank-switched (its RAM is reachable only through the UMA page
+         * frame). Size its installed 16 KB pages and report them so the engine can
+         * register a bank-switched XMS page pool (XMS-from-EMS-board, §8). */
+        g_cache_cfg.board_pages = bd_count_pages(g_cache_bd);
+        g_cache_cfg.board_frame = g_cache_bd->frame_seg;
+    }
 }
 #endif
