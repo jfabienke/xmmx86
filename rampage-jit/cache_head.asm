@@ -40,6 +40,7 @@
 
         extern cache_detect_board_      ; cache_init.c - int cache_detect_board(int tier)
         extern cache_seed_              ; cache_init.c - void cache_seed(void)
+        extern cache_board_move_        ; cache_move.c - void cache_board_move(void) (Phase 4)
         extern _g_cache_cfg             ; cache_seam.c - struct cache_cfg (cache_abi.h)
 
 ;----------------------------------------------------------------------------
@@ -54,6 +55,7 @@ cache_blob_base:
         jmp     strict near cache_seed_entry    ; offset 0  (CACHE_OFF_SEED)
         jmp     strict near cache_detect_thunk  ; offset 3  (CACHE_OFF_DETECT)
         dw      _g_cache_cfg                    ; offset 6  (CACHE_OFF_CFGPTR)
+        jmp     strict near cache_move_entry    ; offset 8  (CACHE_OFF_MOVE, Phase 4)
 
 ;----------------------------------------------------------------------------
 ; cache_detect_thunk: the stub far-calls this at INIT to decide keep vs reclaim.
@@ -101,6 +103,32 @@ cache_seed_entry:
         mov     ds, ax
         mov     es, ax
         call    cache_seed_             ; void cache_seed(void)
+        cli
+        mov     ss, [cs:cache_isave_ss]
+        mov     sp, [cs:cache_isave_sp]
+        sti
+        retf
+
+;----------------------------------------------------------------------------
+; cache_move_entry: the resident engine far-calls this (CACHE_OFF_MOVE) to run a
+; windowed XMS Move over the bank-switched board (Phase 4, §8). The engine has
+; marshalled the params into g_cache_cfg.mv_* and (for an extended endpoint) has
+; A20 up. Runs on the blob's private stack, like SEED; the walk banks pages and
+; copies through the frame, reaching >1 MB only via the borrowed mover (cfg->copy,
+; which the engine wired at seed). Reuses cache_isave_ss/sp -- Move never nests
+; with SEED (SEED is one-time at the first XMS call; Move is a later XMS call).
+;----------------------------------------------------------------------------
+cache_move_entry:
+        mov     [cs:cache_isave_ss], ss
+        mov     [cs:cache_isave_sp], sp
+        mov     ax, cs
+        cli
+        mov     ss, ax
+        mov     sp, cache_init_stack_top
+        sti
+        mov     ds, ax
+        mov     es, ax
+        call    cache_board_move_       ; void cache_board_move(void)
         cli
         mov     ss, [cs:cache_isave_ss]
         mov     sp, [cs:cache_isave_sp]

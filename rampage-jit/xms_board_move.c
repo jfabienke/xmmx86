@@ -62,15 +62,18 @@ static void xb_frame_copy(unsigned int frame_seg, unsigned int within,
                           unsigned long other_lin, int to_board, int other_is_ext,
                           unsigned int len)
 {
-    unsigned char far *bp, *op;
+    unsigned char far *bp;         /* NB: one `far` per declarator -- `far *bp, *op` */
+    unsigned char far *op;         /* would leave op NEAR (segment truncated). */
     unsigned int i;
     if (other_is_ext) {
         /* The other endpoint is extended memory (>1 MB), not real-mode addressable.
-         * On target the CACHE blob reaches g_xfer only through the borrowed-mover
-         * thunk (cfg->copy, like cache_copy_c), never a direct g_xfer_copy_lin, so
-         * this seam is wired in increment 4. The HOST build below implements it fully;
-         * on target it is inert until then (the engine's board branch is host-only
-         * until increment 4, so the walk is never called with other_is_ext there). */
+         * The CACHE blob reaches g_xfer only through the borrowed-mover thunk, so
+         * copy through the xb_ext_copy seam (cache_move.c: cfg->copy per chunk); the
+         * engine has A20 up around the whole far-call. */
+        extern void xb_ext_copy(unsigned long frame_lin, unsigned long other_lin,
+                                int to_board, unsigned int len);
+        unsigned long frame_lin = (unsigned long) frame_seg * 16UL + within;
+        xb_ext_copy(frame_lin, other_lin, to_board, len);
         return;
     }
     bp = (unsigned char far *) MK_FP(frame_seg, within);

@@ -19,8 +19,11 @@
 #include "xms.h"
 #include "gxfer.h"            /* g_xfer_copy_lin: the CPU-dispatched mover */
 #include "cache_abi.h"        /* SPEED_* classes (host-safe; struct is __WATCOMC__-gated) */
-#if !defined(__WATCOMC__)     /* Phase 4 is host-only in increment 1 (see emb_handle_t) */
-#include "xms_board.h"        /* windowed Move for a bank-switched board (Phase 4) */
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+#include "board.h"            /* board_descriptor_t: the resident board bookkeeping (Phase 4) */
+#endif
+#if !defined(__WATCOMC__)     /* the windowed Move + host sim: host only (target far-calls the blob) */
+#include "xms_board.h"        /* xms_board_move_walk / xms_board_host_* (Phase 4) */
 #endif
 
 #define EMB_NONE  0xFFFFFFFFUL
@@ -31,9 +34,9 @@ typedef struct {
     unsigned char lock;
     unsigned long base_kb;             /* linear KB; 0 (poison) when on_board       */
     unsigned long size_kb;             /* byte size in KB (a multiple of 16 on board)*/
-#if !defined(__WATCOMC__)              /* XMS-from-EMS-board (Phase 4) is HOST-ONLY in */
-    unsigned char on_board;            /* increment 1; the engine->CACHE-blob thunk is */
-    unsigned int  board_page;          /* increment 4, so it must not enter the target. */
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)   /* XMS-from-EMS-board (Phase 4): host + */
+    unsigned char on_board;            /* the CACHE-blob target (the walk far-calls the   */
+    unsigned int  board_page;          /* blob; the bookkeeping below is resident engine).*/
 #endif
 } emb_handle_t;
 
@@ -118,12 +121,14 @@ static void extent_free(unsigned long base, unsigned long size)
     }
 }
 
-#if !defined(__WATCOMC__)     /* Phase 4 host-only (increment 1) */
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)   /* Phase 4: host + CACHE-blob target */
 /*--- board page pool (XMS-from-EMS-board, Phase 4) --------------------------*
  * A bank-switched board's 16 KB pages are NOT linear -- they cannot flow through
  * the extent allocator above (linear KB, partitioned at the tier boundary). They
  * get their own page-unit first-fit free list, structurally a clone of
- * extent_alloc/extent_free. Set up once from the detected board. */
+ * extent_alloc/extent_free. Set up once from the detected board. This bookkeeping
+ * is RESIDENT engine state on target (the CACHE build); the windowed Move itself
+ * lives in the blob and is reached via board_move_dispatch -> CACHE_OFF_MOVE. */
 static const board_descriptor_t *g_board_bd    = 0;   /* the bank-switched board   */
 static unsigned int              g_board_frame = 0;   /* its UMA page-frame segment */
 
@@ -227,7 +232,7 @@ int xms_emb_init(unsigned long base_kb, unsigned long size_kb, unsigned int num_
     g_nh = num_handles;
     for (i = 0; i < XMS_MAX_HANDLES; i++) {
         g_h[i].used = 0; g_h[i].lock = 0; g_h[i].base_kb = 0; g_h[i].size_kb = 0;
-#if !defined(__WATCOMC__)
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
         g_h[i].on_board = 0; g_h[i].board_page = 0;
 #endif
     }
@@ -243,7 +248,7 @@ int xms_emb_init(unsigned long base_kb, unsigned long size_kb, unsigned int num_
     g_slow_base_kb      = 0;             /* no board until add_slow registers one  */
     g_board_speed_class = SPEED_UNKNOWN; /* don't let a stale verdict fire migration */
 #endif
-#if !defined(__WATCOMC__)                /* Phase 4 board pool (host-only, inc 1) */
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)   /* Phase 4 board pool reset */
     g_bfreen = 0; g_board_bd = 0; g_board_frame = 0;
 #endif
     return 1;
@@ -322,6 +327,8 @@ void cache_poke_c(unsigned long phys, unsigned int val)
  * across the stack switch. The engine reads them through the far view it keeps of
  * the blob cfg (cseam_cfg, set in cache_drive_seed). */
 static struct cache_cfg far *cseam_cfg = 0;
+static unsigned int cseam_blob_seg = 0;   /* placed caching blob seg (Phase 4 move far-call) */
+static unsigned int cseam_blob_off = 0;   /* placed caching blob base offset                */
 void cache_copy_c(void)
 {
     g_xfer_copy_lin(cseam_cfg->bench_dst, cseam_cfg->bench_src,
@@ -351,6 +358,8 @@ void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off)
     cfg_off = *(unsigned int far *) MK_FP(cache_seg, cache_off + CACHE_OFF_CFGPTR);
     cfg     = (struct cache_cfg far *) MK_FP(cache_seg, cfg_off);
     cseam_cfg = cfg;                     /* far view for cache_copy_c            */
+    cseam_blob_seg = cache_seg;          /* stash for the Phase 4 move far-call  */
+    cseam_blob_off = cache_off;
 
     cfg->peek         = cseam_peek_fp;   /* borrowed-mover seam (built in asm)   */
     cfg->poke         = cseam_poke_fp;
@@ -371,6 +380,34 @@ void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off)
 }
 #endif
 
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+/* Run one windowed board Move (XMS-from-EMS-board, §8). HOST: call the walk
+ * directly (the walk + host sim are linked in). TARGET (CACHE blob placed): the
+ * walk lives in the blob, so marshal the params into the blob cfg and far-call
+ * CACHE_OFF_MOVE. The CALLER brackets A20 for an extended endpoint (so the Lock
+ * migrate can fail-loud if A20 won't come up); this seam only moves bytes. */
+static void board_move_dispatch(unsigned int board_page, unsigned long boff,
+                                unsigned long other_lin, int to_board,
+                                int other_is_ext, unsigned long len)
+{
+#if defined(__WATCOMC__)
+    void (far *mv)(void);
+    if (cseam_cfg == 0 || cseam_blob_seg == 0) return;   /* blob not placed: no-op */
+    cseam_cfg->mv_page    = board_page;
+    cseam_cfg->mv_boff    = boff;
+    cseam_cfg->mv_other   = other_lin;
+    cseam_cfg->mv_len     = len;
+    cseam_cfg->mv_toboard = (unsigned char) to_board;
+    cseam_cfg->mv_ext     = (unsigned char) other_is_ext;
+    mv = (void (far *)(void)) MK_FP(cseam_blob_seg, cseam_blob_off + CACHE_OFF_MOVE);
+    mv();                                                /* blob banks + copies through the frame */
+#else
+    xms_board_move_walk(g_board_bd, g_board_frame, board_page, boff,
+                        other_lin, to_board, other_is_ext, len);
+#endif
+}
+#endif
+
 /* Highest ending linear/physical address of the managed extended pool, in bytes
  * (fn 88h ECX). No paging on a 286/386 in real/unreal mode, so linear == phys. */
 unsigned long xms_emb_highest_addr(void)
@@ -386,7 +423,7 @@ int xms_emb_query_free(unsigned long *largest_kb, unsigned long *total_kb)
         total += g_free[i].size_kb;
         if (g_free[i].size_kb > largest) largest = g_free[i].size_kb;
     }
-#if !defined(__WATCOMC__)                            /* Phase 4 board pool (host-only) */
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)     /* Phase 4 board pool capacity */
     total += board_free_total_kb();                 /* bank-switched board capacity */
     if (board_free_largest_kb() > largest) largest = board_free_largest_kb();
 #endif
@@ -404,7 +441,7 @@ int xms_emb_alloc(unsigned long size_kb, unsigned int *handle, unsigned char *er
 
     if (size_kb == 0) {
         g_h[i].used = 1; g_h[i].lock = 0; g_h[i].base_kb = 0; g_h[i].size_kb = 0;
-#if !defined(__WATCOMC__)
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
         g_h[i].on_board = 0;
 #endif
         if (handle) *handle = i + 1;
@@ -413,7 +450,7 @@ int xms_emb_alloc(unsigned long size_kb, unsigned int *handle, unsigned char *er
     }
     base = extent_alloc(size_kb);
     if (base == EMB_NONE) {
-#if !defined(__WATCOMC__)     /* Phase 4 inc 3: fast-first spill to the board pool */
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)   /* Phase 4 inc 3: fast-first spill */
         /* Motherboard-extended RAM is exhausted; if a bank-switched board pool has
          * free pages, spill this allocation onto it (slower, but memory). The address-
          * sorted extent allocator already served fast RAM first, so this is the tail.
@@ -423,7 +460,7 @@ int xms_emb_alloc(unsigned long size_kb, unsigned int *handle, unsigned char *er
         if (err) *err = XMS_ERR_NO_EXT_MEM; return 0;                        /* 0xA0 */
     }
     g_h[i].used = 1; g_h[i].lock = 0; g_h[i].base_kb = base; g_h[i].size_kb = size_kb;
-#if !defined(__WATCOMC__)
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
     g_h[i].on_board = 0;
 #endif
     if (handle) *handle = i + 1;
@@ -431,7 +468,7 @@ int xms_emb_alloc(unsigned long size_kb, unsigned int *handle, unsigned char *er
     return 1;
 }
 
-#if !defined(__WATCOMC__)     /* Phase 4 host-only (increment 1) */
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)   /* Phase 4: host + CACHE target */
 /* Allocate an EMB out of the bank-switched board's page pool (Phase 4). size_kb is
  * rounded UP to whole 16 KB pages. base_kb is poisoned to 0 -- a board EMB has no
  * linear address; it is reached only through the windowed Move. */
@@ -461,14 +498,14 @@ int xms_emb_free(unsigned int handle, unsigned char *err)
     emb_handle_t *h = handle_get(handle);
     if (!h)       { if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
     if (h->lock)  { if (err) *err = XMS_ERR_LOCKED;         return 0; }  /* 0xAB */
-#if !defined(__WATCOMC__)
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
     if (h->on_board)                                 /* board EMB: return pages, NOT */
         board_free(h->board_page, (unsigned int)(h->size_kb >> 4));  /* a linear extent */
     else
 #endif
         extent_free(h->base_kb, h->size_kb);
     h->used = 0; h->lock = 0; h->base_kb = 0; h->size_kb = 0;
-#if !defined(__WATCOMC__)
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
     h->on_board = 0; h->board_page = 0;
 #endif
     if (err) *err = 0;
@@ -481,14 +518,14 @@ int xms_emb_lock(unsigned int handle, unsigned long *linear, unsigned char *err)
     if (!h)            { if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
     if (h->lock == 0xFF) { if (err) *err = XMS_ERR_LOCK_OVERFLOW; return 0; } /* 0xAC */
 
-#if !defined(__WATCOMC__)
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
     /* A bank-switched board block has no stable linear address, so Lock MUST migrate it
      * into motherboard-extended RAM to yield a lockable address (§8). Unlike Phase-2
      * migrate-on-Lock below (best-effort; the block is already linear), this migration
      * is REQUIRED -- if there is no fast RAM or A20 won't come up, Lock fails (0xAD).
      * lock==0 is guaranteed here: a locked block can never be on_board, because Lock is
-     * the only path that sets it, and it clears on_board on success. (Host-only until
-     * increment 4 wires the target far-call.) */
+     * the only path that sets it, and it clears on_board on success. On target the copy
+     * runs in the blob (board_move_dispatch far-calls CACHE_OFF_MOVE). */
     if (h->on_board) {
         unsigned long nb, bytes = h->size_kb * 1024UL;
         unsigned char a20err;
@@ -500,8 +537,8 @@ int xms_emb_lock(unsigned int handle, unsigned long *linear, unsigned char *err)
             extent_free(nb, h->size_kb);
             if (err) *err = XMS_ERR_LOCK_FAIL; return 0;                         /* 0xAD */
         }
-        xms_board_move_walk(g_board_bd, g_board_frame, h->board_page, 0UL,
-                            nb * 1024UL, 0 /*board->ext*/, 1 /*ext*/, bytes);
+        board_move_dispatch(h->board_page, 0UL, nb * 1024UL,
+                            0 /*board->ext*/, 1 /*ext*/, bytes);
         xms_a20_local_disable(&a20err);
         board_free(h->board_page, (unsigned int)(h->size_kb >> 4));  /* pages back to pool */
         h->on_board = 0; h->board_page = 0; h->base_kb = nb;   /* now a linear FAST handle */
@@ -575,7 +612,7 @@ int xms_emb_realloc(unsigned int handle, unsigned long new_kb, unsigned char *er
     emb_handle_t *h = handle_get(handle);
     if (!h)      { if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
     if (h->lock) { if (err) *err = XMS_ERR_LOCKED;         return 0; }  /* 0xAB */
-#if !defined(__WATCOMC__)
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
     if (h->on_board) { if (err) *err = XMS_ERR_NO_EXT_MEM; return 0; }  /* board realloc: later */
 #endif
 
@@ -635,7 +672,7 @@ static int resolve(unsigned int handle, unsigned long offset, unsigned long leng
     } else {
         emb_handle_t *h = handle_get(handle);
         if (!h) { if (err) *err = err_handle; return 0; }
-#if !defined(__WATCOMC__)
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
         /* fail-loud: a board EMB has no linear address; xms_emb_move must have
          * branched to the windowed path before ever reaching here. */
         if (h->on_board) { if (err) *err = err_handle; return 0; }
@@ -653,11 +690,12 @@ int xms_emb_move(const xms_move_t *m, unsigned char *err)
     if (m->length & 1UL) { if (err) *err = XMS_ERR_LENGTH;  return 0; }  /* 0xA7 odd */
     if (m->length == 0)  { if (err) *err = 0; return 1; }                /* no-op */
 
-#if !defined(__WATCOMC__)     /* Phase 4 windowed Move is host-only until increment 4 */
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)   /* Phase 4 windowed Move: host + CACHE target */
     /* Board-backed endpoint (XMS-from-EMS-board, §8): a bank-switched board has no
      * linear address, so resolve() can't handle it -- branch to the windowed walk
-     * BEFORE resolve. board<->conventional and board<->extended (inc 2); board<->board
-     * is still deferred (inc 5). */
+     * BEFORE resolve. board<->conventional and board<->extended; board<->board is
+     * still deferred (inc 5). The walk runs here on host, in the blob on target
+     * (board_move_dispatch). */
     {
         emb_handle_t *hs = (m->src_handle != 0) ? handle_get(m->src_handle) : 0;
         emb_handle_t *hd = (m->dst_handle != 0) ? handle_get(m->dst_handle) : 0;
@@ -693,12 +731,10 @@ int xms_emb_move(const xms_move_t *m, unsigned char *err)
             if (other_is_ext) {                                        /* >1 MB endpoint: A20 up */
                 unsigned char a20err;
                 xms_a20_local_enable(&a20err);
-                xms_board_move_walk(g_board_bd, g_board_frame, hb->board_page, boff,
-                                    other_lin, to_board, 1, m->length);
+                board_move_dispatch(hb->board_page, boff, other_lin, to_board, 1, m->length);
                 xms_a20_local_disable(&a20err);
             } else {
-                xms_board_move_walk(g_board_bd, g_board_frame, hb->board_page, boff,
-                                    other_lin, to_board, 0, m->length);
+                board_move_dispatch(hb->board_page, boff, other_lin, to_board, 0, m->length);
             }
             if (err) *err = 0;
             return 1;

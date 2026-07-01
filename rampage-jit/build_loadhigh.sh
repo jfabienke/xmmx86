@@ -158,11 +158,15 @@ fi
 CACHE_STUB=""
 if [ -n "$CACHE" ]; then
   echo "== CACHE: building the separate RAM-board caching blob =="
-  for c in cache_detect cache_seam cache_init board jit board_detect bd_io; do
-    wcc $CFLAGS ${CACHE_XCFLAGS:-} -dXMM_TIER=1 -fo=$c.cache.obj $c.c
+  # cache_move + xms_board_move: the Phase 4 windowed XMS Move over a bank-switched
+  # board (§8). xms_board_move.c is guarded !__WATCOMC__ || XMM_CACHE, so -dXMM_CACHE
+  # activates its target branch here (the engine build never links it -- the walk is
+  # blob-only, reached via CACHE_OFF_MOVE).
+  for c in cache_detect cache_seam cache_init cache_move board jit board_detect bd_io xms_board_move; do
+    wcc $CFLAGS ${CACHE_XCFLAGS:-} -dXMM_CACHE -dXMM_TIER=1 -fo=$c.cache.obj $c.c
   done
   nasm -f obj -dXMM_TIER=1 cache_head.asm -o cache_head.obj
-  CACHEOBJS="cache_head.obj,cache_detect.cache.obj,cache_seam.cache.obj,cache_init.cache.obj,board.cache.obj,jit.cache.obj,board_detect.cache.obj,bd_io.cache.obj"
+  CACHEOBJS="cache_head.obj,cache_detect.cache.obj,cache_seam.cache.obj,cache_init.cache.obj,cache_move.cache.obj,board.cache.obj,jit.cache.obj,board_detect.cache.obj,bd_io.cache.obj,xms_board_move.cache.obj"
   link_eng eng_cache.bin  ""             "op map=eng_cache.map" "$CACHEOBJS"
   link_eng eng_cachea.bin "OFFSET=0x800"  ""                    "$CACHEOBJS"
   link_eng eng_cacheb.bin "OFFSET=0x1000" ""                    "$CACHEOBJS"
