@@ -320,9 +320,9 @@ static void test_migrate_on_lock(void)
  * is the host sim (xms_board_move.c); conv lives in the g_xfer model at seg*16. */
 static void test_board_move(void)
 {
-    unsigned int  h, he, fh, i;
+    unsigned int  h, fh, i;
     unsigned char err, lk;
-    unsigned long lin, sz, lg, tot;
+    unsigned long sz, lg, tot;
     unsigned char *conv = xms_host_conv();
     xms_move_t    m;
     int           ok;
@@ -373,15 +373,101 @@ static void test_board_move(void)
         if (xms_board_host_page(1)[4096u+i] != (unsigned char)(0xC0u+(i&0x3Fu))) ok = 0;
     check("  landed at page 1 offset 4 KB", ok);
 
-    /* guards: board EMB is not lockable / not reallocable in inc 1; board<->ext errors */
-    err = 1; check("board Lock -> 0xAD (inc 1)", xms_emb_lock(h, &lin, &err) == 0 && err == XMS_ERR_LOCK_FAIL);
-    err = 1; check("board Realloc -> declines",  xms_emb_realloc(h, 128UL, &err) == 0);
-    err = 1; xms_emb_alloc(64UL, &he, &err);            /* a linear (ext) EMB */
-    m.length = 1024UL; m.src_handle = he; m.src_offset = 0; m.dst_handle = h; m.dst_offset = 0;
-    err = 1; check("board<->ext move -> 0x8E (inc 2)", xms_emb_move(&m, &err) == 0 && err == XMS_ERR_GENERAL);
+    /* board Realloc still declines (board grow/shrink is a later increment).
+     * Lock-migrate and board<->ext (formerly errors here) now have positive coverage
+     * in test_board_ext_migrate() below. */
+    err = 1; check("board Realloc -> declines", xms_emb_realloc(h, 128UL, &err) == 0);
 
     xms_emb_query_free(&lg, &tot);
     check("QueryFree total includes board pool free", tot >= 64UL);  /* 4 pages left = 64 KB */
+}
+
+/* Phase 4 increment 2/3: board<->extended Move (the mapped frame is the buffer; mover
+ * + A20 bracket), Lock migrating a board EMB into fast motherboard RAM, and the inc-3
+ * automatic fast-first spill onto the board when the linear pool is exhausted. */
+static void test_board_ext_migrate(void)
+{
+    unsigned int  h, h2, he, fh, i;
+    unsigned char err, lk;
+    unsigned long lin, sz;
+    unsigned char *conv = xms_host_conv();
+    unsigned char *ext;
+    xms_move_t    m;
+    int           ok;
+
+    printf("\n[XMS-from-EMS-board: board<->ext + Lock-migrate + spill]\n");
+
+    /* --- board <-> extended --- */
+    xms_emb_init(1024UL, 256UL, 8);
+    xms_board_host_reset(); xms_board_pool_init(0, 0xE000u, 0u, 8u);
+    err = 1; xms_emb_alloc_board(32UL, &h,  &err);          /* board pages 0-1        */
+    err = 1; xms_emb_alloc(32UL,      &he, &err);          /* linear ext EMB, base 1024 */
+
+    for (i = 0; i < 32u*1024u; i++) conv[0x50000u + i] = (unsigned char)((i*5u + 1u) & 0xFF);
+    m.length = 32UL*1024UL; m.src_handle = 0; m.src_offset = (0x5000UL << 16);
+    m.dst_handle = h; m.dst_offset = 0; err = 1; xms_emb_move(&m, &err);   /* seed the board */
+
+    m.length = 32UL*1024UL; m.src_handle = h; m.src_offset = 0;
+    m.dst_handle = he; m.dst_offset = 0;
+    err = 1; check("board->ext move ok", xms_emb_move(&m, &err) && err == 0);
+    ext = xms_host_ext();                                   /* he base 1024 -> ext[0]  */
+    ok = 1; for (i = 0; i < 32u*1024u; i++)
+        if (ext[i] != (unsigned char)((i*5u + 1u) & 0xFF)) ok = 0;
+    check("  ext received the board bytes", ok);
+
+    err = 1; xms_emb_alloc_board(32UL, &h2, &err);          /* board pages 2-3         */
+    m.length = 32UL*1024UL; m.src_handle = he; m.src_offset = 0;
+    m.dst_handle = h2; m.dst_offset = 0;
+    err = 1; check("ext->board move ok", xms_emb_move(&m, &err) && err == 0);
+    ok = 1; for (i = 0; i < 16u*1024u; i++)
+        if (xms_board_host_page(2)[i] != (unsigned char)((i*5u + 1u) & 0xFF)) ok = 0;
+    check("  board received the ext bytes", ok);
+
+    /* --- Lock migrates a board EMB into fast RAM (data preserved, pages returned) --- */
+    xms_emb_init(1024UL, 128UL, 8);
+    xms_board_host_reset(); xms_board_pool_init(0, 0xE000u, 0u, 8u);
+    err = 1; xms_emb_alloc_board(32UL, &h, &err);           /* board pages 0-1         */
+    for (i = 0; i < 32u*1024u; i++) conv[0x70000u + i] = (unsigned char)((i ^ 0x5A) & 0xFF);
+    m.length = 32UL*1024UL; m.src_handle = 0; m.src_offset = (0x7000UL << 16);
+    m.dst_handle = h; m.dst_offset = 0; err = 1; xms_emb_move(&m, &err);   /* seed the board */
+
+    err = 1; ok = xms_emb_lock(h, &lin, &err);
+    check("board Lock migrates -> fast linear 1024", ok && err == 0 && lin == 1024UL*1024UL);
+    ext = xms_host_ext();
+    ok = 1; for (i = 0; i < 32u*1024u; i++)
+        if (ext[i] != (unsigned char)((i ^ 0x5A) & 0xFF)) ok = 0;
+    check("  migrated data preserved at the fast address", ok);
+    xms_emb_info(h, &lk, &fh, &sz, &err);
+    check("  still 32 KB, lock=1 (now a linear handle)", sz == 32UL && lk == 1);
+    xms_emb_unlock(h, &err);
+    err = 1; ok = xms_emb_alloc_board(128UL, &h2, &err);    /* all 8 pages free again  */
+    check("  board pages returned to the pool after migrate", ok && err == 0);
+
+    /* --- Lock with no fast RAM -> 0xAD (migration required, but impossible) --- */
+    xms_emb_init(1024UL, 16UL, 8);
+    xms_board_host_reset(); xms_board_pool_init(0, 0xE000u, 0u, 8u);
+    err = 1; xms_emb_alloc(16UL,       &h2, &err);          /* consume ALL linear RAM  */
+    err = 1; xms_emb_alloc_board(32UL, &h,  &err);
+    err = 1; check("board Lock, no fast RAM -> 0xAD",
+                   xms_emb_lock(h, &lin, &err) == 0 && err == XMS_ERR_LOCK_FAIL);
+
+    /* --- board<->board still deferred (inc 5) -> 0x8E --- */
+    err = 1; xms_emb_alloc_board(16UL, &h2, &err);
+    m.length = 1024UL; m.src_handle = h; m.src_offset = 0; m.dst_handle = h2; m.dst_offset = 0;
+    err = 1; check("board<->board move -> 0x8E (deferred)",
+                   xms_emb_move(&m, &err) == 0 && err == XMS_ERR_GENERAL);
+
+    /* --- inc 3: automatic fast-first spill onto the board --- */
+    xms_emb_init(1024UL, 64UL, 8);                          /* 64 KB linear pool       */
+    xms_board_host_reset(); xms_board_pool_init(0, 0xE000u, 0u, 8u);   /* + 128 KB board */
+    err = 1; ok = xms_emb_alloc(64UL, &h, &err);            /* consumes ALL linear     */
+    check("spill: linear alloc ok", ok && err == 0);
+    err = 1; ok = xms_emb_alloc(48UL, &he, &err);           /* linear empty -> board    */
+    check("inc3 spill: alloc past the linear pool succeeds", ok && err == 0);
+    xms_emb_free(h, &err);                                  /* reopen the 64 KB linear */
+    err = 1; ok = xms_emb_lock(he, &lin, &err);             /* spilled block migrates  */
+    check("inc3 spill: the spilled block is on-board (Lock migrates it)",
+          ok && lin == 1024UL*1024UL);
 }
 
 int main(void)
@@ -394,6 +480,7 @@ int main(void)
     test_tiered();
     test_migrate_on_lock();
     test_board_move();
+    test_board_ext_migrate();
     printf("\n--------------------------------------------\n");
     printf("XMS EMB host tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
