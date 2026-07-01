@@ -31,6 +31,7 @@
 #define CACHE_OFF_SEED    0
 #define CACHE_OFF_DETECT  3
 #define CACHE_OFF_CFGPTR  6
+#define CACHE_OFF_MOVE    8   /* far-call: windowed XMS Move over a bank-switched board */
 
 /* speed_class: the advisory tiering verdict from the SEED-time latency probe
  * (ISA_BOARD_MEMORY.md §12). Recorded only; Phase 1 takes no action on it
@@ -59,6 +60,16 @@ struct cache_cfg {
     unsigned int  bench_len;                                 /* SEED writes:   copy() byte count */
     unsigned int  speed_x256;                                /* SEED writes:   board/fast per-byte ratio x256 */
     unsigned char speed_class;                               /* SEED writes:   SPEED_* (engine reads) */
+    /* Phase 4 windowed Move (XMS-from-EMS-board, §8). The engine marshals a Move
+     * into these before far-calling CACHE_OFF_MOVE; the blob's cache_board_move
+     * reads them and drives xms_board_move_walk (the board descriptor + frame come
+     * from the blob's own g_cache_bd). The ext side reuses copy()/bench_* per chunk. */
+    unsigned long mv_boff;                                   /* engine writes: byte offset within the board EMB */
+    unsigned long mv_other;                                  /* engine writes: the other (conv/ext) linear endpoint */
+    unsigned long mv_len;                                    /* engine writes: byte count */
+    unsigned int  mv_page;                                   /* engine writes: first board page of the EMB */
+    unsigned char mv_toboard;                                /* engine writes: 1 = other->board, 0 = board->other */
+    unsigned char mv_ext;                                    /* engine writes: 1 = other endpoint is extended (>1 MB) */
 };
 #endif
 
