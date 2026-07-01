@@ -19,6 +19,9 @@
 #include "xms.h"
 #include "gxfer.h"            /* g_xfer_copy_lin: the CPU-dispatched mover */
 #include "cache_abi.h"        /* SPEED_* classes (host-safe; struct is __WATCOMC__-gated) */
+#if !defined(__WATCOMC__)     /* Phase 4 is host-only in increment 1 (see emb_handle_t) */
+#include "xms_board.h"        /* windowed Move for a bank-switched board (Phase 4) */
+#endif
 
 #define EMB_NONE  0xFFFFFFFFUL
 
@@ -26,8 +29,12 @@
 typedef struct {
     unsigned char used;
     unsigned char lock;
-    unsigned long base_kb;
-    unsigned long size_kb;
+    unsigned long base_kb;             /* linear KB; 0 (poison) when on_board       */
+    unsigned long size_kb;             /* byte size in KB (a multiple of 16 on board)*/
+#if !defined(__WATCOMC__)              /* XMS-from-EMS-board (Phase 4) is HOST-ONLY in */
+    unsigned char on_board;            /* increment 1; the engine->CACHE-blob thunk is */
+    unsigned int  board_page;          /* increment 4, so it must not enter the target. */
+#endif
 } emb_handle_t;
 
 typedef struct {
@@ -111,6 +118,86 @@ static void extent_free(unsigned long base, unsigned long size)
     }
 }
 
+#if !defined(__WATCOMC__)     /* Phase 4 host-only (increment 1) */
+/*--- board page pool (XMS-from-EMS-board, Phase 4) --------------------------*
+ * A bank-switched board's 16 KB pages are NOT linear -- they cannot flow through
+ * the extent allocator above (linear KB, partitioned at the tier boundary). They
+ * get their own page-unit first-fit free list, structurally a clone of
+ * extent_alloc/extent_free. Set up once from the detected board. */
+static const board_descriptor_t *g_board_bd    = 0;   /* the bank-switched board   */
+static unsigned int              g_board_frame = 0;   /* its UMA page-frame segment */
+
+typedef struct { unsigned int first_page, page_count; } board_extent_t;
+static board_extent_t g_bfree[XMS_MAX_HANDLES + 1];
+static int            g_bfreen = 0;
+
+#define BOARD_NONE  0xFFFFu
+
+static unsigned int board_alloc(unsigned int pages)   /* first-fit; BOARD_NONE if none */
+{
+    int i, j;
+    if (pages == 0) return 0;
+    for (i = 0; i < g_bfreen; i++) {
+        if (g_bfree[i].page_count >= pages) {
+            unsigned int first = g_bfree[i].first_page;
+            g_bfree[i].first_page += pages;
+            g_bfree[i].page_count -= pages;
+            if (g_bfree[i].page_count == 0) {
+                for (j = i; j < g_bfreen - 1; j++) g_bfree[j] = g_bfree[j + 1];
+                g_bfreen--;
+            }
+            return first;
+        }
+    }
+    return BOARD_NONE;
+}
+
+static void board_free(unsigned int first, unsigned int pages)  /* sorted insert + coalesce */
+{
+    int i, pos;
+    if (pages == 0) return;
+    pos = g_bfreen;
+    for (i = 0; i < g_bfreen; i++) if (g_bfree[i].first_page > first) { pos = i; break; }
+    for (i = g_bfreen; i > pos; i--) g_bfree[i] = g_bfree[i - 1];
+    g_bfree[pos].first_page = first; g_bfree[pos].page_count = pages; g_bfreen++;
+    if (pos + 1 < g_bfreen &&
+        g_bfree[pos].first_page + g_bfree[pos].page_count == g_bfree[pos + 1].first_page) {
+        g_bfree[pos].page_count += g_bfree[pos + 1].page_count;
+        for (i = pos + 1; i < g_bfreen - 1; i++) g_bfree[i] = g_bfree[i + 1];
+        g_bfreen--;
+    }
+    if (pos > 0 &&
+        g_bfree[pos - 1].first_page + g_bfree[pos - 1].page_count == g_bfree[pos].first_page) {
+        g_bfree[pos - 1].page_count += g_bfree[pos].page_count;
+        for (i = pos; i < g_bfreen - 1; i++) g_bfree[i] = g_bfree[i + 1];
+        g_bfreen--;
+    }
+}
+
+/* Register the detected bank-switched board as an XMS page pool. */
+void xms_board_pool_init(const board_descriptor_t *bd, unsigned int frame_seg,
+                         unsigned int first_page, unsigned int n_pages)
+{
+    g_board_bd = bd; g_board_frame = frame_seg; g_bfreen = 0;
+    if (n_pages > 0) { g_bfree[0].first_page = first_page; g_bfree[0].page_count = n_pages; g_bfreen = 1; }
+}
+
+/* Total / largest FREE board capacity in KB (for QueryFree). */
+static unsigned long board_free_total_kb(void)
+{
+    int i; unsigned long t = 0;
+    for (i = 0; i < g_bfreen; i++) t += (unsigned long) g_bfree[i].page_count * 16UL;
+    return t;
+}
+static unsigned long board_free_largest_kb(void)
+{
+    int i; unsigned long m = 0;
+    for (i = 0; i < g_bfreen; i++)
+        if ((unsigned long) g_bfree[i].page_count * 16UL > m) m = (unsigned long) g_bfree[i].page_count * 16UL;
+    return m;
+}
+#endif
+
 static emb_handle_t *handle_get(unsigned int h)
 {
     if (h >= 1 && h <= g_nh && g_h[h - 1].used) return &g_h[h - 1];
@@ -140,6 +227,9 @@ int xms_emb_init(unsigned long base_kb, unsigned long size_kb, unsigned int num_
     g_nh = num_handles;
     for (i = 0; i < XMS_MAX_HANDLES; i++) {
         g_h[i].used = 0; g_h[i].lock = 0; g_h[i].base_kb = 0; g_h[i].size_kb = 0;
+#if !defined(__WATCOMC__)
+        g_h[i].on_board = 0; g_h[i].board_page = 0;
+#endif
     }
     g_pool_base = base_kb;
     g_pool_end  = base_kb + size_kb;
@@ -152,6 +242,9 @@ int xms_emb_init(unsigned long base_kb, unsigned long size_kb, unsigned int num_
 #if !defined(__WATCOMC__) || defined(XMM_CACHE)
     g_slow_base_kb      = 0;             /* no board until add_slow registers one  */
     g_board_speed_class = SPEED_UNKNOWN; /* don't let a stale verdict fire migration */
+#endif
+#if !defined(__WATCOMC__)                /* Phase 4 board pool (host-only, inc 1) */
+    g_bfreen = 0; g_board_bd = 0; g_board_frame = 0;
 #endif
     return 1;
 }
@@ -293,6 +386,10 @@ int xms_emb_query_free(unsigned long *largest_kb, unsigned long *total_kb)
         total += g_free[i].size_kb;
         if (g_free[i].size_kb > largest) largest = g_free[i].size_kb;
     }
+#if !defined(__WATCOMC__)                            /* Phase 4 board pool (host-only) */
+    total += board_free_total_kb();                 /* bank-switched board capacity */
+    if (board_free_largest_kb() > largest) largest = board_free_largest_kb();
+#endif
     if (largest_kb) *largest_kb = largest;
     if (total_kb)   *total_kb   = total;
     return 1;
@@ -307,6 +404,9 @@ int xms_emb_alloc(unsigned long size_kb, unsigned int *handle, unsigned char *er
 
     if (size_kb == 0) {
         g_h[i].used = 1; g_h[i].lock = 0; g_h[i].base_kb = 0; g_h[i].size_kb = 0;
+#if !defined(__WATCOMC__)
+        g_h[i].on_board = 0;
+#endif
         if (handle) *handle = i + 1;
         if (err) *err = 0;
         return 1;
@@ -314,18 +414,54 @@ int xms_emb_alloc(unsigned long size_kb, unsigned int *handle, unsigned char *er
     base = extent_alloc(size_kb);
     if (base == EMB_NONE) { if (err) *err = XMS_ERR_NO_EXT_MEM; return 0; }  /* 0xA0 */
     g_h[i].used = 1; g_h[i].lock = 0; g_h[i].base_kb = base; g_h[i].size_kb = size_kb;
+#if !defined(__WATCOMC__)
+    g_h[i].on_board = 0;
+#endif
     if (handle) *handle = i + 1;
     if (err) *err = 0;
     return 1;
 }
+
+#if !defined(__WATCOMC__)     /* Phase 4 host-only (increment 1) */
+/* Allocate an EMB out of the bank-switched board's page pool (Phase 4). size_kb is
+ * rounded UP to whole 16 KB pages. base_kb is poisoned to 0 -- a board EMB has no
+ * linear address; it is reached only through the windowed Move. */
+int xms_emb_alloc_board(unsigned long size_kb, unsigned int *handle, unsigned char *err)
+{
+    unsigned int i, pages, first;
+    for (i = 0; i < g_nh; i++) if (!g_h[i].used) break;
+    if (i == g_nh) { if (err) *err = XMS_ERR_NO_HANDLES; return 0; }        /* 0xA1 */
+
+    pages = (unsigned int)((size_kb + 15UL) >> 4);   /* ceil to 16 KB pages */
+    if (pages == 0) pages = 1;
+    first = board_alloc(pages);
+    if (first == BOARD_NONE) { if (err) *err = XMS_ERR_NO_EXT_MEM; return 0; }  /* 0xA0 */
+
+    g_h[i].used = 1; g_h[i].lock = 0;
+    g_h[i].base_kb = 0;                               /* poison: never a linear addr */
+    g_h[i].size_kb = (unsigned long) pages * 16UL;    /* rounded-up byte size in KB  */
+    g_h[i].on_board = 1; g_h[i].board_page = first;
+    if (handle) *handle = i + 1;
+    if (err) *err = 0;
+    return 1;
+}
+#endif
 
 int xms_emb_free(unsigned int handle, unsigned char *err)
 {
     emb_handle_t *h = handle_get(handle);
     if (!h)       { if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
     if (h->lock)  { if (err) *err = XMS_ERR_LOCKED;         return 0; }  /* 0xAB */
-    extent_free(h->base_kb, h->size_kb);
+#if !defined(__WATCOMC__)
+    if (h->on_board)                                 /* board EMB: return pages, NOT */
+        board_free(h->board_page, (unsigned int)(h->size_kb >> 4));  /* a linear extent */
+    else
+#endif
+        extent_free(h->base_kb, h->size_kb);
     h->used = 0; h->lock = 0; h->base_kb = 0; h->size_kb = 0;
+#if !defined(__WATCOMC__)
+    h->on_board = 0; h->board_page = 0;
+#endif
     if (err) *err = 0;
     return 1;
 }
@@ -335,6 +471,13 @@ int xms_emb_lock(unsigned int handle, unsigned long *linear, unsigned char *err)
     emb_handle_t *h = handle_get(handle);
     if (!h)            { if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
     if (h->lock == 0xFF) { if (err) *err = XMS_ERR_LOCK_OVERFLOW; return 0; } /* 0xAC */
+
+#if !defined(__WATCOMC__)
+    /* A bank-switched board block has no stable linear address; Lock must migrate it
+     * into motherboard-extended RAM (§8). That windowed migrate is increment 2 -- for
+     * now a board EMB is not lockable (0xAD). (Host-only in increment 1.) */
+    if (h->on_board) { if (err) *err = XMS_ERR_LOCK_FAIL; return 0; }        /* 0xAD */
+#endif
 
 #if !defined(__WATCOMC__) || defined(XMM_CACHE)
     /* Migrate-on-Lock (RAM-board caching Phase 2, ISA_BOARD_MEMORY.md §7): at the
@@ -402,6 +545,9 @@ int xms_emb_realloc(unsigned int handle, unsigned long new_kb, unsigned char *er
     emb_handle_t *h = handle_get(handle);
     if (!h)      { if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
     if (h->lock) { if (err) *err = XMS_ERR_LOCKED;         return 0; }  /* 0xAB */
+#if !defined(__WATCOMC__)
+    if (h->on_board) { if (err) *err = XMS_ERR_NO_EXT_MEM; return 0; }  /* board realloc: later */
+#endif
 
     if (new_kb == h->size_kb) { if (err) *err = 0; return 1; }
 
@@ -459,6 +605,11 @@ static int resolve(unsigned int handle, unsigned long offset, unsigned long leng
     } else {
         emb_handle_t *h = handle_get(handle);
         if (!h) { if (err) *err = err_handle; return 0; }
+#if !defined(__WATCOMC__)
+        /* fail-loud: a board EMB has no linear address; xms_emb_move must have
+         * branched to the windowed path before ever reaching here. */
+        if (h->on_board) { if (err) *err = err_handle; return 0; }
+#endif
         if (offset + length > h->size_kb * 1024UL) { if (err) *err = err_offset; return 0; }
         *linear = h->base_kb * 1024UL + offset;
         return 1;
@@ -471,6 +622,40 @@ int xms_emb_move(const xms_move_t *m, unsigned char *err)
     if (!m)              { if (err) *err = XMS_ERR_GENERAL; return 0; }
     if (m->length & 1UL) { if (err) *err = XMS_ERR_LENGTH;  return 0; }  /* 0xA7 odd */
     if (m->length == 0)  { if (err) *err = 0; return 1; }                /* no-op */
+
+#if !defined(__WATCOMC__)     /* Phase 4 windowed Move is host-only in increment 1 */
+    /* Board-backed endpoint (XMS-from-EMS-board, §8): a bank-switched board has no
+     * linear address, so resolve() can't handle it -- branch to the windowed walk
+     * BEFORE resolve. Increment 1: board<->conventional only. */
+    {
+        emb_handle_t *hs = (m->src_handle != 0) ? handle_get(m->src_handle) : 0;
+        emb_handle_t *hd = (m->dst_handle != 0) ? handle_get(m->dst_handle) : 0;
+        int src_board = hs && hs->on_board;
+        int dst_board = hd && hd->on_board;
+        if (src_board || dst_board) {
+            emb_handle_t *hb;
+            unsigned long boff, other_off, other_lin;
+            unsigned int  other_handle;
+            int           to_board;
+
+            if (src_board && dst_board) { if (err) *err = XMS_ERR_GENERAL; return 0; } /* board<->board: inc 2 */
+            if (src_board) { hb = hs; boff = m->src_offset; to_board = 0;
+                             other_handle = m->dst_handle; other_off = m->dst_offset; }
+            else           { hb = hd; boff = m->dst_offset; to_board = 1;
+                             other_handle = m->src_handle; other_off = m->src_offset; }
+            if (other_handle != 0) { if (err) *err = XMS_ERR_GENERAL; return 0; }      /* board<->ext: inc 2 */
+            if (boff + m->length > hb->size_kb * 1024UL) {                             /* range check */
+                if (err) *err = src_board ? XMS_ERR_SRC_OFFSET : XMS_ERR_DST_OFFSET;
+                return 0;
+            }
+            other_lin = ((other_off >> 16) & 0xFFFFUL) * 16UL + (other_off & 0xFFFFUL); /* conv seg:off */
+            xms_board_move_walk(g_board_bd, g_board_frame, hb->board_page, boff,
+                                other_lin, to_board, m->length);
+            if (err) *err = 0;
+            return 1;
+        }
+    }
+#endif
 
     if (!resolve(m->src_handle, m->src_offset, m->length, &src_lin,
                  XMS_ERR_SRC_HANDLE, XMS_ERR_SRC_OFFSET, err)) return 0;

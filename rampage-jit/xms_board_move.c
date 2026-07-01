@@ -1,0 +1,126 @@
+/*============================================================================
+ * xms_board_move.c - windowed Move for XMS-from-EMS-board (Phase 4, §8)
+ *
+ * A bank-switched board's 16 KB pages have no linear address; they are reached
+ * only through a UMA page frame. So the XMS Move over a board-backed EMB walks
+ * the transfer in <=16 KB page-bounded chunks: bank-switch the board page into
+ * the frame window, then copy between the frame and the other endpoint. This is
+ * the increment-1 core -- board <-> conventional only; board <-> extended (the
+ * mover for the ext side) and Lock-migrate are increment 2.
+ *
+ * Two target/host-split seams mirror ems_board_map + ems_conv_read/write:
+ *   xb_bank        - map a board page into frame window 0
+ *   xb_frame_copy  - copy between the frame and the other (linear) endpoint
+ * On the DOS target they drive the real board + a far-pointer frame copy; on the
+ * host they drive a simulated board array so a Move is byte-verifiable without
+ * hardware. The walk itself is common. Board code (board.c) is only resident in
+ * the CACHE blob, so this whole TU is guarded to that build (and the host).
+ *============================================================================*/
+#include "board.h"
+
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+
+/* Open Watcom's `far` is unknown to clang-based IDE tooling; neutralise it so the
+ * editor can parse the target branch. The real wcc build never defines __clang__. */
+#if defined(__clang__) && !defined(far)
+#define far
+#endif
+
+#if defined(__WATCOMC__)
+/*--- DOS target: real board + far-pointer frame copy -----------------------*/
+#if !defined(__clang__)
+#include <dos.h>                         /* MK_FP */
+#endif
+
+/* IF-preserving single-OUT (matches ems_board.c's ems_bank_out): port in DX. */
+void xb_out(unsigned int port, unsigned char val);
+#pragma aux xb_out = "pushf" "cli" "out dx,al" "popf" parm [dx] [al];
+
+/* Map board `page` into frame window 0. Native window = bd_window_for_seg(frame):
+ * the fast single-OUT path for consecutive/high-offset, else the JIT primitive
+ * (AST/Kingston), exactly as ems_board_map. */
+static void xb_bank(const board_descriptor_t *bd, unsigned int frame_seg, unsigned int page)
+{
+    int          nw = bd_window_for_seg(bd, frame_seg);
+    unsigned int port, val;
+    if (nw < 0) return;
+    if (bd_map_io(bd, (unsigned char) nw, page, &port, &val)) {
+        xb_out(port, (unsigned char) val);
+    } else {
+        unsigned char buf[64];
+        size_t n = bd_synthesize_map(bd, buf, (unsigned char) nw, page);
+        if (n) ((void (*)(void))(void *) buf)();       /* IF-preserving primitive */
+    }
+}
+
+/* Copy `len` bytes between frame_seg:within and the linear `other_lin` (<1 MB conv
+ * in increment 1). Byte far-copy; the rep-movsw fast path is a later increment. */
+static void xb_frame_copy(unsigned int frame_seg, unsigned int within,
+                          unsigned long other_lin, int to_board, unsigned int len)
+{
+    unsigned char far *bp = (unsigned char far *) MK_FP(frame_seg, within);
+    unsigned char far *op = (unsigned char far *)
+        MK_FP((unsigned int)(other_lin >> 4), (unsigned int)(other_lin & 0x0FUL));
+    unsigned int i;
+    if (to_board) for (i = 0; i < len; i++) bp[i] = op[i];
+    else          for (i = 0; i < len; i++) op[i] = bp[i];
+}
+
+#else
+/*--- host simulation: a board-page array reached through the seams ----------*/
+#include <string.h>
+extern unsigned char *gxfer_test_mem(void);            /* the g_xfer host model */
+
+#define XB_SIM_PAGES 64u                                /* 1 MB of simulated board */
+static unsigned char sim_board[XB_SIM_PAGES][16384];
+static unsigned char sim_win_page;                      /* board page in window 0 */
+
+static void xb_bank(const board_descriptor_t *bd, unsigned int frame_seg, unsigned int page)
+{
+    (void) bd; (void) frame_seg;
+    sim_win_page = (unsigned char) page;                /* single-window MVP */
+}
+
+/* The board side stays in sim_board (NOT the flat g_xfer model, which frame_seg<<4
+ * would alias into low conv); the other endpoint is the g_xfer model at other_lin. */
+static void xb_frame_copy(unsigned int frame_seg, unsigned int within,
+                          unsigned long other_lin, int to_board, unsigned int len)
+{
+    unsigned char *bp = sim_board[sim_win_page] + within;
+    unsigned char *op = gxfer_test_mem() + other_lin;
+    (void) frame_seg;
+    if (to_board) memcpy(bp, op, len); else memcpy(op, bp, len);
+}
+
+void xms_board_host_reset(void)
+{
+    memset(sim_board, 0, sizeof sim_board);
+    sim_win_page = 0;
+}
+unsigned char *xms_board_host_page(unsigned int page)
+{
+    return (page < XB_SIM_PAGES) ? sim_board[page] : 0;
+}
+#endif
+
+/*--- common chunk walk ------------------------------------------------------*
+ * For each <=16 KB page-bounded chunk: map the board page, copy through window 0.
+ * to_board: 1 = other->board, 0 = board->other. boff = byte offset in the EMB. */
+void xms_board_move_walk(const board_descriptor_t *bd, unsigned int frame_seg,
+                         unsigned int board_page, unsigned long boff,
+                         unsigned long other_lin, int to_board, unsigned long len)
+{
+    while (len > 0) {
+        unsigned int  page   = board_page + (unsigned int)(boff >> 14);   /* /16384 */
+        unsigned int  within = (unsigned int)(boff & 0x3FFFUL);
+        unsigned long chunk  = 16384UL - within;
+        if (chunk > len) chunk = len;
+        xb_bank(bd, frame_seg, page);
+        xb_frame_copy(frame_seg, within, other_lin, to_board, (unsigned int) chunk);
+        boff      += chunk;
+        other_lin += chunk;
+        len       -= chunk;
+    }
+}
+
+#endif /* !__WATCOMC__ || XMM_CACHE */

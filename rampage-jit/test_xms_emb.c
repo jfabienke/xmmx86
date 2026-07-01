@@ -14,6 +14,7 @@
 #include "xms.h"
 #include "gxfer.h"
 #include "cache_abi.h"                 /* SPEED_* for the migrate-on-Lock tests */
+#include "xms_board.h"                 /* xms_board_host_reset/page (Phase 4) */
 
 extern unsigned char g_board_speed_class;   /* xms_emb.c: the advisory tiering verdict */
 
@@ -315,6 +316,74 @@ static void test_migrate_on_lock(void)
     #undef BOARD_OFF
 }
 
+/* XMS-from-EMS-board (Phase 4 increment 1): windowed Move board<->conv. The board
+ * is the host sim (xms_board_move.c); conv lives in the g_xfer model at seg*16. */
+static void test_board_move(void)
+{
+    unsigned int  h, he, fh, i;
+    unsigned char err, lk;
+    unsigned long lin, sz, lg, tot;
+    unsigned char *conv = xms_host_conv();
+    xms_move_t    m;
+    int           ok;
+
+    printf("\n[XMS-from-EMS-board: windowed Move (board<->conv)]\n");
+    xms_emb_init(1024UL, 128UL, 8);
+    xms_board_host_reset();
+    xms_board_pool_init(0, 0xE000u, 0u, 8u);            /* 8-page (128 KB) board pool */
+
+    err = 1;
+    check("board alloc 40 KB -> handle", xms_emb_alloc_board(40UL, &h, &err) && err == 0);
+    xms_emb_info(h, &lk, &fh, &sz, &err);
+    check("board EMB size rounded to 48 KB (3 pages)", sz == 48UL);
+
+    /* seed conv seg 0x2000 (linear 0x20000) with a ramp; Move 40 KB conv->board */
+    for (i = 0; i < 40u*1024u; i++) conv[0x20000u + i] = (unsigned char)((i*7u + 3u) & 0xFF);
+    m.length = 40UL*1024UL; m.src_handle = 0; m.src_offset = (0x2000UL << 16);
+    m.dst_handle = h; m.dst_offset = 0;
+    err = 1; check("conv->board move ok", xms_emb_move(&m, &err) && err == 0);
+
+    ok = 1; for (i = 0; i < 16u*1024u; i++)
+        if (xms_board_host_page(0)[i] != (unsigned char)((i*7u+3u)&0xFF)) ok = 0;
+    check("  board page 0 (first 16 KB)", ok);
+    ok = 1; for (i = 0; i < 16u*1024u; i++)
+        if (xms_board_host_page(1)[i] != (unsigned char)(((i+16u*1024u)*7u+3u)&0xFF)) ok = 0;
+    check("  board page 1 (next 16 KB)", ok);
+    ok = 1; for (i = 0; i < 8u*1024u; i++)
+        if (xms_board_host_page(2)[i] != (unsigned char)(((i+32u*1024u)*7u+3u)&0xFF)) ok = 0;
+    check("  board page 2 (tail 8 KB)", ok);
+
+    /* reverse: Move board->conv into seg 0x3000, compare the round trip */
+    for (i = 0; i < 40u*1024u; i++) conv[0x30000u + i] = 0;
+    m.length = 40UL*1024UL; m.src_handle = h; m.src_offset = 0;
+    m.dst_handle = 0; m.dst_offset = (0x3000UL << 16);
+    err = 1; check("board->conv move ok", xms_emb_move(&m, &err) && err == 0);
+    ok = 1; for (i = 0; i < 40u*1024u; i++)
+        if (conv[0x30000u+i] != (unsigned char)((i*7u+3u)&0xFF)) ok = 0;
+    check("  conv received the board bytes (round trip)", ok);
+
+    /* within != 0 start: 4 KB conv->board at board offset 20 KB (page 1, within 4 KB) */
+    xms_board_host_reset(); xms_board_pool_init(0, 0xE000u, 0u, 8u);
+    err = 1; xms_emb_alloc_board(64UL, &h, &err);       /* 4-page EMB */
+    for (i = 0; i < 4096u; i++) conv[0x40000u + i] = (unsigned char)(0xC0u + (i & 0x3Fu));
+    m.length = 4096UL; m.src_handle = 0; m.src_offset = (0x4000UL << 16);
+    m.dst_handle = h; m.dst_offset = 20UL*1024UL;
+    err = 1; check("within!=0 conv->board ok", xms_emb_move(&m, &err) && err == 0);
+    ok = 1; for (i = 0; i < 4096u; i++)
+        if (xms_board_host_page(1)[4096u+i] != (unsigned char)(0xC0u+(i&0x3Fu))) ok = 0;
+    check("  landed at page 1 offset 4 KB", ok);
+
+    /* guards: board EMB is not lockable / not reallocable in inc 1; board<->ext errors */
+    err = 1; check("board Lock -> 0xAD (inc 1)", xms_emb_lock(h, &lin, &err) == 0 && err == XMS_ERR_LOCK_FAIL);
+    err = 1; check("board Realloc -> declines",  xms_emb_realloc(h, 128UL, &err) == 0);
+    err = 1; xms_emb_alloc(64UL, &he, &err);            /* a linear (ext) EMB */
+    m.length = 1024UL; m.src_handle = he; m.src_offset = 0; m.dst_handle = h; m.dst_offset = 0;
+    err = 1; check("board<->ext move -> 0x8E (inc 2)", xms_emb_move(&m, &err) == 0 && err == XMS_ERR_GENERAL);
+
+    xms_emb_query_free(&lg, &tot);
+    check("QueryFree total includes board pool free", tot >= 64UL);  /* 4 pages left = 64 KB */
+}
+
 int main(void)
 {
     printf("=== XMS EMB allocator + move (host) ===\n");
@@ -324,6 +393,7 @@ int main(void)
     test_move();
     test_tiered();
     test_migrate_on_lock();
+    test_board_move();
     printf("\n--------------------------------------------\n");
     printf("XMS EMB host tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

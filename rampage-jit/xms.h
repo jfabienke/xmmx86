@@ -188,6 +188,15 @@ int xms_emb_init(unsigned long base_kb, unsigned long size_kb, unsigned int num_
 #if !defined(__WATCOMC__) || defined(XMM_CACHE)
 int xms_emb_add_slow(unsigned long base_kb, unsigned long size_kb);
 #endif
+#if !defined(__WATCOMC__)     /* XMS-from-EMS-board (Phase 4) is host-only in increment 1 */
+/* Register the detected bank-switched board as a page pool, then allocate board-backed
+ * EMBs out of it (reached only via the windowed Move). bd/frame_seg come from the
+ * detected board; on host they're test-supplied. */
+struct board_descriptor;
+void xms_board_pool_init(const struct board_descriptor *bd, unsigned int frame_seg,
+                         unsigned int first_page, unsigned int n_pages);
+int  xms_emb_alloc_board(unsigned long size_kb, unsigned int *handle, unsigned char *err);
+#endif
 
 #if defined(XMM_CACHE)
 /* Driven once by xmmeng.asm on the first XMS call (g_xfer up) iff the stub placed
