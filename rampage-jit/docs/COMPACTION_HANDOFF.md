@@ -192,9 +192,14 @@ export WATCOM=/Users/johnfabienke/Development/macos-open-watcom/open-watcom-v2/r
 export PATH="$WATCOM/armo64:/opt/homebrew/bin:$PATH"   # armo64 = native arm64 wcc/wlink/wmake; nasm from brew
 export INCLUDE="$WATCOM/h"                             # REQUIRED — else wcc E1055 "Unable to open 'stdint.h'"
 ```
-- `./build_loadhigh.sh` → default target. **Byte-identical gate: 20706 B, `ENG_END tier2=0x2cda`.**
-- `CACHE=1 ./build_loadhigh.sh` → CACHE target: `ENG_END_CACHE=0xc7a`, blob 3840 B, 27306 B.
-- `EMS=1 ./build_loadhigh.sh` → EMS target; arg `LOADHIGH` = load-high variant.
+- `./build_loadhigh.sh` → default target. **Byte-identical gate (re-based 2026-07-02 at
+  the #73 auto-detect promotion — load-high is now compiled into EVERY build, runtime
+  LOW fallback): 21400 B, sha256 prefix `a69c3c98d5f5b2b0`.** (Pre-promotion baseline
+  was 20706 B / `ENG_END tier2=0x2cda`.)
+- `CACHE=1 ./build_loadhigh.sh` → CACHE target: `ENG_END_CACHE=0x100c`, blob 4754 B,
+  33462 B (auto-high pins board pages as UMA — `cache_uma_pin`, window law W2/W3).
+- `EMS=1 ./build_loadhigh.sh` → EMS target. The `LOADHIGH` arg is now a no-op
+  (accepted for compatibility); `LHTRACE=1` env still gates the stub trace.
 
 Compile/link only — 86Box (§6.2) is still needed for **runtime** board validation.
 
