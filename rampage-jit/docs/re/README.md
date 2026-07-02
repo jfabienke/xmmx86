@@ -30,6 +30,8 @@ To add a board to the *driver*, follow [`../ADD_A_BOARD.md`](../ADD_A_BOARD.md).
 | Everex Maxi Magic EV-165A (86Box model) | `EMIT_HIGH_OFFSET` | [`everex-ev165a.md`](everex-ev165a.md) | 86Box `ev165a` ✅ |
 | Everex EV-159 RAM 3000 (86Box model) | `EMIT_HIGH_OFFSET` + `prog_frame` | [`everex-ev159.md`](everex-ev159.md) | 86Box `ev159` ✅ (single-frame) |
 | C&T 82C631 chipset EMS (KTCEMM.SYS) | `chipset_enable` + `EMIT_KINGSTON_C631` | [`ct-neat-82c631.md`](ct-neat-82c631.md) | host-golden; no 82C631 emulator model |
+| AST RAMpage/XT (86Box model) | `EMIT_HIGH_OFFSET` | [`ast-rampagext.md`](ast-rampagext.md) | 86Box `rampage` ✅ (closes the AST gap) |
+| BocaRAM/XT (86Box model) | `EMIT_HIGH_OFFSET` | [`boca-ramxt.md`](boca-ramxt.md) | 86Box `brxt` ✅ (was mis-doc'd consecutive) |
 
 New records land here as `docs/re/<vendor>-<board>.md`. Older per-driver working
 dirs (`remm-analysis/`, `aboveboard-analysis/`, `lotech-analysis/`) keep their

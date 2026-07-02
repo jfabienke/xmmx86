@@ -94,6 +94,16 @@ extern const board_descriptor_t board_everex_ev165a;
  * docs/re/everex-ev159.md. */
 extern const board_descriptor_t board_everex_ev159;
 
+/* AST RAMpage/XT (86Box `rampage`) + BocaRAM/XT (86Box `brxt`): both always-compiled
+ * 8-bit cards 86Box emulates as PLAIN EMIT_HIGH_OFFSET (base+(W<<14), page|0x80). AST
+ * RAMpage/XT (0x218, frame E000) is the VALIDATABLE AST board -- distinct from the
+ * absolute-window board_ast_rampage286 (86Box models only the XT variant); it closes the
+ * "AST 86Box ⚠️" gap. BocaRAM/XT (0x268, frame D000) resolves a doc discrepancy (it is
+ * high-offset, not consecutive -- consecutive is Lo-tech-only in isamem.c). See
+ * docs/re/ast-rampagext.md + docs/re/boca-ramxt.md. */
+extern const board_descriptor_t board_ast_rampagext;
+extern const board_descriptor_t board_boca_ramxt;
+
 /* Program a prog_frame board's page frame at INIT (Everex EV-159 odd-port scheme).
  * A no-op for fixed-frame boards. Idempotent; INIT-only (the frame is a hardware
  * latch that persists after the detect code is reclaimed). */

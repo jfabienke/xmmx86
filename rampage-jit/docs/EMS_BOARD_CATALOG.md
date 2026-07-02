@@ -107,6 +107,8 @@ stands on validation (per [`BOARD_VALIDATION.md`](BOARD_VALIDATION.md)).
 | `board_ast_rampage286` — AST RAMpage 286 | `EMIT_AST_RAMPAGE` | `0x218` | — (UMA-absolute) | 64 | 511 | 16 | `BUS16_ONLY` | golden-vector only; **86Box ⚠️ blocked** (`rampage` models the XT variant) |
 | `board_kingston_ktm16at` — Kingston KTM-16AT | `EMIT_KINGSTON_C631` | `0x208` | `0xE000` (cfg) | 4 | 1023 | 16 | `BUS16_ONLY` | **RE'd from `KTCEMM.SYS`** (map/unmap/probe, gates closed); a Kingston/C&T `base+2/+3/+4` mapper, not high-offset; **now in `bd_detect`** (286+); host-model only — §4.1 |
 | `board_ct_neat` — C&T 82C631 chipset EMS (NEAT) | `chipset_enable` + `EMIT_KINGSTON_C631` | `0x258` (prog) | `0xD000` (prog) | 4 | 1023 | 16 | `BUS16_FALLBACK` | **RE'd from `KTCEMM.SYS` native chipset path**: 0x22/0x23 DETECT (reg 0x6D writable) + PROGRAM (reg 0x6D frame\|base) + ENABLE (reg 0xB0) at INIT (`bd_chipset_enable`); once enabled it presents a Kingston window so the map reuses `EMIT_KINGSTON_C631`. Motherboard-chipset EMS, not an add-in board. **in `bd_detect`** (286+); host-golden only (no 82C631 emulator) — see [`re/ct-neat-82c631.md`](re/ct-neat-82c631.md) |
+| `board_ast_rampagext` — AST RAMpage/XT | `EMIT_HIGH_OFFSET` | `0x218` | `0xE000` | 4 | 127 | 8 | `BUS8` | **86Box `rampage` ✅** — the XT variant 86Box emulates is a PLAIN high-offset card, NOT the absolute-window EEMS of board_ast_rampage286. **Closes the "AST 86Box ⚠️" gap** (validatable AST board). `start=0` config for EMS-only. See [`re/ast-rampagext.md`](re/ast-rampagext.md) |
+| `board_boca_ramxt` — BocaRAM/XT | `EMIT_HIGH_OFFSET` | `0x268` | `0xD000` | 4 | 127 | 8 | `BUS8` | **86Box `brxt` ✅** — RESOLVES a doc discrepancy: high-offset, NOT consecutive (consecutive is Lo-tech-only in isamem.c). Shares base 0x268 with PicoMEM, self-selects by decode-attr + frame-backing. See [`re/boca-ramxt.md`](re/boca-ramxt.md) |
 
 Notes:
 - **Lo-tech 2MB** and **PicoMEM** are modern (2010s/2020s) retro-recreations, not in the 1989 guide; they implement the classic consecutive-register XT model and are the realistic tier-0 hardware targets.
@@ -127,7 +129,7 @@ The boards a tier-0 8088/8086 EMS provider could encounter. From the COMPUTE!
 | **Everex EV-159 RAM 3000** | 3 MB | 4.0 | `BUS16_FALLBACK` | **`EMIT_HIGH_OFFSET` + `prog_frame`** | **in `board.c`; 86Box `ev159` ✅** high-offset with a **PROGRAMMABLE frame** (`bd_program_frame` sets it at INIT via odd-port frame-config; capability demo). Single 64KB frame modeled at D000; movement proven on hardware (D000→DC00). Dual-bank + >128pg = open follow-ups. See [`re/everex-ev159.md`](re/everex-ev159.md). |
 | AST Rampage/2 | 2 MB | 4.0 | `BUS8` | likely `EMIT_AST_RAMPAGE` | docs/real-iron gated |
 | ATD 1083 | 2 MB | 4.0 | `BUS8` | `EMIT_CONSECUTIVE` (TBD) | docs/real-iron gated |
-| Boca BOCARAMXT | 2 MB | — | `BUS8` | TBD | docs/real-iron gated |
+| Boca BOCARAMXT | 2 MB | 4.0 | `BUS8` | **`EMIT_HIGH_OFFSET`** | **in `board.c`; 86Box `brxt` ✅** (see modeled table above + `re/boca-ramxt.md`) |
 | DFI MEMO-2000X | 2 MB | 4.0 | `BUS8` | TBD | docs/real-iron gated |
 | Fivestar XT Aboveboard | 2 MB | 4.0 | `BUS8` | likely `EMIT_HIGH_OFFSET` (AB clone) | docs/real-iron gated |
 | Legacy PCEMS | 3 MB | 4.0 | `BUS8` | TBD | docs/real-iron gated |

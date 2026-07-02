@@ -152,6 +152,8 @@ int main(int argc, char **argv)
     else if (!strcmp(which, "ast"))        bd = &board_ast_rampage286;
     else if (!strcmp(which, "kingston"))   bd = &board_kingston_ktm16at;
     else if (!strcmp(which, "ctneat"))     bd = &board_ct_neat;
+    else if (!strcmp(which, "rampagext"))  bd = &board_ast_rampagext;
+    else if (!strcmp(which, "bocaxt"))     bd = &board_boca_ramxt;
     else                                   bd = &board_lotech_2mb;
 
     bd_program_frame(bd);    /* prog_frame boards (EV-159): place the frame first  */

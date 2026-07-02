@@ -39,7 +39,10 @@ map   window W <- page P:   OUT  (base + W),  P
 unmap window W:             OUT  (base + W),  0xFF               ; page out of range
 read-back IN (base+W):        page | (enabled ? 0x80 : 0)
 ```
-**Used by Lo-tech** (and BocaRAM/XT). Maps onto our **`EMIT_CONSECUTIVE`** family.
+**Used by Lo-tech ONLY.** Maps onto our **`EMIT_CONSECUTIVE`** family. (CORRECTED 2026-07-02:
+BocaRAM/XT was listed here but is actually HIGH-OFFSET — `isamem.c` gates the consecutive handler
+solely on Lo-tech @842/873; every other card, BocaRAM/XT included, uses `base+(W<<14)`. See
+[`re/boca-ramxt.md`](re/boca-ramxt.md).)
 
 ---
 
