@@ -155,6 +155,13 @@ CACHE_OFF_UMAPIN equ 11                  ; INIT: detect + pin board top pages as
 CACHE_PARA equ (ENG_END_CACHE_FULL + 15) / 16
 %endif
 
+%ifdef CHIP
+chip_base_off  dw 0                      ; in-image blob base for the reloc (= blob_chip)
+chip_cur_base  dw 0                      ; current base of the reloc words (0 = build-time base)
+chip_prov_ptr  dd 0                      ; far ptr to blob_chip + CHIP_OFF_PROVISION (INIT scratch)
+CHIP_OFF_PROVISION equ 0                 ; chip blob entry offset (chip_head.asm ABI)
+%endif
+
 strategy:
         mov     [cs:rh_off], bx
         mov     [cs:rh_seg], es
@@ -452,6 +459,33 @@ cache_reloc_words:
         ret
 %endif
 
+%ifdef CHIP
+;----------------------------------------------------------------------------
+; chip_reloc_words (resident _TEXT): rebase the in-image chip blob's relocation
+; words for base = chip_base_off. Mirrors cache_reloc_words, but the chip blob is
+; relocated exactly once (run in place at blob_chip, never re-placed), so
+; chip_cur_base starts 0 (build-time base) and the delta is simply blob_chip.
+;----------------------------------------------------------------------------
+chip_reloc_words:
+        push    ds
+        mov     si, reloc_chip
+        mov     cx, (reloc_chip_end - reloc_chip) / 2
+        mov     bp, blob_chip
+        mov     ax, [cs:chip_base_off]
+        sub     ax, [cs:chip_cur_base]      ; delta from the words' current base
+        jcxz    .rdone
+.rl:    mov     di, [cs:si]                 ; reloc[i] = word offset within the blob
+        add     di, bp
+        add     [cs:di], ax                 ; current-base ref -> chip_base_off-based
+        add     si, 2
+        loop    .rl
+.rdone:
+        mov     ax, [cs:chip_base_off]
+        mov     [cs:chip_cur_base], ax
+        pop     ds
+        ret
+%endif
+
 ;----------------------------------------------------------------------------
 ; finalize_low (resident _TEXT): copy the (already-relocated) selected blob down
 ; to init_base, point eng_entry at it, report resident-end. Runs from _TEXT so
@@ -631,6 +665,30 @@ do_init:
         ; AX = claim segment or 0 -- either way uma_find decides (a pinned
         ; window is simply found as writable UMA; 0 falls back LOW).
 .nemspin:
+%endif
+%ifdef CHIP
+        ; --- chipset shadow-RAM UMB pre-pass (#126): BEFORE uma_find, on ANY
+        ;     machine, detect the motherboard chipset and shadow-enable empty UMA
+        ;     blocks as R/W RAM so uma_find claims a bigger writable run. Runs the
+        ;     blob IN PLACE (reloc for base = blob_chip, then far-call). ck286_detect
+        ;     no-ops with no shadow-RAM chipset, so this is harmless everywhere.
+        ;     Passes excl 0/0: uma_scan's empty-block classifier naturally skips any
+        ;     region a board pre-pass already pinned (it reads back as writable RAM,
+        ;     not an open-bus empty), so no explicit frame exclude is needed. ---
+        mov     ax, blob_chip
+        mov     [cs:chip_base_off], ax
+        call    chip_reloc_words        ; rebase the in-image blob for base = blob_chip
+        mov     ax, blob_chip + CHIP_OFF_PROVISION
+        mov     [cs:chip_prov_ptr], ax
+        mov     ax, cs
+        mov     [cs:chip_prov_ptr+2], ax
+        push    ds
+        push    es
+        xor     ax, ax                  ; excl_seg  = 0 (no explicit board frame)
+        xor     dx, dx                  ; excl_para = 0
+        call    far [cs:chip_prov_ptr]  ; -> AX = blocks shadow-enabled (ignored; uma_find claims)
+        pop     es
+        pop     ds
 %endif
         mov     ax, [cs:sel_engpara]
 %ifdef EMS
@@ -1249,4 +1307,15 @@ reloc_cache_end:
         align   2
 blob_cache:  incbin "eng_cache.bin"
 blob_cache_end:
+%endif
+
+%ifdef CHIP
+;--- the chipset shadow-RAM UMB blob + reloc table (#126; init-only, run IN PLACE
+;    before uma_find on every machine, then reclaimed with the rest of _ITEXT) ---
+        align   2
+reloc_chip: incbin "reloc_chip.bin"
+reloc_chip_end:
+        align   2
+blob_chip:  incbin "eng_chip.bin"
+blob_chip_end:
 %endif

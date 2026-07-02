@@ -209,6 +209,32 @@ if [ -n "$CACHE" ]; then
   CACHE_STUB="-dCACHE -dENG_END_CACHE=$CACHE_END -dENG_END_CACHE_FULL=$CACHE_ENDFULL"
 fi
 
+# --- the chipset shadow-RAM UMB blob (CHIP=1, #126): a base-0 blob + reloc table
+#     the stub runs IN PLACE at INIT, BEFORE uma_find, on EVERY machine. Detects
+#     the motherboard chipset (ck286) and, if it can shadow UMBs (SCAT/NEAT),
+#     shadow-enables the empty UMA blocks so uma_find claims a bigger writable run.
+#     ck286_detect() no-ops on a machine with no recognized shadow chipset, so the
+#     pre-pass is harmless there. INIT-only: never made resident, reclaimed with
+#     _ITEXT (zero resident bytes). chip_head is linked FIRST so its entry table is
+#     at the blob base. Links ck_io (0x22/0x23 + generic I/O) + umamap/uma_io (the
+#     classifier); no board JIT, no mover -- a tiny, tier-agnostic 8086-safe blob. ---
+CHIP_STUB=""
+if [ -n "$CHIP" ]; then
+  echo "== CHIP: building the chipset shadow-RAM UMB blob =="
+  for c in chipset_umb ck286 ck_io umamap uma_io; do
+    wcc $CFLAGS -dXMM_TIER=1 -fo=$c.chip.obj $c.c
+  done
+  nasm -f obj chip_head.asm -o chip_head.obj
+  CHIPOBJS="chip_head.obj,chipset_umb.chip.obj,ck286.chip.obj,ck_io.chip.obj,umamap.chip.obj,uma_io.chip.obj"
+  link_eng eng_chip.bin  ""             "op map=eng_chip.map" "$CHIPOBJS"
+  link_eng eng_chipa.bin "OFFSET=0x800"  ""                   "$CHIPOBJS"
+  link_eng eng_chipb.bin "OFFSET=0x1000" ""                   "$CHIPOBJS"
+  derive_reloc eng_chip.bin eng_chipa.bin eng_chipb.bin reloc_chip.bin
+  CHIP_ENDFULL=$(wc -c < eng_chip.bin | tr -d '[:space:]')
+  echo "CHIP blob FULL=$CHIP_ENDFULL bytes (INIT-only, reclaimed)"
+  CHIP_STUB="-dCHIP -dENG_END_CHIP_FULL=$CHIP_ENDFULL"
+fi
+
 # per-tier resident extent = DGROUP size (end of BSS) from each map
 E0=0x$(grep -i '^DGROUP' eng_t0.map | awk '{print $3}')
 E1=0x$(grep -i '^DGROUP' eng_t1.map | awk '{print $3}')
@@ -225,7 +251,7 @@ fi
 HIGH=""                                   # load-high is AUTO since the #73 promotion
 [ -n "$LHTRACE" ] && HIGH="$HIGH -dLHTRACE"
 [ -n "$NASMEXTRA" ] && HIGH="$HIGH $NASMEXTRA"
-nasm -f obj -dENG_END0=$E0 -dENG_END1=$E1 -dENG_END2=$E2 $EMS_STUB $CACHE_STUB $HIGH xmmx86.asm -o xmmx86.obj
+nasm -f obj -dENG_END0=$E0 -dENG_END1=$E1 -dENG_END2=$E2 $EMS_STUB $CACHE_STUB $CHIP_STUB $HIGH xmmx86.asm -o xmmx86.obj
 wlink op quiet ORDER CLNAME CODE CLNAME ITEXT format raw bin name xmmx86.sys file xmmx86.obj
 
 echo "built xmmx86.sys ($(wc -c < xmmx86.sys) bytes)  high=auto${EMS:+  EMS=on}"
@@ -236,3 +262,4 @@ rm -f *.t0.obj *.t1.obj *.t2.obj eng_t0a.bin eng_t0b.bin eng_t1a.bin eng_t1b.bin
 rm -f *.t1x.obj *.t2x.obj eng_t1xa.bin eng_t1xb.bin eng_t2xa.bin eng_t2xb.bin
 rm -f *.ems.obj eng_emsa.bin eng_emsb.bin
 rm -f *.cache.obj eng_cachea.bin eng_cacheb.bin
+rm -f *.chip.obj eng_chipa.bin eng_chipb.bin
