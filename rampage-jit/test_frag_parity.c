@@ -79,6 +79,11 @@ int main(void)
     gold_unmap("aboveboard unmap golden",   &board_above_board_plus, g_aboveboard_unmap,  sizeof g_aboveboard_unmap);
     gold_map  ("plus8 map golden",          &board_above_board_plus8,g_aboveboard_map,    sizeof g_aboveboard_map);
     gold_unmap("plus8 unmap golden",        &board_above_board_plus8,g_aboveboard_unmap,  sizeof g_aboveboard_unmap);
+    /* EV-165A shares base 0x258 + the high-offset family with the Above Board, so its
+     * bank-switch primitive is BYTE-IDENTICAL -- the boards differ only in the fixed
+     * frame the emulator backs (E000 vs C000), which the OUT sequence never encodes. */
+    gold_map  ("ev165a map golden",         &board_everex_ev165a,    g_aboveboard_map,    sizeof g_aboveboard_map);
+    gold_unmap("ev165a unmap golden",       &board_everex_ev165a,    g_aboveboard_unmap,  sizeof g_aboveboard_unmap);
     gold_map  ("ems5150 map golden",        &board_ems5150t,         g_ems5150_map,       sizeof g_ems5150_map);
     gold_unmap("ems5150 unmap golden",      &board_ems5150t,         g_ems5150_unmap,     sizeof g_ems5150_unmap);
     gold_map  ("kingston map golden",       &board_kingston_ktm16at, g_kingston_map,      sizeof g_kingston_map);

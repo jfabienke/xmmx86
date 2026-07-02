@@ -118,6 +118,30 @@ const board_descriptor_t board_ems5150t = {
     BUS8               /* slot_compat: native 8-bit                */
 };
 
+/* Everex Maxi Magic EV-165A: 8-bit PC/XT EMS card. 86Box `ev165a` (isamem.c
+ * ISAMEM_EV165A_CARD, always-compiled): the generic high-offset page-register
+ * model -- OUT base|(W<<14), value page|0x80 -- IDENTICAL to the EMS-5150T and
+ * Above Board, differing only in the FIXED frame at E000h (isamem sets
+ * frame_addr[0]=0xe0000 unconditionally) and the base default 0x258. 8-bit (the
+ * config has no `width` knob, so 86Box never sets FLAG_WIDE). EMS mode is
+ * config-gated (`ems=1`); base options {208,218,258,268,2A8,2B8,2E8}. This is the
+ * lowest-risk validatable drop-in -- an ems5150 twin at frame E000. See
+ * docs/re/everex-ev165a.md. */
+const board_descriptor_t board_everex_ev165a = {
+    "Everex Maxi Magic EV-165A", EMIT_HIGH_OFFSET,
+    0x0258,            /* io_base (default; {208,218,258,268,2A8,2B8,2E8}) */
+    0xE000,            /* frame_seg (FIXED at E000 in the card)    */
+    4,                 /* window_count (64KB frame)                */
+    127,               /* max_page (7-bit page field)              */
+    0,                 /* page_bias                                */
+    0x80,              /* attr_byte = enable bit OR'd into page    */
+    0x00,              /* unmap_value (bit7 clear disables)        */
+    COMMIT_NONE, 0,
+    1,                 /* readable (page reg returns page|enable)  */
+    8,                 /* bus_width: 8-bit PC/XT card              */
+    BUS8               /* slot_compat: native 8-bit                */
+};
+
 /* Kingston KTM-16AT ("ATaboard!"): 16-bit ISA/AT RAM board for 286/386SX, up to
  * 16 MB across two banks of 30-pin parity SIMMs, with a CHIPS & Technologies
  * P82C631 EMS/memory controller giving HARDWARE LIM EMS 4.0 (the 82C631 does the

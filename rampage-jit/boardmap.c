@@ -147,6 +147,7 @@ int main(int argc, char **argv)
 
     if      (!strcmp(which, "aboveboard")) bd = &board_above_board_plus;
     else if (!strcmp(which, "ems5150"))    bd = &board_ems5150t;
+    else if (!strcmp(which, "ev165a"))     bd = &board_everex_ev165a;
     else if (!strcmp(which, "ast"))        bd = &board_ast_rampage286;
     else                                   bd = &board_lotech_2mb;
 

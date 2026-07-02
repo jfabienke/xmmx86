@@ -44,7 +44,8 @@
         bits 16
         org 0x100
 
-FRAME   equ 0D000h                      ; physical window-0 segment (EMS-5150T)
+FRAME   equ 0D000h                      ; EMS-5150T default (kept for reference; the
+                                        ; read-back test now uses v_frame from fn 41h)
 
 %macro EMIT 0                           ; AL -> port 80h (86Box) AND 0xE9 (QEMU)
         out     080h, al
@@ -174,8 +175,8 @@ start:
         mov     al, ah
         EMIT
         push    ds
-        mov     ax, FRAME
-        mov     ds, ax
+        mov     ax, [cs:v_frame]        ; use the fn-41h frame (board-agnostic: D000
+        mov     ds, ax                  ; on EMS-5150T, E000 on EV-165A, ...)
         mov     byte [0], 0AAh          ; pattern -> logical page 0
         pop     ds
 
@@ -189,8 +190,8 @@ start:
         mov     al, ah
         EMIT
         push    ds
-        mov     ax, FRAME
-        mov     ds, ax
+        mov     ax, [cs:v_frame]        ; use the fn-41h frame (board-agnostic: D000
+        mov     ds, ax                  ; on EMS-5150T, E000 on EV-165A, ...)
         mov     byte [0], 055h          ; pattern -> logical page 1
         pop     ds
 
@@ -201,8 +202,8 @@ start:
         mov     dx, [cs:v_handle]
         int     67h
         push    ds
-        mov     ax, FRAME
-        mov     ds, ax
+        mov     ax, [cs:v_frame]        ; use the fn-41h frame (board-agnostic: D000
+        mov     ds, ax                  ; on EMS-5150T, E000 on EV-165A, ...)
         mov     al, [0]
         pop     ds
         mov     [cs:v_rb0], al
@@ -217,8 +218,8 @@ start:
         mov     dx, [cs:v_handle]
         int     67h
         push    ds
-        mov     ax, FRAME
-        mov     ds, ax
+        mov     ax, [cs:v_frame]        ; use the fn-41h frame (board-agnostic: D000
+        mov     ds, ax                  ; on EMS-5150T, E000 on EV-165A, ...)
         mov     al, [0]
         pop     ds
         mov     [cs:v_rb1], al

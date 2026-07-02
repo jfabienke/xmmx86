@@ -64,6 +64,23 @@ int main(void)
     cksim_board_install(0x0218, 1, 4, 127);        /* a board sits at AST's base */
     check("AST family not probed by round-trip",    bd_probe(&board_ast_rampage286) == 0);
 
+    /* --- frame-backing disambiguates same-base boards (EV-165A vs Above Board) ---
+     * Both are high-offset at 0x258, register-indistinguishable; only the fixed
+     * frame tells them apart (EV-165A E000, Above Board Plus 8 C000). */
+    cksim_reset();
+    cksim_board_install(0x0258, 1 /*high-offset*/, 4, 127);
+    cksim_board_set_frame(0xE000);                 /* the card backs E000 -> EV-165A */
+    check("EV-165A (0x258/E000) frame-backed -> hit",    bd_probe(&board_everex_ev165a) == 1);
+    check("Above Board (same base, C000) -> rejected",   bd_probe(&board_above_board_plus8) == 0);
+    check("bd_detect(0) at 0x258/E000 -> EV-165A",       bd_detect(0) == &board_everex_ev165a);
+
+    cksim_reset();
+    cksim_board_install(0x0258, 1, 4, 127);
+    cksim_board_set_frame(0xC000);                 /* same base, backs C000 -> Above Board */
+    check("Above Board (0x258/C000) frame-backed -> hit", bd_probe(&board_above_board_plus8) == 1);
+    check("EV-165A (same base, E000) -> rejected",        bd_probe(&board_everex_ev165a) == 0);
+    check("bd_detect(0) at 0x258/C000 -> Above Board 8",  bd_detect(0) == &board_above_board_plus8);
+
     /* --- bd_detect: selects the present high-offset board --- */
     cksim_reset();
     cksim_board_install(0x0208, 1, 4, 127);

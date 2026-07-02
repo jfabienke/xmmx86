@@ -70,6 +70,11 @@ extern const board_descriptor_t board_above_board_plus8;  /*  8-bit ISA */
  * The one tier-0 board with an emulated end-to-end validation path. */
 extern const board_descriptor_t board_ems5150t;
 
+/* Everex Maxi Magic EV-165A: 8-bit PC/XT EMS card 86Box emulates (`ev165a`,
+ * always-compiled). High-offset, fixed E000 frame, base 0x258 -- an ems5150 twin,
+ * end-to-end validatable on the glabios harness. See docs/re/everex-ev165a.md. */
+extern const board_descriptor_t board_everex_ev165a;
+
 /* Kingston KTM-16AT ("ATaboard!"): 16-bit AT board, CHIPS P82C631 EMS controller,
  * hardware LIM EMS 4.0 on 286/386SX. Register model fully RE'd from KTCEMM.SYS as the
  * EMIT_KINGSTON_C631 family (Kingston/C&T base+2 select / base+3 page-lo / base+4

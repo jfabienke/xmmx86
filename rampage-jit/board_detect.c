@@ -85,6 +85,37 @@ static int bd_probe_kingston(const board_descriptor_t *bd)
     return ok;
 }
 
+static void bd_map_window0(const board_descriptor_t *bd, unsigned int page);
+
+/* Frame-backing verification. A register round-trip identifies a board's decode
+ * style + base, but two same-base high-offset boards (EV-165A @ E000 vs Above Board
+ * Plus 8 @ C000) are register-INDISTINGUISHABLE -- only the fixed frame tells them
+ * apart. So once the registers match, confirm RAM actually appears at THIS
+ * descriptor's frame_seg: map page 0 to window 0 and round-trip a signature through
+ * frame:0 (the same anchor bd_count_pages uses). A descriptor whose frame is
+ * elsewhere reads open bus and is rejected, making the detect-table order robust --
+ * each board matches only when its frame is backed. INIT-safe: writes board RAM at
+ * frame:0 (nothing owns the frame yet) and leaves window 0 unmapped. Boards with no
+ * UMA frame / not round-trip-probed (frame_seg < A000) are not gated (return 1). */
+static int bd_frame_backed(const board_descriptor_t *bd)
+{
+    unsigned int  port  = window0_port(bd);
+    unsigned int  frame = bd->frame_seg;
+    int           backed;
+
+    if (port == 0 || frame < 0xA000u) return 1;    /* not frame-probeable: don't gate */
+
+    bd_map_window0(bd, 0u);
+    bd_mem_write(frame, 0u, 0x5Au);
+    backed = (bd_mem_read(frame, 0u) == 0x5Au);
+    if (backed) {                                  /* second value rejects a stuck line */
+        bd_mem_write(frame, 0u, 0xA5u);
+        backed = (bd_mem_read(frame, 0u) == 0xA5u);
+    }
+    io_write_byte(port, bd->unmap_value);          /* leave window 0 unmapped */
+    return backed;
+}
+
 int bd_probe(const board_descriptor_t *bd)
 {
     unsigned int  port;
@@ -111,10 +142,14 @@ int bd_probe(const board_descriptor_t *bd)
     io_write_byte(port, w2);
     r2 = io_read_byte(port);
 
-    io_write_byte(port, bd->unmap_value);  /* leave window 0 unmapped */
-
-    return (r1 == (unsigned char)(p1 | 0x80)) &&
-           (r2 == (unsigned char)(p2 | 0x80));
+    if (r1 != (unsigned char)(p1 | 0x80) ||
+        r2 != (unsigned char)(p2 | 0x80)) {
+        io_write_byte(port, bd->unmap_value);      /* leave window 0 unmapped */
+        return 0;                                  /* register model mismatch */
+    }
+    /* Registers match; confirm RAM is actually backed at THIS descriptor's frame
+     * (disambiguates same-base boards whose fixed frames differ). */
+    return bd_frame_backed(bd);
 }
 
 /* Latch `page` into window 0's page register (same encoding bd_probe writes:
@@ -199,12 +234,17 @@ const board_descriptor_t *bd_detect(int tier)
      * BUS16_ONLY so the slot gate skips it on a tier-0 8-bit slot (recognized on
      * 286+). Its dedicated bd_probe_kingston enables base+5 and round-trips through
      * base+3, so it never matches the single-register families probed before it. */
+    /* board_everex_ev165a shares base 0x258 + the high-offset model with the Above
+     * Board Plus 8, differing only in its fixed E000 frame. bd_frame_backed makes the
+     * two self-select: on an EV-165A machine the Above Board probe's C000 frame reads
+     * open bus and is rejected, so the walk falls through to EV-165A (E000). */
     static const board_descriptor_t *const table[] = {
         &board_ems5150t,
         &board_lotech_2mb,
         &board_picomem_ems,
         &board_above_board_plus8,
         &board_above_board_plus,
+        &board_everex_ev165a,
         &board_ast_rampage286,
         &board_kingston_ktm16at,
         0
