@@ -58,6 +58,60 @@ int cache_detect_board(int tier)
 }
 
 /*----------------------------------------------------------------------------
+ * cache_uma_pin (#73): mint writable UMA out of the board at INIT.
+ *
+ * The load-high blocker was never the relocation (complete since #67) but the
+ * rig: no machine in reach presents free writable UMA at DEVICE= INIT. A
+ * bank-switched board IS such a rig once asked: map board pages into the frame
+ * and leave them mapped -- the frame is real-mode UMA, so uma_find's probe then
+ * finds genuinely writable paragraphs and the existing HIGH path does the rest.
+ *
+ * Policy: pin the TOP TWO installed pages into frame windows 2+3 (a 32 KB
+ * claim at frame_seg + 0x800). Window 0 stays the exclusive property of the
+ * count walk and the Phase 4 windowed Move; window 1 stays free. THE PINNED
+ * WINDOW REGISTERS MUST NEVER BE WRITTEN AGAIN -- the engine and the UMBs live
+ * behind them. The pinned pages are excluded from the XMS pool via pin_pool
+ * (stub -> engine boot header -> cfg), and SEED must not re-run the count walk
+ * (it would write signatures over the live engine through window 0's alias).
+ *
+ * Everything here is I/O + real-mode frame pokes: INIT-safe (no mover, #64/#66).
+ * Returns (pool_pages << 16) | claim_seg, or 0 = no pin (no board, no direct
+ * map primitive, frame below A000, fewer than 4 windows, or < 3 pages).
+ *--------------------------------------------------------------------------*/
+unsigned long cache_uma_pin(int tier)
+{
+    const board_descriptor_t *bd;
+    unsigned int cnt, port2, val2, port3, val3;
+
+    if (!cache_detect_board(tier)) return 0;
+    bd = g_cache_bd;
+    if (bd == 0) return 0;                 /* CACHE_FORCE_BOARD without a real board */
+    if (bd->frame_seg < 0xA000u) return 0; /* no UMA frame to pin into              */
+    if (bd->window_count < 4) return 0;    /* need W2+W3 clear of the walk's W0     */
+
+    cnt = bd_count_pages(bd);              /* frame pokes only: INIT-safe           */
+    if (cnt < 3u) return 0;                /* >= 1 pool page + the 2 pinned         */
+
+    /* Direct-map primitive only (bd_map_io computes port+val; boards that need
+     * the JIT emitter -- AST/Kingston -- simply don't pin, by design for now). */
+    if (!bd_map_io(bd, 2, cnt - 2u, &port2, &val2)) return 0;
+    if (!bd_map_io(bd, 3, cnt - 1u, &port3, &val3)) return 0;
+    io_write_byte(port2, (unsigned char) val2);
+    io_write_byte(port3, (unsigned char) val3);
+
+    /* Scrub the count walk's signature residue at each pinned page's offset 0:
+     * a sig of 0x55 next to stale 0xAA would read as an option-ROM header and
+     * make uma_find skip the claim (#71's 55AA pre-check). */
+    *(volatile unsigned char __far *) MK_FP(bd->frame_seg + 0x800u, 0) = 0;
+    *(volatile unsigned char __far *) MK_FP(bd->frame_seg + 0x800u, 1) = 0;
+    *(volatile unsigned char __far *) MK_FP(bd->frame_seg + 0xC00u, 0) = 0;
+    *(volatile unsigned char __far *) MK_FP(bd->frame_seg + 0xC00u, 1) = 0;
+
+    return ((unsigned long)(cnt - 2u) << 16)
+         | (unsigned long)(bd->frame_seg + 0x800u);   /* claim = window 2 start */
+}
+
+/*----------------------------------------------------------------------------
  * SEED-time latency calibration (ISA_BOARD_MEMORY.md §12)
  *
  * Once the extent is sized, time a fixed bulk copy over the FAST pool and over
@@ -169,6 +223,14 @@ void cache_seed(void)
     g_cache_cfg.size_kb = cache_probe_extent(g_cache_cfg.base_kb, g_cache_cfg.max_kb);
     if (g_cache_cfg.size_kb) {
         cache_calibrate();                       /* linear board -> slow XMS extent (#79) */
+    } else if (g_cache_cfg.pin_pool && g_cache_bd != 0) {
+        /* Board-backed UMA is pinned (#73): the INIT-time cache_uma_pin already
+         * counted the installed pages, and the TOP TWO now hold the live engine
+         * and UMBs (mapped at windows 2+3). Use the relayed pool count verbatim
+         * and DO NOT run the count walk -- it writes signatures to every page
+         * through window 0, which aliases the pinned pages' RAM. */
+        g_cache_cfg.board_pages = g_cache_cfg.pin_pool;
+        g_cache_cfg.board_frame = g_cache_bd->frame_seg;
     } else if (g_cache_bd != 0) {
         /* A board answered detection but has NO linear extent above the motherboard
          * top: it is bank-switched (its RAM is reachable only through the UMA page

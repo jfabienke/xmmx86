@@ -41,6 +41,7 @@
         extern cache_detect_board_      ; cache_init.c - int cache_detect_board(int tier)
         extern cache_seed_              ; cache_init.c - void cache_seed(void)
         extern cache_board_move_        ; cache_move.c - void cache_board_move(void) (Phase 4)
+        extern cache_uma_pin_           ; cache_init.c - unsigned long cache_uma_pin(int tier) (#73)
         extern _g_cache_cfg             ; cache_seam.c - struct cache_cfg (cache_abi.h)
 
 ;----------------------------------------------------------------------------
@@ -56,6 +57,7 @@ cache_blob_base:
         jmp     strict near cache_detect_thunk  ; offset 3  (CACHE_OFF_DETECT)
         dw      _g_cache_cfg                    ; offset 6  (CACHE_OFF_CFGPTR)
         jmp     strict near cache_move_entry    ; offset 8  (CACHE_OFF_MOVE, Phase 4)
+        jmp     strict near cache_umapin_thunk  ; offset 11 (CACHE_OFF_UMAPIN, #73)
 
 ;----------------------------------------------------------------------------
 ; cache_detect_thunk: the stub far-calls this at INIT to decide keep vs reclaim.
@@ -84,6 +86,34 @@ cache_detect_thunk:
         mov     sp, [cs:cache_isave_sp]
         sti
         retf                            ; AX = 0 none / nonzero keep
+
+;----------------------------------------------------------------------------
+; cache_umapin_thunk (#73): the stub far-calls this at INIT -- BEFORE uma_find --
+; to mint writable UMA out of the board: detect (I/O-only), count the installed
+; pages (frame pokes, INIT-safe: no mover), pin the TOP TWO pages into frame
+; windows 2+3, and return the claim. AL = tier in (like DETECT); returns
+; DX:AX = (pool_pages << 16) | claim_seg, or DX:AX = 0 when no board / not
+; pinnable. The restore sequence must not clobber DX:AX (the long return).
+;----------------------------------------------------------------------------
+cache_umapin_thunk:
+        mov     [cs:g_cache_tier], al   ; stash the tier (AL) before AX is reused
+        mov     [cs:cache_isave_ss], ss
+        mov     [cs:cache_isave_sp], sp
+        mov     ax, cs
+        cli
+        mov     ss, ax
+        mov     sp, cache_init_stack_top
+        sti
+        mov     ds, ax
+        mov     es, ax
+        mov     al, [cs:g_cache_tier]
+        cbw                             ; AX = tier
+        call    cache_uma_pin_          ; unsigned long cache_uma_pin(int tier) -> DX:AX
+        cli
+        mov     ss, [cs:cache_isave_ss]
+        mov     sp, [cs:cache_isave_sp]
+        sti
+        retf                            ; DX:AX = (pool_pages << 16) | claim_seg
 
 ;----------------------------------------------------------------------------
 ; cache_seed_entry: the resident engine far-calls this on the FIRST XMS call,
