@@ -87,6 +87,26 @@ static int bd_probe_kingston(const board_descriptor_t *bd)
 
 static void bd_map_window0(const board_descriptor_t *bd, unsigned int page);
 
+/* Program a prog_frame board's page frame at INIT (Everex EV-159 odd-port scheme).
+ * The frame lives at 0xC4000 + (frame_val<<14); frame_val is a 3-bit value whose
+ * bit W is bit 7 of the write to window W's ODD port (base+(W<<14)+1). To place the
+ * frame at bd->frame_seg, derive frame_val = (frame_seg - 0xC400) >> 10 and drive
+ * bit 7 of windows 0..2 accordingly. Write-only regs, fires ONCE at INIT (the frame
+ * is a hardware latch); a no-op for fixed-frame boards, harmless on a machine with
+ * no such board (writes hit open bus). */
+void bd_program_frame(const board_descriptor_t *bd)
+{
+    unsigned int frame_val, w, base;
+
+    if (bd == 0 || !bd->prog_frame || bd->frame_seg < 0xC400u) return;
+    base      = bd->io_base;
+    frame_val = (bd->frame_seg - 0xC400u) >> 10;       /* 0..7 -> C400..E000 */
+    for (w = 0u; w < 3u; w++) {
+        unsigned char v = (unsigned char)(((frame_val >> w) & 1u) ? 0x80u : 0x00u);
+        io_write_byte((base | (w << 14)) | 1u, v);     /* window W odd port */
+    }
+}
+
 /* Frame-backing verification. A register round-trip identifies a board's decode
  * style + base, but two same-base high-offset boards (EV-165A @ E000 vs Above Board
  * Plus 8 @ C000) are register-INDISTINGUISHABLE -- only the fixed frame tells them
@@ -128,6 +148,7 @@ int bd_probe(const board_descriptor_t *bd)
     if (!bd->readable) return 0;
     port = window0_port(bd);
     if (port == 0) return 0;
+    bd_program_frame(bd);              /* prog_frame boards: place the frame first */
     if (p1 > bd->max_page || p2 > bd->max_page) return 0;
 
     /* The written value carries the enable attribute (0x80 on high-offset,
@@ -169,6 +190,7 @@ unsigned int bd_count_pages(const board_descriptor_t *bd)
     port  = window0_port(bd);
     frame = bd->frame_seg;
     if (port == 0 || frame < 0xA000u) return 0;    /* non-probeable / no UMA frame */
+    bd_program_frame(bd);                          /* prog_frame boards: place the frame */
 
     /* Anchor: page 0 must hold RAM, or we cannot size the board this way. */
     bd_map_window0(bd, 0u);
@@ -245,6 +267,8 @@ const board_descriptor_t *bd_detect(int tier)
         &board_above_board_plus8,
         &board_above_board_plus,
         &board_everex_ev165a,
+        &board_everex_ev159,   /* after ev165a: programs its D000 frame, so ev165a's
+                                * E000 frame-check falls through to here on an EV-159 */
         &board_ast_rampage286,
         &board_kingston_ktm16at,
         0

@@ -118,6 +118,7 @@ The boards a tier-0 8088/8086 EMS provider could encounter. From the COMPUTE!
 |---|---|---|---|---|---|
 | **Micro Mainframe EMS-5150T** | 2 MB | 3.2 | `BUS8` | **`EMIT_HIGH_OFFSET`** | **in `board.c`; 86Box `ems5150` ✅** high-offset, base {208,20A,20C,20E}, fixed D000 frame. |
 | **Everex Maxi Magic EV-165A** | 2 MB | 4.0 | `BUS8` | **`EMIT_HIGH_OFFSET`** | **in `board.c`; 86Box `ev165a` ✅** high-offset twin of the EMS-5150T, base 0x258, **fixed E000 frame**. Register-identical to the Above Board Plus 8 at 0x258 → disambiguated by the frame-backing probe. Validated end-to-end (E5 E0 / E6 80 / EB AA EC 55). See [`re/everex-ev165a.md`](re/everex-ev165a.md). |
+| **Everex EV-159 RAM 3000** | 3 MB | 4.0 | `BUS16_FALLBACK` | **`EMIT_HIGH_OFFSET` + `prog_frame`** | **in `board.c`; 86Box `ev159` ✅** high-offset with a **PROGRAMMABLE frame** (`bd_program_frame` sets it at INIT via odd-port frame-config; capability demo). Single 64KB frame modeled at D000; movement proven on hardware (D000→DC00). Dual-bank + >128pg = open follow-ups. See [`re/everex-ev159.md`](re/everex-ev159.md). |
 | AST Rampage/2 | 2 MB | 4.0 | `BUS8` | likely `EMIT_AST_RAMPAGE` | docs/real-iron gated |
 | ATD 1083 | 2 MB | 4.0 | `BUS8` | `EMIT_CONSECUTIVE` (TBD) | docs/real-iron gated |
 | Boca BOCARAMXT | 2 MB | — | `BUS8` | TBD | docs/real-iron gated |

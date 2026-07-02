@@ -148,8 +148,11 @@ int main(int argc, char **argv)
     if      (!strcmp(which, "aboveboard")) bd = &board_above_board_plus;
     else if (!strcmp(which, "ems5150"))    bd = &board_ems5150t;
     else if (!strcmp(which, "ev165a"))     bd = &board_everex_ev165a;
+    else if (!strcmp(which, "ev159"))      bd = &board_everex_ev159;
     else if (!strcmp(which, "ast"))        bd = &board_ast_rampage286;
     else                                   bd = &board_lotech_2mb;
+
+    bd_program_frame(bd);   /* prog_frame boards (EV-159): place the frame first */
 
     if (argc > 2 && !strcmp(argv[2], "frags")) {
         /* On-target twin of the host golden tests (docs/JIT_FRAGMENTS.md):

@@ -81,6 +81,24 @@ int main(void)
     check("EV-165A (same base, E000) -> rejected",        bd_probe(&board_everex_ev165a) == 0);
     check("bd_detect(0) at 0x258/C000 -> Above Board 8",  bd_detect(0) == &board_above_board_plus8);
 
+    /* --- programmable page frame (EV-159): bd_program_frame places the frame ---
+     * The board powers on with its frame at C400; the EV-159 descriptor targets
+     * D000, and bd_program_frame (run inside its probe) drives the odd-port
+     * frame-config to MOVE the frame there. */
+    cksim_reset();
+    cksim_board_install(0x0258, 1 /*high-offset*/, 4, 127);
+    cksim_board_set_frame(0xC400);                 /* power-on frame (frame_val 0) */
+    check("EV-159 programs frame off C400 -> D000 -> hit", bd_probe(&board_everex_ev159) == 1);
+    check("  fixed-E000 descriptor still misses (frame is D000 now)",
+          bd_probe(&board_everex_ev165a) == 0);
+    check("  frame moved: fixed-C000 descriptor now misses too",
+          bd_probe(&board_above_board_plus8) == 0);
+
+    cksim_reset();
+    cksim_board_install(0x0258, 1, 4, 127);
+    cksim_board_set_frame(0xC400);
+    check("bd_detect(0) programmable board -> EV-159", bd_detect(0) == &board_everex_ev159);
+
     /* --- bd_detect: selects the present high-offset board --- */
     cksim_reset();
     cksim_board_install(0x0208, 1, 4, 127);

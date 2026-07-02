@@ -53,6 +53,11 @@ static unsigned char sim_bd_cell[512];
  * can distinguish same-base boards with different fixed frames (EV-165A E000 vs
  * Above Board Plus 8 C000). */
 static unsigned int  sim_bd_frameseg;
+/* EV-159 programmable-frame model: odd-port writes assemble a 3-bit frame_val
+ * (bit W = bit7 of the write to window W's odd port), and the frame RAM moves to
+ * 0xC400 + (frame_val<<10). bd_program_frame drives this; the sim then backs RAM
+ * at the newly-programmed segment. */
+static unsigned char sim_bd_frameval;
 
 /* Simulated Kingston/82C631 add-in board (EMIT_KINGSTON_C631 probe tests): base+0
  * status/regset, base+1 regset select, base+2 logical-register select, base+3/+4
@@ -132,6 +137,16 @@ void io_write_byte(unsigned int port, unsigned char val)
     else if (port == 0x92) sim_p92 = val;
     else if (port == 0x64) { sim_kbc_cmd = val; if (val == 0xD0) sim_kbc_rdpend = 1; }
     else if (port == 0x60) { if (sim_kbc_cmd == 0xD1) { sim_kbc_out = val; sim_kbc_cmd = 0; } }
+    /* EV-159 frame-config: odd port of window W carries bit7 of frame_val bit W. */
+    else if (sim_bd_active && sim_bd_hioff && (port & 1u) &&
+             ((port & 0x3FFEu) == sim_bd_base)) {
+        unsigned int w = port >> 14;
+        if (w < 3u) {
+            if (val & 0x80u) sim_bd_frameval |= (unsigned char)(1u << w);
+            else             sim_bd_frameval &= (unsigned char)(~(1u << w) & 0xFFu);
+            sim_bd_frameseg = 0xC400u + ((unsigned int)sim_bd_frameval << 10);
+        }
+    }
     else {
         int vp;
         if (sim_bd_decode(port, &vp)) {
@@ -169,6 +184,7 @@ void cksim_board_install(unsigned int base, int high_offset,
     sim_bd_maxpage = max_page;
     sim_bd_installed = (max_page + 1u > 512u) ? 512u : (max_page + 1u);  /* full by default */
     sim_bd_frameseg  = 0;         /* legacy own-all until a test pins a frame */
+    sim_bd_frameval  = 0;         /* EV-159 frame-config latch */
     for (i = 0; i < 8; i++) { sim_bd_page[i] = 0; sim_bd_en[i] = 0; }
     for (i = 0; i < 512; i++) sim_bd_cell[i] = 0xFF;
     sim_kbd_active = 0;            /* mutually exclusive with the Kingston sim */
