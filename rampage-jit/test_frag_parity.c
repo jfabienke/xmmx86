@@ -84,6 +84,10 @@ int main(void)
      * frame the emulator backs (E000 vs C000), which the OUT sequence never encodes. */
     gold_map  ("ev165a map golden",         &board_everex_ev165a,    g_aboveboard_map,    sizeof g_aboveboard_map);
     gold_unmap("ev165a unmap golden",       &board_everex_ev165a,    g_aboveboard_unmap,  sizeof g_aboveboard_unmap);
+    /* EV-159's map hot-path is plain high-offset at base 0x258 too (frame programming
+     * is a separate INIT-only step, not part of the per-map primitive). */
+    gold_map  ("ev159 map golden",          &board_everex_ev159,     g_aboveboard_map,    sizeof g_aboveboard_map);
+    gold_unmap("ev159 unmap golden",        &board_everex_ev159,     g_aboveboard_unmap,  sizeof g_aboveboard_unmap);
     gold_map  ("ems5150 map golden",        &board_ems5150t,         g_ems5150_map,       sizeof g_ems5150_map);
     gold_unmap("ems5150 unmap golden",      &board_ems5150t,         g_ems5150_unmap,     sizeof g_ems5150_unmap);
     gold_map  ("kingston map golden",       &board_kingston_ktm16at, g_kingston_map,      sizeof g_kingston_map);

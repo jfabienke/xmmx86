@@ -140,6 +140,37 @@ const board_descriptor_t board_everex_ev165a = {
     1,                 /* readable (page reg returns page|enable)  */
     8,                 /* bus_width: 8-bit PC/XT card              */
     BUS8               /* slot_compat: native 8-bit                */
+    /* prog_frame zero-fills to 0: fixed frame */
+};
+
+/* Everex EV-159 RAM 3000 Deluxe: 8/16-bit EMS card. 86Box `ev159`
+ * (ISAMEM_EV159_CARD, always-compiled). High-offset page registers like the
+ * EV-165A, but its page FRAME is PROGRAMMED at INIT rather than hardwired -- the
+ * capability this board demonstrates. The ODD port of each window
+ * (base+(W<<14)+1) carries one bit (bit7) of a 3-bit frame_val, and
+ * frame_seg = 0xC400 + (frame_val<<10) -- reachable frames C400..E000 in 16KB
+ * steps (isamem.c frame-address table @~404). bd_program_frame() writes that
+ * sequence at INIT (it fires ONCE, so it is an INIT-time C helper, not a JIT
+ * primitive); the hot map path stays plain EMIT_HIGH_OFFSET. We model the primary
+ * 64KB frame at D000 (the board's bank-0 power-on default). The frame-config regs
+ * are WRITE-ONLY (isamem ems_in returns 0xFF for odd ports), so the board is
+ * disambiguated from the same-base EV-165A/Above Board purely by frame-backing.
+ * Dual-bank (a second frame at E000) + >128-page capacity are OPEN FOLLOW-UPS.
+ * See docs/re/everex-ev159.md. */
+const board_descriptor_t board_everex_ev159 = {
+    "Everex EV-159 RAM 3000", EMIT_HIGH_OFFSET,
+    0x0258,            /* io_base (default; base2 0x268 = the second bank)   */
+    0xD000,            /* frame_seg: PROGRAMMED here at INIT (bank-0 default) */
+    4,                 /* window_count (64KB frame)                          */
+    127,               /* max_page (7-bit high-offset page; one frame = 2MB) */
+    0,                 /* page_bias                                          */
+    0x80,              /* attr_byte = enable bit                             */
+    0x00,              /* unmap_value                                        */
+    COMMIT_NONE, 0,
+    1,                 /* readable (page reg reads back; frame regs are W/O) */
+    8,                 /* bus_width: the 8-bit XT config we validate         */
+    BUS16_FALLBACK,    /* slot_compat: width-configurable, 8-bit fallback    */
+    1                  /* prog_frame: set frame_seg at INIT (the capability) */
 };
 
 /* Kingston KTM-16AT ("ATaboard!"): 16-bit ISA/AT RAM board for 286/386SX, up to

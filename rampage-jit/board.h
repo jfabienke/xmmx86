@@ -55,6 +55,11 @@ typedef struct board_descriptor {
                                      /* only -- mapping regs are 8-bit either way. */
                                      /* The 8-vs-16 pair is the standing test gate.*/
     unsigned char     slot_compat;   /* slot_compat_t: 8-bit-slot eligibility      */
+    unsigned char     prog_frame;    /* 1 = the page frame is PROGRAMMED at INIT via */
+                                     /* the odd-port frame-config scheme (Everex     */
+                                     /* EV-159), not hardwired. bd_program_frame()   */
+                                     /* sets frame_seg before the frame is used.     */
+                                     /* 0 (default/zero-fill) = fixed frame.         */
 } board_descriptor_t;
 
 /* Filled descriptors (board.c) */
@@ -74,6 +79,17 @@ extern const board_descriptor_t board_ems5150t;
  * always-compiled). High-offset, fixed E000 frame, base 0x258 -- an ems5150 twin,
  * end-to-end validatable on the glabios harness. See docs/re/everex-ev165a.md. */
 extern const board_descriptor_t board_everex_ev165a;
+
+/* Everex EV-159 RAM 3000: 8/16-bit EMS card 86Box emulates (`ev159`,
+ * always-compiled). High-offset, but its frame is PROGRAMMED at INIT via the
+ * odd-port frame-config scheme (bd_program_frame); we model bank-0 at D000. See
+ * docs/re/everex-ev159.md. */
+extern const board_descriptor_t board_everex_ev159;
+
+/* Program a prog_frame board's page frame at INIT (Everex EV-159 odd-port scheme).
+ * A no-op for fixed-frame boards. Idempotent; INIT-only (the frame is a hardware
+ * latch that persists after the detect code is reclaimed). */
+void bd_program_frame(const board_descriptor_t *bd);
 
 /* Kingston KTM-16AT ("ATaboard!"): 16-bit AT board, CHIPS P82C631 EMS controller,
  * hardware LIM EMS 4.0 on 286/386SX. Register model fully RE'd from KTCEMM.SYS as the
