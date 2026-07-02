@@ -154,6 +154,11 @@ void          cksim_kingston_install(unsigned int base);
 void          cksim_kingston_clear(void);
 /* Install/remove a simulated C&T 82C631 chipset EMS mapper (bd_chipset_enable tests). */
 void          cksim_ct_neat_install(int present);
+/* Install/remove a simulated Headland HT12/HT18 chipset EMS mapper (bd_probe_headland;
+ * EMIT_INDEX_DATA). data_base=0x1EC, frame_seg pins the frame, base_slot = window-0 slot. */
+void          cksim_headland_install(unsigned int data_base, unsigned int frame_seg,
+                                     unsigned int base_slot);
+void          cksim_headland_clear(void);
 #endif
 
 #endif /* CK_HAL_H */

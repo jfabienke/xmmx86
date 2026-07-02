@@ -231,6 +231,31 @@ int main(void)
     cksim_ct_neat_install(1);
     check("bd_detect(1) finds C&T chipset EMS",          bd_detect(1) == &board_ct_neat);
 
+    /* === Headland HT12/HT18 chipset EMS (EMIT_INDEX_DATA): CRI enable + MAR/data map === */
+
+    /* present at 0x1EC / frame D000: bd_probe_headland runs the CRI enable, maps
+     * window-0 slot 28, and round-trips a signature through the frame. */
+    cksim_reset();
+    cksim_headland_install(0x01EC, 0xD000, 28u);
+    check("Headland present -> probe hit",               bd_probe(&board_headland_ht18) == 1);
+
+    /* absent -> frame open bus, no hit */
+    cksim_headland_clear();
+    check("no Headland -> probe miss",                   bd_probe(&board_headland_ht18) == 0);
+
+    /* a default (non-Headland) machine must NOT false-detect */
+    cksim_reset();
+    check("no chipset -> Headland probe miss",           bd_probe(&board_headland_ht18) == 0);
+
+    /* BUS16_FALLBACK: eligible on both tier 0 and tier 1 (byte/word I/O window) */
+    check("Headland eligible on tier 0 (BUS16_FALLBACK)",bd_slot_eligible(&board_headland_ht18, 0) == 1);
+
+    /* bd_detect on a 286: selects the Headland chipset EMS when present (last in table,
+     * disjoint 0x1EC-0x1EF ports -> no earlier family false-matches) */
+    cksim_reset();
+    cksim_headland_install(0x01EC, 0xD000, 28u);
+    check("bd_detect(1) finds Headland chipset EMS",     bd_detect(1) == &board_headland_ht18);
+
     printf("\nresult: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
