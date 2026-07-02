@@ -88,6 +88,27 @@ int main(void)
     cs->cache_set(1);
     chk("cache_set(1) sets reg 0x14 bit0", (cksim_get_reg(0x14) & 0x01) != 0);
 
+    /* real shadow/UMB (D0000 = region 4): 0x48 bit2 = ROM D off (per-32K), 0x49
+     * bit2 = writable, 0x4B bit4 = enable D0000 shadow. */
+    chk("shadow_set(4,RW) == HAL_OK", cs->shadow_set(4, SHADOW_RW) == HAL_OK);
+    chk("  0x48 bit2 clear (ROM D disabled)", (cksim_get_reg(0x48) & 0x04) == 0);
+    chk("  0x49 bit2 clear (writable)",       (cksim_get_reg(0x49) & 0x04) == 0);
+    chk("  0x4B bit4 set (D0000 enabled)",    (cksim_get_reg(0x4B) & 0x10) != 0);
+    chk("shadow_get(4) == SHADOW_RW", cs->shadow_get(4) == SHADOW_RW);
+    cs->shadow_set(4, SHADOW_RO);
+    chk("RO -> 0x49 bit2 set (write-protect)", (cksim_get_reg(0x49) & 0x04) != 0);
+    chk("shadow_get(4) == SHADOW_RO", cs->shadow_get(4) == SHADOW_RO);
+    cs->shadow_set(4, SHADOW_DISABLED);
+    chk("DISABLED -> 0x4B bit4 clear",         (cksim_get_reg(0x4B) & 0x10) == 0);
+    chk("DISABLED -> 0x48 bit2 set (ROM back)", (cksim_get_reg(0x48) & 0x04) != 0);
+    chk("shadow_get(4) == SHADOW_DISABLED", cs->shadow_get(4) == SHADOW_DISABLED);
+    /* E0000 = region 8 -> the other shadow-enable register 0x4C, bit0 */
+    chk("shadow_set(8,RW) uses 0x4C bit0",
+        cs->shadow_set(8, SHADOW_RW) == HAL_OK && (cksim_get_reg(0x4C) & 0x01) != 0);
+    chk("shadow_get(8) == SHADOW_RW", cs->shadow_get(8) == SHADOW_RW);
+    chk("shadow_set(16) out of range -> PARAM", cs->shadow_set(16, SHADOW_RW) == HAL_ERR_PARAM);
+    chk("SCAT reports 16 shadow regions", cs->shadow_regions == 16);
+
     /* ---- VLSI VL82C311 (0xBx) vs VL82C100 (0xAx) via reg 0xFF ---- */
     printf("\n[VLSI]\n");
     cksim_reset(); cksim_set_reg(0xFF, 0xB5);

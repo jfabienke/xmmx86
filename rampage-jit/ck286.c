@@ -3,9 +3,10 @@
  *
  * Only the chipsets that run on an 80286: C&T CS8221 (NEAT), C&T 82C235 (SCAT),
  * Headland HT12/HT101/HT102, VLSI VL82C100/VL82C311. Detection, A20 control,
- * chipset cache enable, and the documented register layout are kept verbatim;
- * shadow ops remain info-only stubs here (the documented shadow-register
- * locations are noted for the future shadow_set write side).
+ * chipset cache enable, and the documented register layout are kept verbatim.
+ * NEAT and SCAT have REAL shadow/UMB ops (shadow_set drives their shadow-RAM
+ * enable registers to present R/W UMBs); the remaining chipsets keep info-only
+ * shadow stubs (documented register locations noted for a future write side).
  *
  * All use the legacy 0x22/0x23 index/data ports.
  *============================================================================*/
@@ -194,11 +195,41 @@ const chipset_ops_t ops_ct_neat = {
 };
 
 /*============================================================================
- * C&T 82C235 (SCAT) - 286.  ID 0x11 at reg 0x17; cache enable reg 0x14 bit0.
+ * C&T 82C235 (SCAT) / 82C836 (SCATsx) - 286/386SX.  ID 0x11 at reg 0x17;
+ * cache enable reg 0x14 bit0.
+ *
+ * Shadow/ROM control (verified: 82C836 datasheet + 86Box scat.c) - the SCAT
+ * family splits what NEAT packs into RB1 across three ICR registers, all via
+ * the 0x22/0x23 index/data pair:
+ *   0x48 SCAT_ROM_ENABLE     : per-32K ROMCS enable, C0000-FFFFF
+ *                              (bit0=C0000..bit7=F8000; 1 = ROM asserted).
+ *   0x49 SCAT_RAM_WRITE_PROT : per-32K write-protect [INFERRED same layout as
+ *                              0x48; scat.c doesn't model it, datasheet §UMB
+ *                              says leave 0 for a R/W UMB, 1 for an RO shadow].
+ *   0x4B SCAT_SHEN_CD        : per-16K shadow ENABLE, C0000-DFFFF
+ *                              (bit0=C0000..bit7=DC000).
+ *   0x4C SCAT_SHEN_EF        : per-16K shadow ENABLE, E0000-FFFFF
+ *                              (bit0=E0000..bit7=FC000).
+ * (0x4A shadow-enables A0000-BFFFF = video, excluded from UMB regions.)
+ * => 16 controllable 16K blocks span C0000-FFFFF (regions 0..15), the same
+ * region convention as NEAT.  scat.c's shadow_state_update makes a block RAM
+ * when its shadow-enable bit is set; for a contention-free UMB the ROM bit must
+ * be CLEARED (opposite polarity to NEAT's RB1, where the bit is SET to disable
+ * ROM) - matching the datasheet's "ICR 48H bit stays 0" UMB sequence.
+ *
+ * Prerequisite (assumed set by BIOS, not touched here): SCAT_DRAM_CONFIGURATION
+ * (0x4D) low nibble must be >= 4 or scat.c force-disables shadow - a block that
+ * fails to become RAM is caught by mm_claim_umb's write/read-back VERIFY.
  *============================================================================*/
 
 #define CT_CACHE_REG        0x14
 #define CT_CACHE_ENABLE     0x01
+
+#define SCAT_ROM_ENABLE     0x48    /* per-32K ROMCS enable, C0000-FFFFF (1=ROM on) */
+#define SCAT_RAM_WP         0x49    /* per-32K write-protect [INFERRED] (1=RO)      */
+#define SCAT_SHEN_CD        0x4B    /* per-16K shadow enable, C0000-DFFFF           */
+#define SCAT_SHEN_EF        0x4C    /* per-16K shadow enable, E0000-FFFFF           */
+#define SCAT_SHADOW_REGIONS 16      /* 16K blocks across C0000-FFFFF (region 0=C0000) */
 
 static int ct_cache_get(void)
 {
@@ -220,15 +251,81 @@ static int ct_scat_probe(void)
     return (legacy_read_default(0x17) == 0x11) ? 1 : 0;
 }
 
+/* Map a 16K region (0 = C0000, 4 = D0000, 8 = E0000, 12 = F0000) to its 0x48
+ * ROM-enable bit + 0x49 write-protect bit (both per-32K = region>>1) and its
+ * 0x4B/0x4C shadow-enable register + bit (per-16K). */
+static void scat_shadow_bits(int region, int *rom_bit, int *wp_bit,
+                             unsigned char *en_reg, int *en_bit)
+{
+    *rom_bit = region >> 1;                 /* 0x48: 2 regions (32K) share a bit  */
+    *wp_bit  = region >> 1;                 /* 0x49: same granularity [INFERRED]  */
+    if (region < 8) { *en_reg = SCAT_SHEN_CD; *en_bit = region;     }  /* C0000-DFFFF */
+    else            { *en_reg = SCAT_SHEN_EF; *en_bit = region - 8; }  /* E0000-FFFFF */
+}
+
+static int scat_shadow_set(int region, int mode)
+{
+    int rom_bit, wp_bit, en_bit;
+    unsigned char en_reg, rom, wp, en;
+
+    if (region < 0 || region >= SCAT_SHADOW_REGIONS) return HAL_ERR_PARAM;
+    scat_shadow_bits(region, &rom_bit, &wp_bit, &en_reg, &en_bit);
+
+    rom = legacy_read_default(SCAT_ROM_ENABLE);   /* read-modify-write: keep    */
+    wp  = legacy_read_default(SCAT_RAM_WP);        /* other blocks' bits intact  */
+    en  = legacy_read_default(en_reg);
+
+    switch (mode) {
+    case SHADOW_DISABLED:                          /* ROM visible again */
+        rom |= (unsigned char)(1 << rom_bit);      /* ROMCS asserted (1) */
+        en  &= (unsigned char)~(1 << en_bit);      /* shadow disabled    */
+        break;
+    case SHADOW_RO:                                /* read-only RAM copy */
+        rom &= (unsigned char)~(1 << rom_bit);     /* ROM off (0) -> no contention */
+        wp  |= (unsigned char)(1 << wp_bit);       /* write-protect (1)  */
+        en  |= (unsigned char)(1 << en_bit);       /* shadow enabled     */
+        break;
+    case SHADOW_RW:                                /* read-write UMB */
+        rom &= (unsigned char)~(1 << rom_bit);     /* ROM off (0)        */
+        wp  &= (unsigned char)~(1 << wp_bit);      /* writable (0)       */
+        en  |= (unsigned char)(1 << en_bit);       /* shadow enabled     */
+        break;
+    default:
+        return HAL_ERR_PARAM;
+    }
+
+    legacy_write_default(SCAT_ROM_ENABLE, rom);
+    legacy_write_default(SCAT_RAM_WP, wp);
+    legacy_write_default(en_reg, en);
+    return HAL_OK;
+}
+
+static int scat_shadow_get(int region)
+{
+    int rom_bit, wp_bit, en_bit;
+    unsigned char en_reg, wp, en;
+
+    if (region < 0 || region >= SCAT_SHADOW_REGIONS) return HAL_ERR_PARAM;
+    scat_shadow_bits(region, &rom_bit, &wp_bit, &en_reg, &en_bit);
+
+    wp = legacy_read_default(SCAT_RAM_WP);
+    en = legacy_read_default(en_reg);
+
+    /* scat.c: a shadow-enabled block is internal RAM (our set always clears the
+     * ROM bit with it, so there is no ROM/RAM contention state to disambiguate). */
+    if (!(en & (1 << en_bit))) return SHADOW_DISABLED;
+    return (wp & (1 << wp_bit)) ? SHADOW_RO : SHADOW_RW;
+}
+
 const chipset_ops_t ops_ct_scat = {
     "C&T 82C235 (SCAT)", "C&T", "C", 55,
     ct_scat_probe,
     ct_cache_get, ct_cache_set, generic_invd_flush, 0,
     0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
-    0, hal_stub_unsupported_i, hal_stub_unsupported_ii,
-    generic_port92_a20_get, generic_port92_a20_set,
+    SCAT_SHADOW_REGIONS, scat_shadow_get, scat_shadow_set,  /* real shadow/UMB! */
+    generic_port92_a20_get, generic_port92_a20_set,         /* SCAT: fast A20 via port 92 */
     32, 0x00, legacy_reg_read, legacy_reg_write,
-    0, LEGACY_INDEX_PORT, LEGACY_DATA_PORT
+    0, LEGACY_INDEX_PORT, LEGACY_DATA_PORT                  /* controllable now */
 };
 
 /*============================================================================
