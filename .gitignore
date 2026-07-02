@@ -2,12 +2,21 @@
 .DS_Store
 
 # Third-party AST SuperPak distribution (not ours; bulky, copyrighted).
-# The single REMM driver under study lives in remm-analysis/ and is tracked.
 AST SuperPak software - Version 6/
 
 # Vendor driver binaries pulled for reverse-engineering (copyrighted; not ours).
-# The RE findings live in docs/EMS_BOARD_CATALOG.md + board.c (tracked).
+# CAPTURE RULE: binaries stay OUT of git; the RE FINDINGS are tracked in
+# rampage-jit/docs/re/<board>.md + docs/EMS_BOARD_CATALOG.md + board.c, and the
+# r2 scripts / *.txt disasm dumps in the <vendor>-analysis/ working dirs.
 artifacts/
+
+# Copyrighted vendor archives pulled for RE (proprietary; the *.SYS inside are
+# already ignored globally below, but the archives themselves need a rule).
+*.zip
+*.ZIP
+# ...except Lo-tech's LTEMM, which is BSD-3-Clause PUBLISHED SOURCE (© 1988
+# Alex Tsourikov) — legitimately redistributable, so it stays tracked.
+!lotech-analysis/LTEMM-r01.zip
 
 # DOS build artifacts (Open Watcom / NASM)
 *.obj
