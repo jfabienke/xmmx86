@@ -80,18 +80,22 @@ print("  %s: %d reloc entries, %d engine bytes" % (os.environ["OUT"], cnt, len(b
 }
 
 build_tier() {  # $1=tier  $2=C source list (space)  $3=link objs (comma)  $4=xmmeng extra-defs
-  T="$1"
-  # CACHE=1 compiles the minimal RAM-board caching hook into the tier-1/2 engine
-  # (gated XMM_CACHE): the resident seam that drives the board-conditional caching
-  # blob. Building with and without CACHE measures its board-less resident cost.
+  # $VAR (env): "" = plain engine; "x" = board-flavored (-dXMM_CACHE): the engine-
+  # side seam that drives the board-conditional caching blob (board pool, spill,
+  # dispatch, seed driver). CACHE builds carry BOTH flavors per tier 1/2 and the
+  # stub composes the right one at INIT from the board-detect result -- the board
+  # axis of tier-tailoring: a board-less machine never loads the seam (the JIT
+  # principle), a board machine never lacks it.
+  T="$1"; V="${VAR:-}"
   XC=""
-  if [ -n "$CACHE" ] && [ "$T" -ge 1 ]; then XC="-dXMM_CACHE"; fi
-  for c in $2; do wcc $CFLAGS -dXMM_TIER=$T $XC -fo=$c.t$T.obj $c.c; done
-  nasm -f obj -dXMM_TIER=$T $XC $4 xmmeng.asm -o xmmeng.t$T.obj
-  link_eng eng_t$T.bin    ""              "op map=eng_t$T.map" "$3"
-  link_eng eng_t${T}a.bin "OFFSET=0x800"  ""                   "$3"
-  link_eng eng_t${T}b.bin "OFFSET=0x1000" ""                   "$3"
-  derive_reloc eng_t$T.bin eng_t${T}a.bin eng_t${T}b.bin reloc_t$T.bin
+  [ "$V" = "x" ] && XC="-dXMM_CACHE"
+  OBJ3=$(echo "$3" | sed "s/\.t$T\.obj/.t$T$V.obj/g")
+  for c in $2; do wcc $CFLAGS -dXMM_TIER=$T $XC -fo=$c.t$T$V.obj $c.c; done
+  nasm -f obj -dXMM_TIER=$T $XC $4 xmmeng.asm -o xmmeng.t$T$V.obj
+  link_eng eng_t$T$V.bin    ""              "op map=eng_t$T$V.map" "$OBJ3"
+  link_eng eng_t$T${V}a.bin "OFFSET=0x800"  ""                     "$OBJ3"
+  link_eng eng_t$T${V}b.bin "OFFSET=0x1000" ""                     "$OBJ3"
+  derive_reloc eng_t$T$V.bin eng_t$T${V}a.bin eng_t$T${V}b.bin reloc_t$T$V.bin
 }
 
 # EMS provider (LIM 4.0) is tier-0-only and opt-in: `EMS=1 ./build_loadhigh.sh`.
@@ -119,6 +123,20 @@ build_tier 2 \
   "xms_core xms_a20 xms_hma xms_emb xms_umb ext_mem gxfer mm_provider ck_io" \
   "xmmeng.t2.obj,xms_core.t2.obj,xms_a20.t2.obj,xms_hma.t2.obj,xms_emb.t2.obj,xms_umb.t2.obj,ext_mem.t2.obj,gxfer.t2.obj,unreal.obj,ckcpu.obj,ckhigh.obj,mm_provider.t2.obj,ck_io.t2.obj" \
   ""
+
+# CACHE=1: ALSO build the board-flavored tier-1/2 engines (the x-variants).
+# The stub carries both flavors and composes by (CPU x board-detect) at INIT.
+if [ -n "$CACHE" ]; then
+  echo "== tier 1x/2x (board-flavored engines: +board pool/spill/dispatch/seed) =="
+  VAR=x build_tier 1 \
+    "xms_core xms_a20 xms_hma xms_emb xms_umb ext_mem gxfer xms_loadall mm_provider ck_io" \
+    "xmmeng.t1.obj,xms_core.t1.obj,xms_a20.t1.obj,xms_hma.t1.obj,xms_emb.t1.obj,xms_umb.t1.obj,ext_mem.t1.obj,gxfer.t1.obj,xms_loadall.t1.obj,loadall.obj,ckcpu.obj,ckhigh.obj,mm_provider.t1.obj,ck_io.t1.obj" \
+    ""
+  VAR=x build_tier 2 \
+    "xms_core xms_a20 xms_hma xms_emb xms_umb ext_mem gxfer mm_provider ck_io" \
+    "xmmeng.t2.obj,xms_core.t2.obj,xms_a20.t2.obj,xms_hma.t2.obj,xms_emb.t2.obj,xms_umb.t2.obj,ext_mem.t2.obj,gxfer.t2.obj,unreal.obj,ckcpu.obj,ckhigh.obj,mm_provider.t2.obj,ck_io.t2.obj" \
+    ""
+fi
 
 # --- the separate tier-0 EMS blob (EMS=1): its own base-0 blob + reloc table,
 #     placed by the stub only when a board is found (else reclaimed). ems_head
@@ -196,6 +214,12 @@ E0=0x$(grep -i '^DGROUP' eng_t0.map | awk '{print $3}')
 E1=0x$(grep -i '^DGROUP' eng_t1.map | awk '{print $3}')
 E2=0x$(grep -i '^DGROUP' eng_t2.map | awk '{print $3}')
 echo "ENG_END: tier0=$E0  tier1=$E1  tier2=$E2"
+if [ -n "$CACHE" ]; then
+  E1X=0x$(grep -i '^DGROUP' eng_t1x.map | awk '{print $3}')
+  E2X=0x$(grep -i '^DGROUP' eng_t2x.map | awk '{print $3}')
+  echo "ENG_END (board-flavored): tier1x=$E1X  tier2x=$E2X"
+  CACHE_STUB="$CACHE_STUB -dENG_END1X=$E1X -dENG_END2X=$E2X"
+fi
 
 # assemble + link the low stub (incbin eng_t{0,1,2}.bin + reloc_t{0,1,2}.bin)
 HIGH=""                                   # load-high is AUTO since the #73 promotion
@@ -209,5 +233,6 @@ echo "built xmmx86.sys ($(wc -c < xmmx86.sys) bytes)  high=auto${EMS:+  EMS=on}"
 # tidy the per-tier intermediates (keep the maps + reloc/bin for inspection;
 # keep eng_ems.bin + reloc_ems.bin -- the stub incbin's them)
 rm -f *.t0.obj *.t1.obj *.t2.obj eng_t0a.bin eng_t0b.bin eng_t1a.bin eng_t1b.bin eng_t2a.bin eng_t2b.bin
+rm -f *.t1x.obj *.t2x.obj eng_t1xa.bin eng_t1xb.bin eng_t2xa.bin eng_t2xb.bin
 rm -f *.ems.obj eng_emsa.bin eng_emsb.bin
 rm -f *.cache.obj eng_cachea.bin eng_cacheb.bin
