@@ -1,0 +1,60 @@
+# XMMx86 Capability Matrix — vendor/model × what the driver handles
+
+_Last updated: 2026-07-02 15:57 CEST · Status: MAINTAINED (update on every board add)_
+
+The single consolidated view of **which boards XMMx86 drives and how**. Rows are
+vendor/models; columns are the driver's capabilities for each. Derived from the
+`board.c` descriptors + the per-board RE records in [`re/`](re/README.md) + the
+86Box validation runs. For the period buyer's-guide survey of ~45 candidate
+boards (mostly un-modeled), see [`EMS_BOARD_CATALOG.md`](EMS_BOARD_CATALOG.md);
+for how to add a board, [`ADD_A_BOARD.md`](ADD_A_BOARD.md).
+
+## Legend
+
+- **Emitter** — the bank-switch primitive family (`board.h` `emitter_family_t`).
+- **Tier** — 0 = 8088/8086 (board-EMS provider); 1/2 = 286/386+ (board can back XMS, §Phase 4).
+- **Frame** — `fixed@SEG` hardwired · `prog` programmed at INIT (`bd_program_frame`) · `absolute` map-anywhere (no fixed frame).
+- **Detect** — how auto-detection recognizes it: `round-trip` (readable page reg) · `+frame` (frame-backing disambiguation) · `kingston` (dedicated 3-port probe) · `n/a` (not auto-probed).
+- **Validation** — `86Box ✅` end-to-end on an emulated card · `host` host-model/golden-vector only · `86Box ⚠️` emulator models a different variant.
+
+## Boards modeled in `board.c`
+
+| Vendor / Model | Emitter | Bus / Tier | EMS | Frame | Win / max-pg | Detect | Validation |
+|---|---|---|---|---|---|---|---|
+| Micro Mainframe **EMS-5150T** | `HIGH_OFFSET` | 8 / t0 | 4.0¹ | `fixed@D000` | 4 / 127 | round-trip +frame | **86Box `ems5150` ✅** |
+| Everex **Maxi Magic EV-165A** | `HIGH_OFFSET` | 8 / t0 | 4.0¹ | `fixed@E000` | 4 / 127 | round-trip +frame | **86Box `ev165a` ✅** |
+| Everex **EV-159 RAM 3000** | `HIGH_OFFSET` +`prog_frame` | 8/16 / t0 | 4.0¹ | **`prog`** (→D000) | 4 / 127² | round-trip +frame | **86Box `ev159` ✅** (single-frame) |
+| Lo-tech **2MB EMS** | `CONSECUTIVE` | 8 / t0 | 3.2 | `fixed@E000` | 4 / 127 | write-only³ | **86Box `lotechems` ✅** + BSD source |
+| **PicoMEM** (EMS mode) | `CONSECUTIVE` | 8 / t0 | 3.2 | `fixed@E000` | 4 / 255 | round-trip +frame | host |
+| Intel **Above Board Plus** | `HIGH_OFFSET` | 16 / t1-2 | 4.0 | `fixed@C000` | 4 / 127 | round-trip +frame | **86Box `iab` ✅** |
+| Intel **Above Board Plus 8** | `HIGH_OFFSET` | 8 / t0 | 4.0 | `fixed@C000` | 4 / 127 | round-trip +frame | host (8-bit twin) |
+| AST **RAMpage 286** | `AST_RAMPAGE` | 16 / t1-2 | 4.0 | `absolute` | 64 / 511 | n/a⁴ | host (golden); **86Box `rampage` ⚠️** (XT variant) |
+| Kingston **KTM-16AT** (82C631) | `KINGSTON_C631` | 16 / t1-2 | 4.0 | `fixed@E000` | 4 / 1023 | kingston | host (RE'd from KTCEMM.SYS) |
+
+¹ Advertises 4.0; the level auto-drops to lean 3.2 on a board with <1 MB populated (LTEMM-style reclaim), and `/EMS32` forces it. ² 7-bit page reg caps one frame at 128 pages / 2 MB; the board's 3 MB needs its 2nd bank (open follow-up). `bd_count_pages` measures actual installed pages. ³ Lo-tech's registers don't read back → not round-trip-probed; a memory-based probe is a follow-up. ⁴ AST's map-anywhere family isn't round-trip-probed; golden-vector verification stands, live cross-check needs real 286 hardware.
+
+## In flight (RE campaign)
+
+| Vendor / Model | Emitter | Status |
+|---|---|---|
+| C&T **NEAT / 82C631** chipset EMS | `EMIT_INDEX_DATA` (`OUT 22h/23h`) | **Phase 3** — declared, being RE'd from the `KTCEMM.SYS` native chipset path (motherboard-chipset EMS, a new *class*) |
+| **BocaRAM/XT**, **AST RAMpage/XT** | `HIGH_OFFSET` | **Phase 4** — validatable 86Box cards; BocaRAM resolves a consecutive-vs-high-offset doc discrepancy; RAMpage/XT closes the AST `86Box ⚠️` gap |
+
+## Cross-cutting capabilities (apply across boards, not per-model)
+
+| Capability | What it does | Scope | Validation |
+|---|---|---|---|
+| **EMS provider** (tier-0) | LIM EMS 4.0 subset over any modeled bank-switched board on an 8088/8086 | any t0 board | 86Box ✅ (ems5150/ev165a/ev159) |
+| **Board-backed XMS** (Phase 4) | Serve XMS handles out of a bank-switched EMS board; fast-first spill; Lock-migrate | any bank-switched board on 286+ | 86Box ✅ (ems5150 rigs) |
+| **Load-high board-UMA pin** (#73) | Pin board pages into the frame windows as writable UMA and relocate the engine HIGH (416 B conventional) | tier-1/2 CACHE build | 86Box ✅ (ems5150) |
+| **`/EMSHIGH`** (tier-0) | Pin the top board page into window 3 and relocate the whole EMS driver into it (464 B conventional) | tier-0 EMS build | 86Box ✅ (ems5150) |
+| **`/EMS32`** | Force lean EMS 3.2 residency (reclaim the 4.0 tail) | any t0 EMS board | 86Box ✅ |
+| **Frame-aware detection** | Disambiguate same-base boards by which frame their RAM backs | all round-trip boards | 86Box ✅ (ev165a vs Above Board) |
+| **Programmable frame** | Set a board's frame location at INIT (`bd_program_frame`) | `prog_frame` boards (EV-159) | 86Box ✅ (D000→DC00 movement) |
+
+## Maintenance
+
+Update this file whenever a board is added (per `ADD_A_BOARD.md`) or a validation tier
+changes. The board rows mirror the `board.c` descriptors + `board_detect.c` table; the
+Validation column reflects the last 86Box run (record the postcard evidence in the board's
+`re/<board>.md` §8). Keep the emitter/frame/detect columns in sync with the descriptor.

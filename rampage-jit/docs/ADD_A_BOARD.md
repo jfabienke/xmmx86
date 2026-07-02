@@ -68,4 +68,5 @@ re-record them in COMPACTION_HANDOFF §6.1a.)
 `./host_test.sh` all suites "0 failed"; `./build_loadhigh.sh` → default 21400 B / `a69c3c98d5f5b2b0`;
 `boardmap <board> frags` hex == host goldens; for an emulated card, EMS smoke on the matching 86Box
 profile (`[POST80]` frame + pool + `EB AA EC 55` read-back). Then fill `docs/re/<board>.md`, add the
-`EMS_BOARD_CATALOG.md` status row, and commit.
+`EMS_BOARD_CATALOG.md` status row, **add a row to [`CAPABILITY_MATRIX.md`](CAPABILITY_MATRIX.md)**
+(vendor × capability, with the validation tier), and commit.

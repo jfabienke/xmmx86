@@ -2,7 +2,12 @@
 
 _Status: **REFERENCE.** A catalog of the ISA expanded-memory boards XMMx86's
 board layer targets, classified for the tier-0 EMS provider (#78) board-
-recognition work. Last updated: 2026-07-02 12:16 CEST._
+recognition work. Last updated: 2026-07-02 15:57 CEST._
+
+> **For the at-a-glance "what does XMMx86 drive, and how" view**, see
+> [`CAPABILITY_MATRIX.md`](CAPABILITY_MATRIX.md) (vendor/model × capability, with
+> validation tiers). This catalog is the wider period survey; the matrix is the
+> supported-board summary.
 
 > **Cross-project synergy (2026-07-02).** The sibling `3com-pktdrv` packet driver
 > plans an XMS-DMA extension (its `docs/09-xms-dma-ext.md`) whose 286 path requires
