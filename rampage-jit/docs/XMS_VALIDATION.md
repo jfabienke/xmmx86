@@ -337,6 +337,20 @@ as DRAM, or a chipset the driver programs to enable free shadow — then promote
 load-high from opt-in to auto-detect. See the QEMM386 RE (`qemm386/re/`) for the
 reference classifier architecture (priority-predicate type map).
 
+**Demo harness READY; only the rig is missing (2026-07-02).** The emulated path is
+now exhausted: 86Box v6.0 `isamem.c` (read in full) has **no device that maps plain
+writable RAM into D000–EFFF at boot** — every isamem card sends its RAM to
+conventional backfill and/or extended, holds the 384K UMA slice as a *disabled*
+remap mapping, and exposes UMA only as bank-switched EMS frames. Prepared and
+verified pieces: `xmshigh.exe` (residency verdict via the stub-header `eng_entry`
+far ptr at `stub_seg:001Ah` — the 4310h entry segment is NOT a high indicator, the
+stub stays low by design; exit 0 iff HIGH), and the **LOADHIGH+CACHE build**
+(`LHTRACE=1 CACHE=1 ./build_loadhigh.sh LOADHIGH`, 33,056 B) proven on the ami286
+board profile: boots clean, `uma_find`→0, LOW fallback, xmshigh reports LOW, full
+Phase-4 XMS suite passes. Unblock condition, precisely: any rig where a write/read
+probe of a paragraph in D000–E000 succeeds at DEVICE= INIT — then run
+`XMSHIGH` (expect HIGH + exit 0) and `XMSTST` (expect all-pass) from the same boot.
+
 **Init-code disposal — verified open, not pursued (2026-06-23).** The engine
 inits *lazily* (first XMS call), so its `_ITEXT` (the `xms_*_init` functions,
 ~483 B) and the stub's INIT code (`do_init`/`uma_find` + reloc table, ~892 B) stay
