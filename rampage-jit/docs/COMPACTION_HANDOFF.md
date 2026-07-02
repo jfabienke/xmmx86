@@ -196,9 +196,13 @@ export INCLUDE="$WATCOM/h"                             # REQUIRED — else wcc E
   the #73 auto-detect promotion — load-high is now compiled into EVERY build, runtime
   LOW fallback): 21400 B, sha256 prefix `a69c3c98d5f5b2b0`.** (Pre-promotion baseline
   was 20706 B / `ENG_END tier2=0x2cda`.)
-- `CACHE=1 ./build_loadhigh.sh` → CACHE target: `ENG_END_CACHE=0x108c`, blob 4882 B,
-  33684 B (auto-high pins board pages as UMA — `cache_uma_pin`, window law W2/W3;
-  re-based 2026-07-02 at the JIT-fragment adoption + bd_page_repatch).
+- `CACHE=1 ./build_loadhigh.sh` → CACHE target: **50880 B, FIVE engines** (t0, t1, t1x,
+  t2, t2x — the board axis of tier-tailoring, 2026-07-02: the stub runs the blob's
+  I/O-only DETECT in-image before `select_tier` and composes plain vs board-flavored,
+  so a board-less machine never carries the ~4 KB engine-side board seam). Plain
+  tier ENG_ENDs = the default build's (0x2c5c/0x2cda); board-flavored
+  `tier1x=0x3c40 tier2x=0x3cbe`; blob `ENG_END_CACHE=0x108c`, FULL 4882 B. Auto-high
+  pins board pages as UMA (`cache_uma_pin`, window law W2/W3).
 - `EMS=1 ./build_loadhigh.sh` → EMS target: 33652 B (`EMS_32=0x21e6`, `EMS_40=0x28cd`,
   FULL 11196; re-based at the fragment adoption). The `LOADHIGH` arg is a no-op
   (accepted for compatibility); `LHTRACE=1` env still gates the stub trace.

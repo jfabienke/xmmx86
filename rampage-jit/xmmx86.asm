@@ -136,6 +136,8 @@ cache_cur_base dw 0                      ; current base of the in-image blob rel
                                          ; UMA-pin pre-pass relocates the image for blob_cache and
                                          ; runs it in place, so relocation must be delta-composable
 pin_pool_v     dw 0                      ; #73: pool page count when board UMA was pinned (0 = none)
+board_flag     db 0                      ; board axis: 1 = INIT detect found a board -> x-variant
+                                         ; engine selected, blob placed, CACHE_PARA reserved
 CACHE_OFF_SEED   equ 0                   ; caching blob entry offsets (cache_head.asm ABI)
 CACHE_OFF_DETECT equ 3
 CACHE_OFF_UMAPIN equ 11                  ; INIT: detect + pin board top pages as UMA (#73)
@@ -334,6 +336,10 @@ cache_present:
         mov     byte [cs:cache_kept], 0
         cmp     byte [cs:cur_tier], 1
         jb      .done                   ; caching is tier 1/2 only
+        cmp     byte [cs:board_flag], 0
+        je      .done                   ; board axis: plain engine selected -- no
+                                        ; blob, and NO header pokes (the plain
+                                        ; engine has no boot_cache fields at 8..13)
         ; caching blob base = engine base + engine extent (r_engend; sel_engend is
         ; clobbered by the engine copy-down by now)
         mov     ax, [cs:eng_entry]
@@ -481,7 +487,39 @@ do_init:
 %ifdef NEED_BLOBINIT
         mov     [cs:cur_tier], al       ; remember tier; ems_present/cache_present gate on it
 %endif
-        call    select_tier             ; fill sel_* from AL
+%ifdef CACHE
+        ; --- board axis of tier-tailoring: run the caching blob's I/O-only
+        ;     DETECT in place in the load image BEFORE selecting the engine, so
+        ;     a board-less machine composes the PLAIN tier engine and never
+        ;     carries the engine-side board seam (the JIT principle: don't load
+        ;     modules this machine doesn't need). Same in-image delta-reloc
+        ;     technique as the #73 UMA-pin pre-pass; the detect is idempotent
+        ;     pure port I/O, safe at DEVICE INIT (#64/#66). ---
+        cmp     al, 1
+        jb      .noselb                 ; tier 0: caching never applies
+        push    ax
+        mov     ax, blob_cache
+        mov     [cs:cache_base_off], ax
+        call    cache_reloc_words       ; rebase the in-image blob (delta-tracked)
+        mov     ax, blob_cache + CACHE_OFF_DETECT
+        mov     [cs:cache_det_ptr], ax
+        mov     ax, cs
+        mov     [cs:cache_det_ptr+2], ax
+        push    ds
+        push    es
+        mov     al, [cs:cur_tier]
+        cbw                             ; AL = tier for the detect thunk
+        call    far [cs:cache_det_ptr]
+        pop     es
+        pop     ds
+        test    ax, ax
+        jz      .nodetb
+        mov     byte [cs:board_flag], 1
+.nodetb:
+        pop     ax                      ; AL = tier again for select_tier
+.noselb:
+%endif
+        call    select_tier             ; fill sel_* from (AL x board_flag)
 %ifdef NEED_BLOBINIT
         ; Stash the engine extent in RESIDENT _TEXT now, while sel_engend (in _ITEXT)
         ; is still intact. The copy-down + *_reloc_copy overwrite _ITEXT, so the
@@ -517,9 +555,11 @@ do_init:
         ;     safe. Returns DX:AX = (pool_pages << 16) | claim_seg, 0 = no pin.
         cmp     byte [cs:cur_tier], 1
         jb      .nopin                  ; caching (and pinning) is tier 1/2 only
+        cmp     byte [cs:board_flag], 0
+        je      .nopin                  ; no board (INIT detect): nothing to pin
         mov     ax, blob_cache
         mov     [cs:cache_base_off], ax
-        call    cache_reloc_words       ; rebase the in-image blob for blob_cache
+        call    cache_reloc_words       ; delta-tracked (already based: no-op)
         mov     ax, blob_cache + CACHE_OFF_UMAPIN
         mov     [cs:cache_det_ptr], ax
         mov     ax, cs
@@ -546,6 +586,8 @@ do_init:
 %ifdef CACHE
         cmp     byte [cs:cur_tier], 1
         jb      .cpdone
+        cmp     byte [cs:board_flag], 0
+        je      .cpdone                 ; no board: no blob will be placed
         add     ax, CACHE_PARA          ; reserve UMB room for the caching blob (tier 1/2)
 .cpdone:
 %endif
@@ -691,6 +733,10 @@ select_tier:
         cmp     al, 1
         je      .s1
         ; tier 2 (386+)
+%ifdef CACHE
+        cmp     byte [cs:board_flag], 0  ; board axis: x-variant iff a board
+        jne     .s2x                     ; answered the INIT detect
+%endif
         mov     word [cs:sel_blob],    blob2
         mov     word [cs:sel_size],    blob2_end - blob2
         mov     word [cs:sel_reloc],   reloc2
@@ -698,13 +744,36 @@ select_tier:
         mov     word [cs:sel_engend],  ENG_END2
         mov     word [cs:sel_engpara], (ENG_END2 + 15) / 16
         ret
-.s1:    mov     word [cs:sel_blob],    blob1
+%ifdef CACHE
+.s2x:   mov     word [cs:sel_blob],    blob2x
+        mov     word [cs:sel_size],    blob2x_end - blob2x
+        mov     word [cs:sel_reloc],   reloc2x
+        mov     word [cs:sel_rcount],  (reloc2x_end - reloc2x) / 2
+        mov     word [cs:sel_engend],  ENG_END2X
+        mov     word [cs:sel_engpara], (ENG_END2X + 15) / 16
+        ret
+%endif
+.s1:
+%ifdef CACHE
+        cmp     byte [cs:board_flag], 0
+        jne     .s1x
+%endif
+        mov     word [cs:sel_blob],    blob1
         mov     word [cs:sel_size],    blob1_end - blob1
         mov     word [cs:sel_reloc],   reloc1
         mov     word [cs:sel_rcount],  (reloc1_end - reloc1) / 2
         mov     word [cs:sel_engend],  ENG_END1
         mov     word [cs:sel_engpara], (ENG_END1 + 15) / 16
         ret
+%ifdef CACHE
+.s1x:   mov     word [cs:sel_blob],    blob1x
+        mov     word [cs:sel_size],    blob1x_end - blob1x
+        mov     word [cs:sel_reloc],   reloc1x
+        mov     word [cs:sel_rcount],  (reloc1x_end - reloc1x) / 2
+        mov     word [cs:sel_engend],  ENG_END1X
+        mov     word [cs:sel_engpara], (ENG_END1X + 15) / 16
+        ret
+%endif
 .s0:    mov     word [cs:sel_blob],    blob0
         mov     word [cs:sel_size],    blob0_end - blob0
         mov     word [cs:sel_reloc],   reloc0
@@ -1063,6 +1132,25 @@ blob1_end:
         align   2
 blob2:  incbin  "eng_t2.bin"
 blob2_end:
+
+%ifdef CACHE
+;--- board-flavored tier-1/2 engines (the board axis of tier-tailoring): the
+;    stub composes plain vs x-variant from the INIT board-detect result, so a
+;    board-less machine never carries the engine-side board seam (~4 KB) and a
+;    board machine gets it -- the JIT principle applied to the second axis. ---
+        align   2
+reloc1x: incbin "reloc_t1x.bin"
+reloc1x_end:
+        align   2
+reloc2x: incbin "reloc_t2x.bin"
+reloc2x_end:
+        align   2
+blob1x: incbin  "eng_t1x.bin"
+blob1x_end:
+        align   2
+blob2x: incbin  "eng_t2x.bin"
+blob2x_end:
+%endif
 %ifdef EMS
 ;--- the separate tier-0 EMS blob + reloc table (init-only; placed only when a
 ;    board is found, else reclaimed with the rest of _ITEXT) ---

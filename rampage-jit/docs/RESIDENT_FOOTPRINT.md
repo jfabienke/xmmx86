@@ -1,9 +1,21 @@
 # Resident footprint matrix — conventional bytes by build × tier × placement
 
-_Last updated: 2026-07-02 12:40 CEST · baselines of the JIT-fragment builds
-(default 21400 B / sha a69c3c98d5f5b2b0; CACHE 33684; EMS 33652) · commit lineage
-`20ed892`. Measured cells via FreeDOS/MS-DOS `MEM /C` on 86Box; static cells from
+_Last updated: 2026-07-02 13:01 CEST · baselines: default 21400 B / sha
+a69c3c98d5f5b2b0; CACHE 50880 (five engines — see the board axis below); EMS
+33652. Measured cells via FreeDOS/MS-DOS `MEM /C` on 86Box; static cells from
 the build's `ENG_END` prints + each stub's `_TEXT` size (wlink map)._
+
+> **Board axis of tier-tailoring (2026-07-02, after review):** the CACHE build's
+> boardless row originally measured 15,840 B because the engine-side board seam
+> (~4 KB of spill/dispatch/pool/seed code woven into xms_emb) rode the tier
+> engine regardless of board presence — a violation of the project's JIT
+> principle (never keep modules this machine doesn't need). Fixed: the CACHE
+> build now carries FIVE engine images (t0, t1, t1x, t2, t2x — plain tiers are
+> byte-identical to the default build's), the stub runs the blob's I/O-only
+> board DETECT in-image *before* engine selection, and composes plain vs
+> board-flavored accordingly. File size +17 K (INIT-reclaimed); boardless
+> resident **15,840 → 11,776 B measured**, ~240 B above the default build (the
+> stub's own board-decision machinery — the honest minimum).
 
 ## How to read this
 
@@ -28,8 +40,9 @@ full-4.0 10,731 (0x29EB).
 | default | 286 (t1) | 11,514 → **MEM 11,536 ✓** | 158 |
 | default | 386+ (t2) | 11,640 *(static)* | 158 |
 | CACHE | 8088 (t0)¹ | 4,540 *(static)* | 386 |
-| CACHE | 286, no board | 15,810 → **MEM 15,840 ✓** | — (nothing to claim) |
-| CACHE | 286, board | 20,692 *(hypothetical: pin failed, blob kept low)* | 386 → **MEM 416 ✓** |
+| CACHE | 286, no board | ~~15,840~~ → **MEM 11,776 ✓** *(board axis: plain t1 composed)* | — (nothing to claim) |
+| CACHE | 286, board | 20,692 *(hypothetical: pin failed, x-blob kept low)* | 386 → **MEM 416 ✓** *(re-verified post-axis)* |
+| CACHE | 386+, no board | 11,902 *(static: plain t2)* | — |
 | CACHE | 386+, board | 20,818 *(same hypothetical)* | 386 |
 | EMS | 8088, no board | 4,564 *(static; blob reclaimed)* | 410 |
 | EMS | 8088, board (4.0) | 15,295 → **MEM 15,312 ✓** | 410² |
