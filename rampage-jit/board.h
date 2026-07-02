@@ -127,6 +127,15 @@ extern const board_descriptor_t board_kingston_ktm16at;
  * Host-golden only (no 86Box 82C631 mapper model). See docs/re/ct-neat-82c631.md. */
 extern const board_descriptor_t board_ct_neat;
 
+/* Headland HT12/HT18 chipset EMS -- the FIRST real EMIT_INDEX_DATA family (the C&T
+ * 82C631 above uses index/data only for config; its runtime map is a Kingston window).
+ * The Headland runtime page-map IS index/data: OUT 0x1EE,slot (MAR select) / OUT
+ * 0x1EC,mr (map-register word, bit9=enable). io_base models the data port (0x1EC);
+ * MAR = base+2; the CRI config/enable pair is base+1/base+3 (cr[0] bit1 = EMS-enable,
+ * set once at INIT). RE'd from 86Box headland.c + HT12MM.SYS and PROVEN end-to-end on
+ * the emulated chipset (docs/re/headland-ht12.md §8). See docs/re/headland-ht12.md. */
+extern const board_descriptor_t board_headland_ht18;
+
 /* Detect + program + enable a chipset_enable board (C&T 82C631) via 0x22/0x23 at INIT.
  * Returns 1 if the chipset was found and its EMS window programmed+enabled at
  * bd->io_base / bd->frame_seg, 0 if absent (probe restores reg 0x6D, programs nothing).

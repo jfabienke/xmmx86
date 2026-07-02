@@ -50,6 +50,8 @@ FRAGS = [
     ("ast4.asm",  "AST4",  [("map_port", IMM16, S16[0]), ("winsel", IMM8, S8[0]),
                             ("attr", IMM8, S8[1]), ("base_port", IMM16, S16[1]),
                             ("pagereg", IMM16, S16[2]), ("commit_port", IMM16, S16[3])]),
+    ("idx2.asm",  "IDX2",  [("mar_port", IMM16, S16[0]), ("mar_val", IMM8, S8[0]),
+                            ("data_port", IMM16, S16[1]), ("page_val", IMM16, S16[2])]),
 ]
 
 # ROLES: (role_name, shape, [value-id per slot, matching the shape's slot order]).
@@ -65,6 +67,8 @@ ROLES = [
     ("R_UNMAP_CONSEC_COMMIT", "OUT1C", ["VID_PORT_CONSEC",  "VID_VAL_UNMAP", "VID_PORT_COMMIT"]),
     ("R_UNMAP_HIGHOFF",       "OUT1",  ["VID_PORT_HIGHOFF", "VID_VAL_UNMAP"]),
     ("R_UNMAP_KINGSTON",      "KING3", ["VID_PORT_KSEL", "VID_KWIN", "VID_CONST_FF", "VID_CONST_03"]),
+    ("R_MAP_INDEXDATA",       "IDX2",  ["VID_PORT_HL_MAR", "VID_HL_MARVAL", "VID_PORT_HL_DATA", "VID_HL_PAGE"]),
+    ("R_UNMAP_INDEXDATA",     "IDX2",  ["VID_PORT_HL_MAR", "VID_HL_MARVAL", "VID_PORT_HL_DATA", "VID_HL_UNMAP"]),
 ]
 
 MAX_SLOTS = 6

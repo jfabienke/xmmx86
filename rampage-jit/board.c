@@ -21,7 +21,8 @@ enum {
     VID_PORT_KSEL, VID_KWIN, VID_KPAGE_LO, VID_KPAGE_HI,
     VID_CONST_FF, VID_CONST_03,
     VID_PORT_ASTMAP, VID_AST_WINSEL, VID_AST_ATTR,
-    VID_PORT_ASTBASE, VID_AST_PAGEREG, VID_PORT_ASTCOMMIT
+    VID_PORT_ASTBASE, VID_AST_PAGEREG, VID_PORT_ASTCOMMIT,
+    VID_PORT_HL_MAR, VID_HL_MARVAL, VID_PORT_HL_DATA, VID_HL_PAGE, VID_HL_UNMAP
 };
 #include "build/board_frags.h"
 
@@ -292,6 +293,62 @@ const board_descriptor_t board_ct_neat = {
     1                  /* chipset_enable: run the 0x22/0x23 detect+program+enable     */
 };
 
+/* Headland HT12/HT18 chipset EMS -- the FIRST real EMIT_INDEX_DATA family. RE'd from
+ * 86Box src/chipset/headland.c (+ HT12MM.SYS) and PROVEN end-to-end on the emulated
+ * chipset (docs/re/headland-ht12.md §8: quadt286 poke, FF->A5/5A->FF). Unlike the C&T
+ * 82C631 (whose 0x22/0x23 index/data is a config protocol, runtime map = Kingston
+ * window), the Headland runtime page-map IS a genuine index/data primitive:
+ *   OUT 0x1EE, slot   -- MAR selects one of 64 page-map registers (base+2, byte)
+ *   OUT 0x1EC, mr     -- map-register word (base, 16-bit): bit9 enable + page/bank
+ * We model io_base as the DATA port (0x1EC); the MAR is base+2 (0x1EE); the CRI
+ * config/enable pair is base+1/base+3 (0x1ED/0x1EF: cr[0] bit1 = global EMS-enable,
+ * done ONCE at INIT, not on the map hot path). Frame D000 -> page-register slots 28..31.
+ * max_page 63 = the 64 extended-memory pages (0x100000..0x1FC000) our mr encoding
+ * addresses via banks 2/3. Runtime map = EMIT_INDEX_DATA; the INIT CRI enable is a
+ * separate seam (see bd_headland_enable, board_detect.c). BUS16_FALLBACK: a 286 chipset,
+ * but the map ports are byte/word I/O. See docs/re/headland-ht12.md. */
+const board_descriptor_t board_headland_ht18 = {
+    "Headland HT12/HT18 chipset EMS", EMIT_INDEX_DATA,
+    0x01EC,            /* io_base = DATA port; MAR = base+2 (0x1EE); CRI = base+1/+3   */
+    0xD000,            /* frame_seg (EMS frame -> page-register slots 28..31)          */
+    4,                 /* window_count (64KB frame)                                    */
+    63,                /* max_page (64 extended-RAM pages, 0x100000..0x1FC000)          */
+    0,                 /* page_bias                                                    */
+    0x00,              /* attr_byte (enable lives in the mr word, not a val OR)         */
+    0x00,              /* unmap_value (unused; unmap writes the full mr=0 word)         */
+    COMMIT_NONE, 0,    /* no per-map commit (the 2 OUTs take effect immediately)        */
+    1,                 /* readable (MAR + mr read back at 0x1EE/0x1EC)                  */
+    16,                /* bus_width: 286 chipset                                       */
+    BUS16_FALLBACK,    /* slot_compat: chipset EMS, byte/word I/O window                */
+    0,                 /* prog_frame: fixed (D000)                                      */
+    0                  /* chipset_enable: 0 (Headland CRI enable is bd_headland_enable, */
+                       /*                 NOT the C&T 0x22/0x23 protocol)              */
+};
+
+/* Headland: the UMA page-frame segment -> its base page-register slot (0..63).
+ * hl_ems_update maps slot `s` to linear (s+16)<<14, +0x20000 for s>=24 (the
+ * 0xC0000-up UMA band). Invert that: a D000 frame -> base slot 28 (windows
+ * 28..31 = 0xD0000..0xDC000). Frames must lie in the EMS-mappable range (86Box
+ * headland.c passes 0xE0000-0xFFFFF through unmapped), so we model D000. */
+static unsigned int headland_base_slot(unsigned int frame_seg)
+{
+    unsigned long lin = (unsigned long)frame_seg << 4;
+    if (lin >= 0xC0000UL)
+        return (unsigned int)(((lin - 0x20000UL) >> 14) - 16u);
+    return (unsigned int)((lin >> 14) - 16u);
+}
+
+/* Headland map-register (mr) word for a logical board page: bit9 (0x200) = the
+ * per-page enable; bits8/7 = bank select (we force banks 2/3 = bank_base
+ * 0x100000/0x180000, i.e. extended RAM, never conventional bank 0); bits4..0 =
+ * 16 KB page within the bank. So page P -> physical 0x100000 + P*0x4000, giving
+ * 64 contiguous extended-memory pages. Verified against the headland_emspoke
+ * proof (P=1 -> mr low byte 0x01, phys 0x104000). */
+static unsigned int headland_mr(unsigned int page)
+{
+    return 0x0300u | (page & 0x1Fu) | ((page & 0x20u) << 2);
+}
+
 /*--- Fragment synthesizer ----------------------------------------------------*
  * The one engine behind every family's map/unmap primitive: copy the role's
  * byte template, then compute each slot's value from (descriptor, window,
@@ -335,6 +392,11 @@ static size_t frag_synthesize(int role, const board_descriptor_t *bd,
         case VID_AST_PAGEREG:    v = RAMPAGE_PAGE_REG(page);                      break;
         case VID_PORT_ASTCOMMIT: v = bd->io_base | RAMPAGE_BANK_ENABLE
                                                  | RAMPAGE_COMMIT_OFF;            break;
+        case VID_PORT_HL_MAR:    v = bd->io_base + 2u;   /* Headland MAR 0x1EE */ break;
+        case VID_HL_MARVAL:      v = headland_base_slot(bd->frame_seg) + window;  break;
+        case VID_PORT_HL_DATA:   v = bd->io_base;        /* Headland data 0x1EC*/ break;
+        case VID_HL_PAGE:        v = headland_mr(page);                          break;
+        case VID_HL_UNMAP:       v = 0x0000u;   /* mr=0 -> bit9 clear, disabled */ break;
         default:                 return 0;
         }
         buf[sh->slots[i].off] = (unsigned char)(v & 0xFFu);
@@ -369,8 +431,10 @@ size_t bd_synthesize_map(const board_descriptor_t *bd, unsigned char *buf,
         return frag_synthesize(R_MAP_HIGHOFF, bd, window, page, buf);
     case EMIT_KINGSTON_C631:
         return frag_synthesize(R_MAP_KINGSTON, bd, window, page, buf);
+    case EMIT_INDEX_DATA:
+        return frag_synthesize(R_MAP_INDEXDATA, bd, window, page, buf);
     default:
-        return 0;   /* EMIT_INDEX_DATA not yet implemented */
+        return 0;
     }
 }
 
@@ -444,6 +508,7 @@ int bd_page_repatch(const board_descriptor_t *bd, unsigned char *buf,
                                         ? R_MAP_CONSEC_COMMIT : R_MAP_CONSEC; break;
     case EMIT_HIGH_OFFSET:   role = R_MAP_HIGHOFF;  break;
     case EMIT_KINGSTON_C631: role = R_MAP_KINGSTON; break;
+    case EMIT_INDEX_DATA:    role = R_MAP_INDEXDATA; break;
     default:                 return 0;
     }
 
@@ -456,6 +521,7 @@ int bd_page_repatch(const board_descriptor_t *bd, unsigned char *buf,
         case VID_KPAGE_LO:     v = page & 0xFFu;                           break;
         case VID_KPAGE_HI:     v = (page >> 8) & 0x83u;                    break;
         case VID_AST_PAGEREG:  v = RAMPAGE_PAGE_REG(page);                 break;
+        case VID_HL_PAGE:      v = headland_mr(page);                      break;
         default:               continue;             /* not a page slot */
         }
         buf[sh->slots[i].off] = (unsigned char)(v & 0xFFu);
@@ -473,6 +539,8 @@ size_t bd_synthesize_unmap(const board_descriptor_t *bd, unsigned char *buf,
     switch (bd->emitter) {
     case EMIT_KINGSTON_C631:                         /* 3-write base+2/+3/+4 unmap */
         return frag_synthesize(R_UNMAP_KINGSTON, bd, window, 0, buf);
+    case EMIT_INDEX_DATA:                            /* MAR select + mr=0 (bit9 clear) */
+        return frag_synthesize(R_UNMAP_INDEXDATA, bd, window, 0, buf);
     case EMIT_CONSECUTIVE:
         return frag_synthesize(bd->commit == COMMIT_PER_MAP
                                    ? R_UNMAP_CONSEC_COMMIT : R_UNMAP_CONSEC,
@@ -480,8 +548,7 @@ size_t bd_synthesize_unmap(const board_descriptor_t *bd, unsigned char *buf,
     case EMIT_HIGH_OFFSET:
         return frag_synthesize(R_UNMAP_HIGHOFF, bd, window, 0, buf);
     default:
-        return 0;   /* AST / index-data: not emitted here (AST disables via
-                     * its control bank, never a unmap_value write) */
+        return 0;   /* AST: not emitted here (disables via its control bank) */
     }
 }
 
@@ -519,7 +586,8 @@ int bd_window_for_seg(const board_descriptor_t *bd, unsigned int seg)
         return (int)(seg >> 10);
     case EMIT_CONSECUTIVE:
     case EMIT_HIGH_OFFSET:
-    case EMIT_KINGSTON_C631: {                        /* all map a UMA frame    */
+    case EMIT_KINGSTON_C631:
+    case EMIT_INDEX_DATA: {                           /* all map a UMA frame    */
         unsigned int w;
         if (seg < bd->frame_seg) return -1;
         w = (seg - bd->frame_seg) / 0x400u;          /* 16 KB = 0x400 paragraphs */
