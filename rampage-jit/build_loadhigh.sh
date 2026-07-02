@@ -16,8 +16,13 @@
 # linking at three bases and recording every word that shifts with the base.
 #
 # Usage:
-#   ./build_loadhigh.sh            -> default (low: relocate+copy-down, run low)
-#   ./build_loadhigh.sh LOADHIGH   -> opt-in (verify+claim a UMB, load high)
+#   ./build_loadhigh.sh            -> default. Load-high is AUTO (#73 promotion,
+#                                     2026-07-02): the stub always probes for
+#                                     claimable UMA (D000..E000, 55AA-skip,
+#                                     /EXCLUDE= honored; CACHE builds also pin
+#                                     board pages as UMA) and relocates high when
+#                                     it verifies, falling back LOW otherwise.
+#   ./build_loadhigh.sh LOADHIGH   -> accepted for compatibility; now a no-op.
 #
 # Requires Open Watcom (wcc/wlink) + NASM on PATH and $WATCOM set.
 # ============================================================================
@@ -186,14 +191,13 @@ E2=0x$(grep -i '^DGROUP' eng_t2.map | awk '{print $3}')
 echo "ENG_END: tier0=$E0  tier1=$E1  tier2=$E2"
 
 # assemble + link the low stub (incbin eng_t{0,1,2}.bin + reloc_t{0,1,2}.bin)
-HIGH=""
-[ "$1" = "LOADHIGH" ] && HIGH="-dLOADHIGH"
+HIGH=""                                   # load-high is AUTO since the #73 promotion
 [ -n "$LHTRACE" ] && HIGH="$HIGH -dLHTRACE"
 [ -n "$NASMEXTRA" ] && HIGH="$HIGH $NASMEXTRA"
 nasm -f obj -dENG_END0=$E0 -dENG_END1=$E1 -dENG_END2=$E2 $EMS_STUB $CACHE_STUB $HIGH xmmx86.asm -o xmmx86.obj
 wlink op quiet ORDER CLNAME CODE CLNAME ITEXT format raw bin name xmmx86.sys file xmmx86.obj
 
-echo "built xmmx86.sys ($(wc -c < xmmx86.sys) bytes)  mode=${1:-LOW}${EMS:+  EMS=on}"
+echo "built xmmx86.sys ($(wc -c < xmmx86.sys) bytes)  high=auto${EMS:+  EMS=on}"
 
 # tidy the per-tier intermediates (keep the maps + reloc/bin for inspection;
 # keep eng_ems.bin + reloc_ems.bin -- the stub incbin's them)

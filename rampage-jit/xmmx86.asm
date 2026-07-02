@@ -476,9 +476,7 @@ finalize_low:
 init_base:
 
 do_init:
-%ifdef LOADHIGH
         call    parse_opts              ; /CLAIM= /EXCLUDE= /ADAPTER* /VERIFY (#72)
-%endif
         call    detect_tier             ; AL = 0 (8086) / 1 (286) / 2 (386+)
 %ifdef NEED_BLOBINIT
         mov     [cs:cur_tier], al       ; remember tier; ems_present/cache_present gate on it
@@ -503,7 +501,11 @@ do_init:
         out     0E9h, al
 %endif
 
-%ifdef LOADHIGH
+        ; Load-high is AUTO (#73 promotion, 2026-07-02): always probe for
+        ; claimable UMA and relocate high when it verifies; the jz .low below is
+        ; the safe fallback. The probe window is conservative (D000..E000,
+        ; 55AA-skip, /EXCLUDE= honored); opt out with /CLAIM=0-0 if a rig
+        ; misbehaves.
 %ifdef CACHE
         ; --- #73 board-backed UMA pre-pass: BEFORE uma_find, ask the caching blob
         ;     to mint writable UMA out of a detected board -- pin its top two pages
@@ -621,12 +623,11 @@ do_init:
         mov     word [es:bx+14], init_base
         mov     word [es:bx+16], cs
         ret
-%endif
 
 ;----------------------------------------------------------------------------
-; Low path (default, and the no-UMA fallback under -dLOADHIGH): relocate the
-; selected blob for the compact dest (init_base), hook INT 2Fh while _ITEXT is
-; intact, then jump to finalize_low (_TEXT) to copy it down + go resident.
+; Low path (the no-claimable-UMA fallback): relocate the selected blob for the
+; compact dest (init_base), hook INT 2Fh while _ITEXT is intact, then jump to
+; finalize_low (_TEXT) to copy it down + go resident.
 ;----------------------------------------------------------------------------
 .low:
         ; relocate the selected (base-0) blob IN PLACE for dest base = init_base
@@ -736,7 +737,6 @@ hook_2f:
         pop     ds
         ret
 
-%ifdef LOADHIGH
 ;----------------------------------------------------------------------------
 ; uma_find: scan UMA_LO..UMA_HI for [cs:eng_para] contiguous RAM paragraphs,
 ; verified by a write/read/restore probe. Returns AX = run-start segment (0 if
@@ -1043,7 +1043,6 @@ kw_exclude    db "EXCLUDE",0
 kw_adapterram db "ADAPTERRAM",0
 kw_adapterrom db "ADAPTERROM",0
 kw_verify     db "VERIFY",0
-%endif
 
 ;--- the per-tier base-0 engine blobs + reloc tables (init-only) ---
         align   2

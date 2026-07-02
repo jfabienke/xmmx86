@@ -361,9 +361,15 @@ Regressions: plain CACHE build behavior unchanged (pin inactive, 1952 KB); LOADH
 with no board falls back LOW cleanly. Boards that need the JIT map emitter
 (AST/Kingston: `bd_map_io` returns 0) simply don't pin, by design.
 
-Caveat for auto-detect promotion: this proves the mechanism on *emulated* hardware;
-the boot-time UMA write-probe + pin on unknown real adapters remains the risk the
-opt-in gate was guarding. Real-NEAT validation is still the gold standard.
+**AUTO-DETECT PROMOTED (user decision, 2026-07-02).** The `%ifdef LOADHIGH` gates are
+gone: every build now runs parse_opts + the board-UMA pre-pass (CACHE builds) +
+`uma_find`, relocating high when a claim verifies and falling back LOW otherwise
+(`jz .low`). Escape hatches: `/EXCLUDE=` windows, `/CLAIM=` override. New default
+baseline 21400 B (was 20706; +694 B all in reclaimed `_ITEXT`). Regression matrix
+green: default-no-board → LOW + fast suite; CACHE+board 0-ext → HIGH D800:0000,
+1920 KB, all-pass; CACHE+board+ext → HIGH + spill + Lock-migrate all-pass. The demo
+is emulated — the boot-time probe+pin on unknown REAL adapters is the residual risk;
+real-NEAT validation remains the gold standard, and `/EXCLUDE=` is the field remedy.
 
 **Init-code disposal — verified open, not pursued (2026-06-23).** The engine
 inits *lazily* (first XMS call), so its `_ITEXT` (the `xms_*_init` functions,
