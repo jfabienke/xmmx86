@@ -45,7 +45,7 @@
         extern xms_driver_init_         ; int  xms_driver_init(unsigned hmamin, unsigned nh)
         extern xms_umb_init_            ; int  xms_umb_init(const xms_umb_region_t*, int)  (#74)
 %ifdef XMM_CACHE
-        extern cache_drive_seed_        ; void cache_drive_seed(unsigned cache_seg)   (xms_emb.c)
+        extern cache_drive_seed_        ; void cache_drive_seed(unsigned seg, unsigned off, unsigned pin) (xms_emb.c)
         extern cache_peek_c_            ; unsigned int cache_peek_c(unsigned long)     (xms_emb.c)
         extern cache_poke_c_            ; void cache_poke_c(unsigned long, unsigned)   (xms_emb.c)
         extern cache_copy_c_            ; void cache_copy_c(void)  -- bulk g_xfer        (xms_emb.c)
@@ -75,6 +75,9 @@ boot_umb_para   dw 0                    ; offset 6: UMB region size in paragraph
 %ifdef XMM_CACHE
 boot_cache_seg  dw 0                    ; offset 8:  placed caching blob seg (0 = none)
 boot_cache_off  dw 0                    ; offset 10: placed caching blob base offset
+boot_pin_pool   dw 0                    ; offset 12: board-UMA pin (#73): pool page count when
+                                        ;            the stub pinned the board's top pages as
+                                        ;            its load-high claim (0 = no pin)
 %endif
 
 ;----------------------------------------------------------------------------
@@ -183,7 +186,8 @@ xms_entry:
         mov     word [cs:_cseam_copy_fp],   cache_copy_thunk_
         mov     [cs:_cseam_copy_fp+2],      cs
         mov     dx, [cs:boot_cache_off]
-        call    cache_drive_seed_       ; cache_drive_seed(seg /*AX*/, off /*DX*/)
+        mov     bx, [cs:boot_pin_pool]  ; #73: pinned-pool page count (0 = no pin)
+        call    cache_drive_seed_       ; cache_drive_seed(seg /*AX*/, off /*DX*/, pin /*BX*/)
 .nocache:
 %endif
 

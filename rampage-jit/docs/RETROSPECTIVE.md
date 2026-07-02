@@ -1,6 +1,6 @@
 # XMMx86 Project Retrospective
 
-_Last updated: 2026-07-02 03:55 CEST · covers 2026-06-19 → 2026-07-02 · branch `feat/ems-tier0`_
+_Last updated: 2026-07-02 09:38 CEST · covers 2026-06-19 → 2026-07-02 · branch `feat/ems-tier0`_
 
 ## 1. Scope of this retrospective
 
@@ -209,7 +209,13 @@ capture exists, the board itself is a persistent mailbox.**
    0-ext machine correctly spills to the board (QueryFree reports *free*, not capacity).
    Bonus: FreeCOM has been running its shell swap through the Phase-4 windowed Move on
    every 0-ext boot — incidental real-workload validation.
-2. Close #78 formally; run the #73 positive relocation demo.
+2. ~~Close #78 formally; run the #73 positive relocation demo~~ **Done 2026-07-02** —
+   #78 closed; the #73 demo ran ON THE EMULATOR after all, by minting the "rig" out of
+   the board itself: pin the board's top two pages into frame windows 2+3 at INIT as a
+   32 KB writable-UMA claim (the QRAM trick), then the existing HIGH path relocates the
+   engine into it. `xmshigh: HIGH — engine at D800:0000`; full suite green on both
+   profiles with the engine executing from board RAM. Auto-detect promotion is now a
+   *decision* (the boot-time probe+pin semantics on real adapters), not a blocker.
 3. Add COM1 postcards to the driver trace for emulator-blind ports.
 4. Plan a real-hardware validation pass (the single biggest credibility gap).
 5. Consider upstreaming a linear ISA RAM-board device model to 86Box — it would close the

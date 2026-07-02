@@ -337,19 +337,39 @@ as DRAM, or a chipset the driver programs to enable free shadow — then promote
 load-high from opt-in to auto-detect. See the QEMM386 RE (`qemm386/re/`) for the
 reference classifier architecture (priority-predicate type map).
 
-**Demo harness READY; only the rig is missing (2026-07-02).** The emulated path is
-now exhausted: 86Box v6.0 `isamem.c` (read in full) has **no device that maps plain
-writable RAM into D000–EFFF at boot** — every isamem card sends its RAM to
-conventional backfill and/or extended, holds the 384K UMA slice as a *disabled*
-remap mapping, and exposes UMA only as bank-switched EMS frames. Prepared and
-verified pieces: `xmshigh.exe` (residency verdict via the stub-header `eng_entry`
-far ptr at `stub_seg:001Ah` — the 4310h entry segment is NOT a high indicator, the
-stub stays low by design; exit 0 iff HIGH), and the **LOADHIGH+CACHE build**
-(`LHTRACE=1 CACHE=1 ./build_loadhigh.sh LOADHIGH`, 33,056 B) proven on the ami286
-board profile: boots clean, `uma_find`→0, LOW fallback, xmshigh reports LOW, full
-Phase-4 XMS suite passes. Unblock condition, precisely: any rig where a write/read
-probe of a paragraph in D000–E000 succeeds at DEVICE= INIT — then run
-`XMSHIGH` (expect HIGH + exit 0) and `XMSTST` (expect all-pass) from the same boot.
+**POSITIVE DEMO: PASSED 2026-07-02 — via board-backed UMA (the QRAM trick).** The
+"rig with free writable UMA" turned out to be mintable from the board itself: at
+INIT, BEFORE `uma_find`, the stub runs the caching blob's new `CACHE_OFF_UMAPIN`
+entry **in place in the load image** (delta-tracked relocation for base
+`blob_cache`, so the final placement re-bases the same words). It detects the
+board, counts pages (frame pokes, INIT-safe), **pins the top two pages into frame
+windows 2+3** (a 32 KB writable-UMA claim at `frame_seg+0x800`), and returns
+`(pool_pages<<16)|claim_seg`. `uma_find` then finds the claim naturally and the
+existing HIGH path relocates the engine into it. The pool count travels
+stub → engine boot header offset 12 (`boot_pin_pool`) → `cfg->pin_pool`, and SEED
+uses it verbatim — it must NOT re-run the count walk (window 0's alias would write
+signatures over the live engine). **Window discipline: windows 2+3 registers are
+never written post-pin; window 0 remains the exclusive property of the count walk
+and the Phase 4 windowed Move; window 1 stays free.**
+
+Demo results on 86Box ami286 + ems5150 (`LHTRACE=1 CACHE=1 ./build_loadhigh.sh
+LOADHIGH`): `xmshigh: HIGH — engine at D800:0000 (stub 0290 low)`; 0-ext profile
+QueryFree 1920 KB (128 − 2 pinned = 126 pages − FreeCOM's 96 K swap) with the full
+Phase-4 suite green; full-fat profile (+1 MB ext) QueryFree 2947 KB with mover-live,
+spill, and Lock-migrate all green **while the engine executes from board RAM**.
+Regressions: plain CACHE build behavior unchanged (pin inactive, 1952 KB); LOADHIGH
+with no board falls back LOW cleanly. Boards that need the JIT map emitter
+(AST/Kingston: `bd_map_io` returns 0) simply don't pin, by design.
+
+**AUTO-DETECT PROMOTED (user decision, 2026-07-02).** The `%ifdef LOADHIGH` gates are
+gone: every build now runs parse_opts + the board-UMA pre-pass (CACHE builds) +
+`uma_find`, relocating high when a claim verifies and falling back LOW otherwise
+(`jz .low`). Escape hatches: `/EXCLUDE=` windows, `/CLAIM=` override. New default
+baseline 21400 B (was 20706; +694 B all in reclaimed `_ITEXT`). Regression matrix
+green: default-no-board → LOW + fast suite; CACHE+board 0-ext → HIGH D800:0000,
+1920 KB, all-pass; CACHE+board+ext → HIGH + spill + Lock-migrate all-pass. The demo
+is emulated — the boot-time probe+pin on unknown REAL adapters is the residual risk;
+real-NEAT validation remains the gold standard, and `/EXCLUDE=` is the field remedy.
 
 **Init-code disposal — verified open, not pursued (2026-06-23).** The engine
 inits *lazily* (first XMS call), so its `_ITEXT` (the `xms_*_init` functions,
