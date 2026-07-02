@@ -27,6 +27,7 @@ To add a board to the *driver*, follow [`../ADD_A_BOARD.md`](../ADD_A_BOARD.md).
 | Intel Above Board Plus / Plus 8 (EMM.SYS) | `EMIT_HIGH_OFFSET` | [`../../../aboveboard-analysis/HARDWARE_INTERFACE_NOTES.md`](../../../aboveboard-analysis/HARDWARE_INTERFACE_NOTES.md) | 86Box `iab` ✅ |
 | Lo-tech 2MB EMS (LTEMM.ASM, BSD source) | `EMIT_CONSECUTIVE` | [`../../../lotech-analysis/LOTECH_ANALYSIS.md`](../../../lotech-analysis/LOTECH_ANALYSIS.md) | 86Box `lotechems` ✅ + source |
 | Kingston KTM-16AT / CHIPS 82C631 (KTCEMM.SYS) | `EMIT_KINGSTON_C631` | [`kingston-ktm16at.md`](kingston-ktm16at.md) | host-model; no emulator |
+| Everex Maxi Magic EV-165A (86Box model) | `EMIT_HIGH_OFFSET` | [`everex-ev165a.md`](everex-ev165a.md) | 86Box `ev165a` ✅ |
 
 New records land here as `docs/re/<vendor>-<board>.md`. Older per-driver working
 dirs (`remm-analysis/`, `aboveboard-analysis/`, `lotech-analysis/`) keep their

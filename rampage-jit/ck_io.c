@@ -47,6 +47,12 @@ static unsigned char sim_bd_en[8];
  * disabling the window when the page exceeds the configured size. */
 static unsigned int  sim_bd_installed;
 static unsigned char sim_bd_cell[512];
+/* Frame segment the board's RAM appears at (0 = legacy "own all frame reads", the
+ * default so existing tests are unchanged). When set, bd_mem_read/write back RAM
+ * only at this segment -- so the frame-backing probe (board_detect.c bd_frame_backed)
+ * can distinguish same-base boards with different fixed frames (EV-165A E000 vs
+ * Above Board Plus 8 C000). */
+static unsigned int  sim_bd_frameseg;
 
 /* Simulated Kingston/82C631 add-in board (EMIT_KINGSTON_C631 probe tests): base+0
  * status/regset, base+1 regset select, base+2 logical-register select, base+3/+4
@@ -162,6 +168,7 @@ void cksim_board_install(unsigned int base, int high_offset,
     sim_bd_windows = (windows > 8) ? 8 : windows;
     sim_bd_maxpage = max_page;
     sim_bd_installed = (max_page + 1u > 512u) ? 512u : (max_page + 1u);  /* full by default */
+    sim_bd_frameseg  = 0;         /* legacy own-all until a test pins a frame */
     for (i = 0; i < 8; i++) { sim_bd_page[i] = 0; sim_bd_en[i] = 0; }
     for (i = 0; i < 512; i++) sim_bd_cell[i] = 0xFF;
     sim_kbd_active = 0;            /* mutually exclusive with the Kingston sim */
@@ -187,6 +194,14 @@ void cksim_board_set_installed(unsigned int pages)
     sim_bd_installed = (pages > 512u) ? 512u : pages;
 }
 
+/* Pin the segment the board's frame RAM appears at, so the frame-backing probe
+ * can reject a same-base descriptor whose fixed frame is elsewhere. 0 restores the
+ * legacy "own all frame reads" behavior. */
+void cksim_board_set_frame(unsigned int seg)
+{
+    sim_bd_frameseg = seg;
+}
+
 /* Absolute memory access through the simulated board: window 0's currently
  * latched page selects a per-page signature cell when that page has RAM, else
  * open bus. The probe uses only window 0 / frame offset 0, so seg/off only need
@@ -194,8 +209,9 @@ void cksim_board_set_installed(unsigned int pages)
 unsigned char bd_mem_read(unsigned int seg, unsigned int off)
 {
     unsigned int pg;
-    (void)seg; (void)off;
+    (void)off;
     if (!sim_bd_active) return 0xFF;
+    if (sim_bd_frameseg && seg != sim_bd_frameseg) return 0xFF;  /* frame is elsewhere */
     pg = sim_bd_page[0];
     if (sim_bd_en[0] && pg < sim_bd_installed && pg < 512u) return sim_bd_cell[pg];
     return 0xFF;                                   /* no RAM behind this page */
@@ -203,8 +219,9 @@ unsigned char bd_mem_read(unsigned int seg, unsigned int off)
 void bd_mem_write(unsigned int seg, unsigned int off, unsigned char val)
 {
     unsigned int pg;
-    (void)seg; (void)off;
+    (void)off;
     if (!sim_bd_active) return;
+    if (sim_bd_frameseg && seg != sim_bd_frameseg) return;       /* frame is elsewhere */
     pg = sim_bd_page[0];
     if (sim_bd_en[0] && pg < sim_bd_installed && pg < 512u) sim_bd_cell[pg] = val;
 }

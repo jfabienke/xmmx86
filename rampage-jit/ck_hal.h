@@ -142,6 +142,10 @@ void          cksim_board_clear(void);
  * fully-stuffed card). Sets how many 16 KB pages bd_mem_read/write back with RAM;
  * pages >= this read open bus (0xFF), modelling a partially-populated board. */
 void          cksim_board_set_installed(unsigned int pages);
+/* Pin the segment the simulated board's frame RAM appears at (0 = legacy own-all).
+ * Lets the frame-backing probe reject a same-base descriptor whose fixed frame is
+ * elsewhere (EV-165A E000 vs Above Board Plus 8 C000). */
+void          cksim_board_set_frame(unsigned int seg);
 /* Install a simulated Kingston/82C631 add-in board (EMIT_KINGSTON_C631) for the
  * bd_probe_kingston test: base+2 select / base+3 page-lo / base+4 page-hi per
  * logical register, gated by the base+5 enable bit. Mutually exclusive with
