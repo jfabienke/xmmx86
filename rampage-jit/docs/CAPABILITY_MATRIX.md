@@ -1,6 +1,6 @@
 # XMMx86 Capability Matrix — vendor/model × what the driver handles
 
-_Last updated: 2026-07-02 15:57 CEST · Status: MAINTAINED (update on every board add)_
+_Last updated: 2026-07-02 17:09 CEST · Status: MAINTAINED (update on every board add)_
 
 The single consolidated view of **which boards XMMx86 drives and how**. Rows are
 vendor/models; columns are the driver's capabilities for each. Derived from the
@@ -30,15 +30,19 @@ for how to add a board, [`ADD_A_BOARD.md`](ADD_A_BOARD.md).
 | Intel **Above Board Plus 8** | `HIGH_OFFSET` | 8 / t0 | 4.0 | `fixed@C000` | 4 / 127 | round-trip +frame | host (8-bit twin) |
 | AST **RAMpage 286** | `AST_RAMPAGE` | 16 / t1-2 | 4.0 | `absolute` | 64 / 511 | n/a⁴ | host (golden); **86Box `rampage` ⚠️** (XT variant) |
 | Kingston **KTM-16AT** (82C631) | `KINGSTON_C631` | 16 / t1-2 | 4.0 | `fixed@E000` | 4 / 1023 | kingston | host (RE'd from KTCEMM.SYS) |
+| C&T **82C631 chipset EMS** (NEAT) | `chipset_enable`⁵ + `KINGSTON_C631` | 16 / t1-2 | 4.0 | **`prog`**⁵ (→D000) | 4 / 1023 | chipset⁵ | host (RE'd from KTCEMM.SYS; no 82C631 emulator) |
 
-¹ Advertises 4.0; the level auto-drops to lean 3.2 on a board with <1 MB populated (LTEMM-style reclaim), and `/EMS32` forces it. ² 7-bit page reg caps one frame at 128 pages / 2 MB; the board's 3 MB needs its 2nd bank (open follow-up). `bd_count_pages` measures actual installed pages. ³ Lo-tech's registers don't read back → not round-trip-probed; a memory-based probe is a follow-up. ⁴ AST's map-anywhere family isn't round-trip-probed; golden-vector verification stands, live cross-check needs real 286 hardware.
+¹ Advertises 4.0; the level auto-drops to lean 3.2 on a board with <1 MB populated (LTEMM-style reclaim), and `/EMS32` forces it. ² 7-bit page reg caps one frame at 128 pages / 2 MB; the board's 3 MB needs its 2nd bank (open follow-up). `bd_count_pages` measures actual installed pages. ³ Lo-tech's registers don't read back → not round-trip-probed; a memory-based probe is a follow-up. ⁴ AST's map-anywhere family isn't round-trip-probed; golden-vector verification stands, live cross-check needs real 286 hardware. ⁵ **Motherboard-chipset EMS**, not an add-in board: the 0x22/0x23 config registers DETECT (reg 0x6D writable), PROGRAM (reg 0x6D frame+base nibbles), and ENABLE (reg 0xB0) the on-chipset 82C631 mapper at INIT (`bd_chipset_enable`); once enabled it presents a Kingston-compatible I/O window, so the runtime map reuses `EMIT_KINGSTON_C631`. RE'd from KTCEMM.SYS's native chipset path; `EMIT_INDEX_DATA` stays unimplemented (the index/data is a config protocol here, not a map primitive). See [`re/ct-neat-82c631.md`](re/ct-neat-82c631.md).
 
 ## In flight (RE campaign)
 
 | Vendor / Model | Emitter | Status |
 |---|---|---|
-| C&T **NEAT / 82C631** chipset EMS | `EMIT_INDEX_DATA` (`OUT 22h/23h`) | **Phase 3** — declared, being RE'd from the `KTCEMM.SYS` native chipset path (motherboard-chipset EMS, a new *class*) |
 | **BocaRAM/XT**, **AST RAMpage/XT** | `HIGH_OFFSET` | **Phase 4** — validatable 86Box cards; BocaRAM resolves a consecutive-vs-high-offset doc discrepancy; RAMpage/XT closes the AST `86Box ⚠️` gap |
+
+_Phase 3 (C&T 82C631 chipset EMS) landed — see the board row above. RE overturned its premise:
+it is a chipset-enable capability (0x22/0x23 config), not an `EMIT_INDEX_DATA` map family, which
+stays unimplemented._
 
 ## Cross-cutting capabilities (apply across boards, not per-model)
 
@@ -51,6 +55,7 @@ for how to add a board, [`ADD_A_BOARD.md`](ADD_A_BOARD.md).
 | **`/EMS32`** | Force lean EMS 3.2 residency (reclaim the 4.0 tail) | any t0 EMS board | 86Box ✅ |
 | **Frame-aware detection** | Disambiguate same-base boards by which frame their RAM backs | all round-trip boards | 86Box ✅ (ev165a vs Above Board) |
 | **Programmable frame** | Set a board's frame location at INIT (`bd_program_frame`) | `prog_frame` boards (EV-159) | 86Box ✅ (D000→DC00 movement) |
+| **Chipset-EMS enablement** | Detect + program + enable an on-motherboard C&T 82C631 EMS mapper via the 0x22/0x23 config registers (`bd_chipset_enable`), then serve EMS through its window | `chipset_enable` boards (C&T NEAT) | host (RE'd from KTCEMM.SYS; no 82C631 emulator) |
 
 ## Maintenance
 

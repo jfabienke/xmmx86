@@ -106,6 +106,7 @@ stands on validation (per [`BOARD_VALIDATION.md`](BOARD_VALIDATION.md)).
 | `board_above_board_plus` — Intel Above Board Plus | `EMIT_HIGH_OFFSET` | `0x258` | `0xC000` | 4 | 127 | 16 | `BUS16_ONLY` | **86Box ✅** (`iab`) |
 | `board_ast_rampage286` — AST RAMpage 286 | `EMIT_AST_RAMPAGE` | `0x218` | — (UMA-absolute) | 64 | 511 | 16 | `BUS16_ONLY` | golden-vector only; **86Box ⚠️ blocked** (`rampage` models the XT variant) |
 | `board_kingston_ktm16at` — Kingston KTM-16AT | `EMIT_KINGSTON_C631` | `0x208` | `0xE000` (cfg) | 4 | 1023 | 16 | `BUS16_ONLY` | **RE'd from `KTCEMM.SYS`** (map/unmap/probe, gates closed); a Kingston/C&T `base+2/+3/+4` mapper, not high-offset; **now in `bd_detect`** (286+); host-model only — §4.1 |
+| `board_ct_neat` — C&T 82C631 chipset EMS (NEAT) | `chipset_enable` + `EMIT_KINGSTON_C631` | `0x258` (prog) | `0xD000` (prog) | 4 | 1023 | 16 | `BUS16_FALLBACK` | **RE'd from `KTCEMM.SYS` native chipset path**: 0x22/0x23 DETECT (reg 0x6D writable) + PROGRAM (reg 0x6D frame\|base) + ENABLE (reg 0xB0) at INIT (`bd_chipset_enable`); once enabled it presents a Kingston window so the map reuses `EMIT_KINGSTON_C631`. Motherboard-chipset EMS, not an add-in board. **in `bd_detect`** (286+); host-golden only (no 82C631 emulator) — see [`re/ct-neat-82c631.md`](re/ct-neat-82c631.md) |
 
 Notes:
 - **Lo-tech 2MB** and **PicoMEM** are modern (2010s/2020s) retro-recreations, not in the 1989 guide; they implement the classic consecutive-register XT model and are the realistic tier-0 hardware targets.

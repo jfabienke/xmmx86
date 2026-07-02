@@ -107,6 +107,57 @@ void bd_program_frame(const board_descriptor_t *bd)
     }
 }
 
+/* C&T chipset config-register access (the 0x22 index / 0x23 data pair, KTCEMM
+ * @0x607d/0x608a). INIT-only. */
+static unsigned char cfg_read(unsigned char reg)
+{
+    io_write_byte(0x22u, reg);
+    return io_read_byte(0x23u);
+}
+static void cfg_write(unsigned char reg, unsigned char val)
+{
+    io_write_byte(0x22u, reg);
+    io_write_byte(0x23u, val);
+}
+
+/* Detect + program + enable a C&T 82C631 chipset EMS mapper (RE'd from KTCEMM.SYS --
+ * docs/re/ct-neat-82c631.md). The 82C631's EMS config lives in reg 0x6D: probe its
+ * writability with the driver's own register test (@0x6032: round-trip 0x05 then 0x0A
+ * through the low nibble). If it holds, the chipset is present -- PROGRAM reg 0x6D so
+ * its window lands at bd->io_base / bd->frame_seg (frame_seg = 0xC000|((6D&0xF0)<<6);
+ * base = 0x208|((6D&0x0F)<<4)), then ENABLE via master-control reg 0xB0 = (base>>4)|0xC0
+ * (@0x6172). After this the chipset presents a Kingston-compatible I/O window at
+ * bd->io_base, which the runtime map (EMIT_KINGSTON_C631) drives. Returns 1 on success,
+ * 0 if reg 0x6D is not writable (chipset absent) -- restoring reg 0x6D and enabling
+ * nothing. INIT-only; the 0x22/0x23 seam makes it host-testable; idempotent. */
+int bd_chipset_enable(const board_descriptor_t *bd)
+{
+    unsigned char saved, r5, ra, reg6d;
+    unsigned int  base, frame;
+
+    if (bd == 0 || !bd->chipset_enable) return 0;
+    base  = bd->io_base;
+    frame = bd->frame_seg;
+
+    /* Detect: reg 0x6D low-nibble writability round-trip. */
+    saved = cfg_read(0x6Du);
+    cfg_write(0x6Du, (unsigned char)((saved & 0xF0u) | 0x05u));
+    r5 = (unsigned char)(cfg_read(0x6Du) & 0x0Fu);
+    cfg_write(0x6Du, (unsigned char)((saved & 0xF0u) | 0x0Au));
+    ra = (unsigned char)(cfg_read(0x6Du) & 0x0Fu);
+    if (r5 != 0x05u || ra != 0x0Au) {                  /* not writable -> chipset absent */
+        cfg_write(0x6Du, saved);                       /* restore; program nothing */
+        return 0;
+    }
+
+    /* Program the frame + I/O base into reg 0x6D, then enable via reg 0xB0. */
+    reg6d = (unsigned char)(((((frame - 0xC000u) >> 6) & 0xF0u)) |
+                            (((base - 0x208u) >> 4) & 0x0Fu));
+    cfg_write(0x6Du, reg6d);
+    cfg_write(0xB0u, (unsigned char)(((base >> 4) & 0x3Fu) | 0xC0u));
+    return 1;
+}
+
 /* Frame-backing verification. A register round-trip identifies a board's decode
  * style + base, but two same-base high-offset boards (EV-165A @ E000 vs Above Board
  * Plus 8 @ C000) are register-INDISTINGUISHABLE -- only the fixed frame tells them
@@ -144,6 +195,10 @@ int bd_probe(const board_descriptor_t *bd)
     const unsigned char p1 = 0x01, p2 = 0x02;
 
     if (bd == 0) return 0;
+    /* Chipset-EMS mappers (C&T 82C631): detect + program + enable via 0x22/0x23 first;
+     * absent -> no match. Once enabled the chipset presents a Kingston-compatible window,
+     * so fall through to the Kingston probe below to verify it. */
+    if (bd->chipset_enable && !bd_chipset_enable(bd)) return 0;
     if (bd->emitter == EMIT_KINGSTON_C631) return bd_probe_kingston(bd);
     if (!bd->readable) return 0;
     port = window0_port(bd);
@@ -271,6 +326,12 @@ const board_descriptor_t *bd_detect(int tier)
                                 * E000 frame-check falls through to here on an EV-159 */
         &board_ast_rampage286,
         &board_kingston_ktm16at,
+        /* C&T 82C631 chipset EMS last: its probe first runs the 0x22/0x23
+         * detect+program+enable (bd_chipset_enable); on a non-chipset machine reg 0x6D
+         * is not writable so it returns 0 and this never false-matches the add-in board
+         * probed above. On a chipset machine it programs base 0x258 and presents the
+         * Kingston window verified by bd_probe_kingston. */
+        &board_ct_neat,
         0
     };
     int i;

@@ -152,6 +152,8 @@ void          cksim_board_set_frame(unsigned int seg);
  * cksim_board_install. */
 void          cksim_kingston_install(unsigned int base);
 void          cksim_kingston_clear(void);
+/* Install/remove a simulated C&T 82C631 chipset EMS mapper (bd_chipset_enable tests). */
+void          cksim_ct_neat_install(int present);
 #endif
 
 #endif /* CK_HAL_H */

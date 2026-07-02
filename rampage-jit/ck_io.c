@@ -71,6 +71,14 @@ static unsigned char sim_kbd_hi[64];       /* page-high/ctrl per register (base+
 static unsigned char sim_kbd_ctl;          /* base+5 control/enable                */
 static unsigned char sim_kbd_regset;       /* base+1 register-set select           */
 
+/* Simulated C&T 82C631 chipset EMS mapper (bd_chipset_enable tests). When active, the
+ * EMS-config register 0x6D round-trips through the 0x22/0x23 file (so the writability
+ * detect passes); when inactive, reg 0x6D floats 0xFF (chipset absent). Writing the
+ * enable pattern (0xC0) to master-control reg 0xB0 brings up a Kingston-compatible
+ * window at the base programmed in reg 0x6D low nibble -- modelling the 82C631 exposing
+ * its I/O window once enabled. */
+static int           sim_ctn_active;
+
 static int sim_bd_decode(unsigned int port, int *vpage)
 {
     if (!sim_bd_active) return 0;
@@ -101,6 +109,8 @@ unsigned char io_read_byte(unsigned int port)
     }
     if (port == 0x22) return sim_idx;   /* index latch reads back (real NEAT) */
     if (port == 0x23) {
+        if (sim_idx == 0x6Du && !sim_ctn_active)
+            return 0xFF;                /* EMS-config reg 0x6D decodes only on a C&T EMS chipset */
         if ((int) sim_idx >= sim_win_lo && (int) sim_idx <= sim_win_hi)
             return sim_regs[sim_idx];
         return 0xFF;                    /* index outside decoded window -> float */
@@ -133,7 +143,20 @@ void io_write_byte(unsigned int port, unsigned char val)
         return;
     }
     if (port == 0x22)      sim_idx = val;
-    else if (port == 0x23) sim_regs[sim_idx] = val;
+    else if (port == 0x23) {
+        sim_regs[sim_idx] = val;
+        /* C&T 82C631: writing the enable pattern (0xC0) to master-control reg 0xB0 brings
+         * up the Kingston-compatible I/O window at the base programmed in reg 0x6D low
+         * nibble (base = 0x208 | (nibble<<4)) -- the chipset exposing its window. */
+        if (sim_ctn_active && sim_idx == 0xB0u && (val & 0xC0u) == 0xC0u) {
+            unsigned int base = 0x208u + (((unsigned int)(sim_regs[0x6Du] & 0x0Fu)) << 4);
+            int i;
+            sim_kbd_active = 1; sim_kbd_base = base;
+            sim_kbd_sel = 0; sim_kbd_ctl = 0; sim_kbd_regset = 0;
+            for (i = 0; i < 64; i++) { sim_kbd_lo[i] = 0; sim_kbd_hi[i] = 0; }
+            sim_bd_active = 0;
+        }
+    }
     else if (port == 0x92) sim_p92 = val;
     else if (port == 0x64) { sim_kbc_cmd = val; if (val == 0xD0) sim_kbc_rdpend = 1; }
     else if (port == 0x60) { if (sim_kbc_cmd == 0xD1) { sim_kbc_out = val; sim_kbc_cmd = 0; } }
@@ -161,7 +184,7 @@ void io_write_byte(unsigned int port, unsigned char val)
     }
 }
 
-void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; sim_bd_active=0; sim_kbd_active=0; }
+void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; sim_bd_active=0; sim_kbd_active=0; sim_ctn_active=0; }
 void          cksim_set_reg(unsigned char reg, unsigned char val) { sim_regs[reg] = val; }
 unsigned char cksim_get_reg(unsigned char reg)              { return sim_regs[reg]; }
 void          cksim_set_p92(unsigned char val)              { sim_p92 = val; }
@@ -203,6 +226,20 @@ void cksim_kingston_install(unsigned int base)
     sim_bd_active = 0;
 }
 void cksim_kingston_clear(void) { sim_kbd_active = 0; }
+
+/* Install (present=1) / remove (0) a simulated C&T 82C631 chipset EMS mapper so
+ * bd_chipset_enable's 0x22/0x23 detect+program+enable can be host-tested. When present,
+ * config reg 0x6D round-trips (writability detect passes) and the reg-0xB0 enable pattern
+ * brings up the Kingston window at the programmed base; when absent, reg 0x6D floats 0xFF
+ * so the detect fails. Clears the other board sims (mutually exclusive). */
+void cksim_ct_neat_install(int present)
+{
+    sim_ctn_active = present ? 1 : 0;
+    sim_kbd_active = 0;
+    sim_bd_active  = 0;
+    sim_regs[0x6Du] = 0;
+    sim_regs[0xB0u] = 0;
+}
 
 /* Restrict the populated page count (default = full = max_page+1). */
 void cksim_board_set_installed(unsigned int pages)
