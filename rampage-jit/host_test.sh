@@ -65,6 +65,14 @@ trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5"' EXIT
 "$T5"
 
 echo
+echo "### chipset UMB provisioner (chipset_umb_provision) test ###"
+TCUMB="$(mktemp -t rampage_chipumb_test.XXXXXX)"
+"$CC" -Wall -Wextra -std=c89 -o "$TCUMB" \
+    chipset_umb.c umamap.c uma_io.c ck286.c ck_io.c test_chipset_umb.c
+"$TCUMB"
+rm -f "$TCUMB"
+
+echo
 echo "### XMS A20 + HMA conformance test ###"
 T6="$(mktemp -t rampage_xms_test.XXXXXX)"
 trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6"' EXIT
