@@ -158,6 +158,42 @@ int bd_chipset_enable(const board_descriptor_t *bd)
     return 1;
 }
 
+/* Probe a Headland HT12/HT18 chipset EMS mapper (EMIT_INDEX_DATA -- RE'd from 86Box
+ * headland.c + HT12MM.SYS and PROVEN on quadt286; docs/re/headland-ht12.md §8). Run the
+ * one-time CRI enable (0x1ED selects cr0, 0x1EF sets cr0 bit1 = global EMS-on), map
+ * window-0's page-register slot (base_slot for the frame) to a test page via a byte write
+ * to the data port (headland.c hl_write: mr = val|0xFF00, so bit9 enable is set), then
+ * round-trip two signatures through the frame. Absent -> the frame reads open bus and the
+ * round-trip fails. Restores by disabling EMS (cr0=0). INIT-only; the io + bd_mem seams
+ * make it host-testable (cksim_headland_install). */
+static int bd_probe_headland(const board_descriptor_t *bd)
+{
+    unsigned int  base  = bd->io_base;                 /* data port (0x1EC)      */
+    unsigned int  mar   = base + 2u;                   /* MAR select   (0x1EE)   */
+    unsigned int  frame = bd->frame_seg;
+    unsigned long lin   = (unsigned long)frame << 4;   /* frame linear address   */
+    unsigned int  slot  = (lin >= 0xC0000UL)           /* window-0 page-register */
+                              ? (unsigned int)(((lin - 0x20000UL) >> 14) - 16u)
+                              : (unsigned int)((lin >> 14) - 16u);
+    int backed;
+
+    io_write_byte(base + 1u, 0x00u);                   /* CRI: select cr0        */
+    io_write_byte(base + 3u, 0x02u);                   /* cr0 = EMS-enable, bank0 */
+    io_write_byte(mar, (unsigned char)slot);           /* MAR = window-0 slot    */
+    io_write_byte(base, 0x01u);                        /* map page 1 (mr enabled) */
+
+    bd_mem_write(frame, 0u, 0x5Au);
+    backed = (bd_mem_read(frame, 0u) == 0x5Au);
+    if (backed) {                                      /* second value rejects a stuck line */
+        bd_mem_write(frame, 0u, 0xA5u);
+        backed = (bd_mem_read(frame, 0u) == 0xA5u);
+    }
+
+    io_write_byte(base + 1u, 0x00u);                   /* disable EMS: cr0 = 0    */
+    io_write_byte(base + 3u, 0x00u);
+    return backed;
+}
+
 /* Frame-backing verification. A register round-trip identifies a board's decode
  * style + base, but two same-base high-offset boards (EV-165A @ E000 vs Above Board
  * Plus 8 @ C000) are register-INDISTINGUISHABLE -- only the fixed frame tells them
@@ -200,6 +236,7 @@ int bd_probe(const board_descriptor_t *bd)
      * so fall through to the Kingston probe below to verify it. */
     if (bd->chipset_enable && !bd_chipset_enable(bd)) return 0;
     if (bd->emitter == EMIT_KINGSTON_C631) return bd_probe_kingston(bd);
+    if (bd->emitter == EMIT_INDEX_DATA)    return bd_probe_headland(bd);
     if (!bd->readable) return 0;
     port = window0_port(bd);
     if (port == 0) return 0;
@@ -338,6 +375,11 @@ const board_descriptor_t *bd_detect(int tier)
          * probed above. On a chipset machine it programs base 0x258 and presents the
          * Kingston window verified by bd_probe_kingston. */
         &board_ct_neat,
+        /* Headland HT12/HT18 chipset EMS last: EMIT_INDEX_DATA, its bd_probe_headland
+         * drives the 0x1EC-0x1EF CRI/MAR ports (disjoint from every family above), runs
+         * the CRI enable, and gates on a frame round-trip -- so on a non-Headland machine
+         * the frame reads open bus and it never false-matches. */
+        &board_headland_ht18,
         0
     };
     int i;

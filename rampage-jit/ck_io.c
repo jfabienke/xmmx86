@@ -79,6 +79,22 @@ static unsigned char sim_kbd_regset;       /* base+1 register-set select        
  * its I/O window once enabled. */
 static int           sim_ctn_active;
 
+/* Simulated Headland HT12/HT18 chipset EMS (EMIT_INDEX_DATA / bd_probe_headland tests).
+ * Models the four decode ports at the data base (0x1EC): base+1 (0x1ED) = CRI index,
+ * base+3 (0x1EF) = CRI data (writes cr0 when index 0; cr0 bit1 = global EMS enable),
+ * base+2 (0x1EE) = MAR page-register select, base (0x1EC) = map-register byte (mr =
+ * val|0xFF00, bit9 enable set, per headland.c hl_write). The frame's window-0 slot
+ * backs a per-page cell when EMS is enabled. Mutually exclusive with the other sims. */
+static int           sim_hl_active;
+static unsigned int  sim_hl_base;        /* data port (0x1EC)                     */
+static unsigned int  sim_hl_frameseg;    /* UMA frame seg (D000)                   */
+static unsigned int  sim_hl_baseslot;    /* window-0 page-register slot (28)       */
+static unsigned char sim_hl_cr0;         /* cr[0]: bit1 = EMS enable (init 0x04)   */
+static unsigned char sim_hl_cri;         /* CRI index latch (base+1)               */
+static unsigned char sim_hl_mar;         /* MAR page-register select (base+2)      */
+static unsigned int  sim_hl_mr[64];      /* map registers (base data-port writes)  */
+static unsigned char sim_hl_cell[64];    /* per-page signature backing             */
+
 static int sim_bd_decode(unsigned int port, int *vpage)
 {
     if (!sim_bd_active) return 0;
@@ -105,6 +121,12 @@ unsigned char io_read_byte(unsigned int port)
         if (!(sim_kbd_ctl & 0x80)) return 0xFF;             /* mapper disabled -> float */
         if (off == 3) return sim_kbd_lo[sim_kbd_sel & 0x3F];
         if (off == 4) return sim_kbd_hi[sim_kbd_sel & 0x3F];
+        return 0xFF;
+    }
+    if (sim_hl_active && port >= sim_hl_base && port <= sim_hl_base + 3u) {
+        unsigned int off = port - sim_hl_base;
+        if (off == 2u) return sim_hl_mar;                                  /* MAR read-back */
+        if (off == 0u) return (unsigned char)(sim_hl_mr[sim_hl_mar & 0x3Fu] & 0xFFu); /* mr low */
         return 0xFF;
     }
     if (port == 0x22) return sim_idx;   /* index latch reads back (real NEAT) */
@@ -140,6 +162,14 @@ void io_write_byte(unsigned int port, unsigned char val)
             if      (off == 3) sim_kbd_lo[sim_kbd_sel] = val;
             else if (off == 4) sim_kbd_hi[sim_kbd_sel] = val;
         }
+        return;
+    }
+    if (sim_hl_active && port >= sim_hl_base && port <= sim_hl_base + 3u) {
+        unsigned int off = port - sim_hl_base;
+        if      (off == 1u) sim_hl_cri = val;                        /* CRI index (0x1ED) */
+        else if (off == 3u) { if (sim_hl_cri == 0u) sim_hl_cr0 = val; }  /* CRI data -> cr0 (0x1EF) */
+        else if (off == 2u) sim_hl_mar = val;                        /* MAR select (0x1EE) */
+        else if (off == 0u) sim_hl_mr[sim_hl_mar & 0x3Fu] = 0xFF00u | val; /* mr byte (0x1EC) */
         return;
     }
     if (port == 0x22)      sim_idx = val;
@@ -184,7 +214,7 @@ void io_write_byte(unsigned int port, unsigned char val)
     }
 }
 
-void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; sim_bd_active=0; sim_kbd_active=0; sim_ctn_active=0; }
+void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; sim_bd_active=0; sim_kbd_active=0; sim_ctn_active=0; sim_hl_active=0; }
 void          cksim_set_reg(unsigned char reg, unsigned char val) { sim_regs[reg] = val; }
 unsigned char cksim_get_reg(unsigned char reg)              { return sim_regs[reg]; }
 void          cksim_set_p92(unsigned char val)              { sim_p92 = val; }
@@ -211,6 +241,7 @@ void cksim_board_install(unsigned int base, int high_offset,
     for (i = 0; i < 8; i++) { sim_bd_page[i] = 0; sim_bd_en[i] = 0; }
     for (i = 0; i < 512; i++) sim_bd_cell[i] = 0xFF;
     sim_kbd_active = 0;            /* mutually exclusive with the Kingston sim */
+    sim_hl_active  = 0;
 }
 void cksim_board_clear(void) { sim_bd_active = 0; }
 
@@ -224,6 +255,7 @@ void cksim_kingston_install(unsigned int base)
     sim_kbd_sel = 0; sim_kbd_ctl = 0; sim_kbd_regset = 0;
     for (i = 0; i < 64; i++) { sim_kbd_lo[i] = 0; sim_kbd_hi[i] = 0; }
     sim_bd_active = 0;
+    sim_hl_active = 0;
 }
 void cksim_kingston_clear(void) { sim_kbd_active = 0; }
 
@@ -237,9 +269,29 @@ void cksim_ct_neat_install(int present)
     sim_ctn_active = present ? 1 : 0;
     sim_kbd_active = 0;
     sim_bd_active  = 0;
+    sim_hl_active  = 0;
     sim_regs[0x6Du] = 0;
     sim_regs[0xB0u] = 0;
 }
+
+/* Install a simulated Headland HT12/HT18 chipset EMS mapper for bd_probe_headland
+ * (EMIT_INDEX_DATA). data_base = 0x1EC; frame_seg pins the UMA frame; base_slot is
+ * window 0's page-register (28 for D000). cr0 inits EMS-OFF (0x04, per headland.c),
+ * so a probe that never runs the CRI enable sees open bus. Mutually exclusive. */
+void cksim_headland_install(unsigned int data_base, unsigned int frame_seg,
+                            unsigned int base_slot)
+{
+    int i;
+    sim_hl_active   = 1;
+    sim_hl_base     = data_base;
+    sim_hl_frameseg = frame_seg;
+    sim_hl_baseslot = base_slot;
+    sim_hl_cr0      = 0x04;         /* EMS off until the CRI enable */
+    sim_hl_cri = 0; sim_hl_mar = 0;
+    for (i = 0; i < 64; i++) { sim_hl_mr[i] = 0; sim_hl_cell[i] = 0xFF; }
+    sim_bd_active = 0; sim_kbd_active = 0; sim_ctn_active = 0;
+}
+void cksim_headland_clear(void) { sim_hl_active = 0; }
 
 /* Restrict the populated page count (default = full = max_page+1). */
 void cksim_board_set_installed(unsigned int pages)
@@ -263,6 +315,12 @@ unsigned char bd_mem_read(unsigned int seg, unsigned int off)
 {
     unsigned int pg;
     (void)off;
+    if (sim_hl_active) {                            /* Headland: window-0 slot mr -> cell */
+        unsigned int mr = sim_hl_mr[sim_hl_baseslot & 0x3Fu];
+        if (sim_hl_frameseg && seg != sim_hl_frameseg) return 0xFF;
+        if (!(sim_hl_cr0 & 0x02u) || !(mr & 0x200u)) return 0xFF;  /* EMS off / page disabled */
+        return sim_hl_cell[mr & 0x3Fu];
+    }
     if (!sim_bd_active) return 0xFF;
     if (sim_bd_frameseg && seg != sim_bd_frameseg) return 0xFF;  /* frame is elsewhere */
     pg = sim_bd_page[0];
@@ -273,6 +331,13 @@ void bd_mem_write(unsigned int seg, unsigned int off, unsigned char val)
 {
     unsigned int pg;
     (void)off;
+    if (sim_hl_active) {                            /* Headland: window-0 slot mr -> cell */
+        unsigned int mr = sim_hl_mr[sim_hl_baseslot & 0x3Fu];
+        if (sim_hl_frameseg && seg != sim_hl_frameseg) return;
+        if (!(sim_hl_cr0 & 0x02u) || !(mr & 0x200u)) return;      /* EMS off / page disabled */
+        sim_hl_cell[mr & 0x3Fu] = val;
+        return;
+    }
     if (!sim_bd_active) return;
     if (sim_bd_frameseg && seg != sim_bd_frameseg) return;       /* frame is elsewhere */
     pg = sim_bd_page[0];
