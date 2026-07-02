@@ -60,6 +60,14 @@ typedef struct board_descriptor {
                                      /* EV-159), not hardwired. bd_program_frame()   */
                                      /* sets frame_seg before the frame is used.     */
                                      /* 0 (default/zero-fill) = fixed frame.         */
+    unsigned char     chipset_enable;/* 1 = a motherboard-chipset EMS mapper that    */
+                                     /* must be DETECTED + PROGRAMMED + ENABLED at   */
+                                     /* INIT via the 0x22/0x23 index/data config     */
+                                     /* registers (C&T 82C631: reg 0x6D frame|base,  */
+                                     /* reg 0xB0 enable) before its runtime I/O       */
+                                     /* window serves EMS. bd_chipset_enable() does   */
+                                     /* it; the map then reuses EMIT_KINGSTON_C631.   */
+                                     /* 0 (default/zero-fill) = a fixed add-in board. */
 } board_descriptor_t;
 
 /* Filled descriptors (board.c) */
@@ -98,6 +106,22 @@ void bd_program_frame(const board_descriptor_t *bd);
  * are all implemented and host-tested, and the board is now in the bd_detect table
  * (BUS16_ONLY, so recognized on 286+ only). See docs/EMS_BOARD_CATALOG.md §4.1. */
 extern const board_descriptor_t board_kingston_ktm16at;
+
+/* C&T 82C631 chipset EMS (NEAT/Chips-250/LeAP motherboards). RE'd from KTCEMM.SYS's
+ * NATIVE chipset path: the 0x22/0x23 index/data registers are used ONLY at INIT to
+ * detect the chipset (reg 0x6D writable), program its EMS I/O-window base + page frame
+ * (reg 0x6D nibbles: frame_seg = 0xC000|((6D&0xF0)<<6), base = 0x208|((6D&0x0F)<<4)),
+ * and enable it (reg 0xB0 = (base>>4)|0xC0). Once enabled the 82C631 exposes a
+ * Kingston-board-compatible I/O window, so the runtime map REUSES EMIT_KINGSTON_C631 --
+ * NOT a new index/data map family. bd_chipset_enable() runs the INIT protocol.
+ * Host-golden only (no 86Box 82C631 mapper model). See docs/re/ct-neat-82c631.md. */
+extern const board_descriptor_t board_ct_neat;
+
+/* Detect + program + enable a chipset_enable board (C&T 82C631) via 0x22/0x23 at INIT.
+ * Returns 1 if the chipset was found and its EMS window programmed+enabled at
+ * bd->io_base / bd->frame_seg, 0 if absent (probe restores reg 0x6D, programs nothing).
+ * A no-op returning 0 for non-chipset descriptors. INIT-only; I/O seam, host-testable. */
+int bd_chipset_enable(const board_descriptor_t *bd);
 
 /* Descriptor-driven emitter: write the map primitive into buf, return its
  * length, or 0 on out-of-range / unimplemented family. */

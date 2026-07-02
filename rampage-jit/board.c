@@ -216,6 +216,35 @@ const board_descriptor_t board_kingston_ktm16at = {
     BUS16_ONLY         /* slot_compat: needs a 16-bit AT slot      */
 };
 
+/* C&T 82C631 chipset EMS (NEAT/Chips-250/LeAP). RE'd from KTCEMM.SYS's native
+ * chipset path (docs/re/ct-neat-82c631.md). The chipset is a *programmable* EMS
+ * mapper wired to the 0x22/0x23 config registers: at INIT bd_chipset_enable()
+ * detects it (reg 0x6D writable), programs its I/O-window base + page frame via
+ * reg 0x6D nibbles, and enables it via reg 0xB0. Once enabled it presents a
+ * Kingston-board-compatible I/O window, so the RUNTIME map reuses the already-RE'd,
+ * host-tested EMIT_KINGSTON_C631 primitive -- no new map family. We program the
+ * conventional base 0x258 + frame D000 (both chosen by us, the driver). BUS16_FALLBACK:
+ * NEAT is a 286 chipset but the byte-wide I/O window works on any bus. Host-golden
+ * only (86Box has no 82C631 mapper model). base+2 slot-vs-relative encoding is a
+ * shared open follow-up with board_kingston (see the RE record). */
+const board_descriptor_t board_ct_neat = {
+    "C&T 82C631 chipset EMS (NEAT)", EMIT_KINGSTON_C631, /* runtime map = Kingston window */
+    0x0258,            /* io_base: programmed into reg 0x6D low nibble (0x208|(5<<4)) */
+    0xD000,            /* frame_seg: programmed into reg 0x6D high nibble (nibble 4)  */
+    4,                 /* window_count (64KB EMS frame)                               */
+    1023,              /* max_page (same 10-bit page reg as the Kingston window)      */
+    0,                 /* page_bias                                                   */
+    0x00,              /* attr_byte (selector carries no enable bit)                  */
+    0xFF,              /* unmap_value: page-low of the 0x3FF disable sentinel         */
+    COMMIT_NONE, 0,    /* no per-map commit                                           */
+    1,                 /* readable (base+3/+4 read back once enabled)                 */
+    16,                /* bus_width                                                   */
+    BUS16_FALLBACK,    /* slot_compat: chipset EMS, byte-wide window works on any bus */
+    0,                 /* prog_frame: 0 -- frame set by bd_chipset_enable, NOT the    */
+                       /*             EV-159 odd-port scheme                          */
+    1                  /* chipset_enable: run the 0x22/0x23 detect+program+enable     */
+};
+
 /*--- Fragment synthesizer ----------------------------------------------------*
  * The one engine behind every family's map/unmap primitive: copy the role's
  * byte template, then compute each slot's value from (descriptor, window,

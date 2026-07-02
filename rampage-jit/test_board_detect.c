@@ -180,6 +180,36 @@ int main(void)
     cksim_kingston_install(0x0208);
     check("bd_detect(0) skips Kingston (BUS16_ONLY)", bd_detect(0) == 0);
 
+    /* === C&T 82C631 chipset EMS (bd_chipset_enable): 0x22/0x23 detect+program+enable === */
+
+    /* present: reg 0x6D writable -> detect passes; programs base 0x258/frame D000 -> enable */
+    cksim_reset();
+    cksim_ct_neat_install(1);
+    check("C&T chipset present -> bd_chipset_enable ok", bd_chipset_enable(&board_ct_neat) == 1);
+    check("  reg 0x6D programmed = 0x45 (D000|0x258)",   cksim_get_reg(0x6D) == 0x45);
+    check("  reg 0xB0 enabled (bit7|bit6 set)",          (cksim_get_reg(0xB0) & 0xC0) == 0xC0);
+    check("  Kingston window came up at 0x258",          io_read_byte(0x0258 + 5) != 0xFF);
+
+    /* full probe path: bd_probe(board_ct_neat) runs enable then verifies the window */
+    cksim_reset();
+    cksim_ct_neat_install(1);
+    check("C&T chipset -> bd_probe hit (enable+verify)", bd_probe(&board_ct_neat) == 1);
+
+    /* absent: reg 0x6D floats 0xFF -> detect fails, nothing enabled */
+    cksim_reset();
+    cksim_ct_neat_install(0);
+    check("C&T chipset absent -> bd_chipset_enable 0",   bd_chipset_enable(&board_ct_neat) == 0);
+    check("C&T chipset absent -> bd_probe miss",         bd_probe(&board_ct_neat) == 0);
+
+    /* a non-chipset machine (default reg file) must NOT false-detect the chipset */
+    cksim_reset();
+    check("no chipset (reg 0x6D floats) -> enable 0",    bd_chipset_enable(&board_ct_neat) == 0);
+
+    /* bd_detect on a 286: selects the chipset EMS when it is the one present */
+    cksim_reset();
+    cksim_ct_neat_install(1);
+    check("bd_detect(1) finds C&T chipset EMS",          bd_detect(1) == &board_ct_neat);
+
     printf("\nresult: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
