@@ -1,6 +1,6 @@
 # XMMx86 Project Retrospective
 
-_Last updated: 2026-07-02 02:45 CEST · covers 2026-06-19 → 2026-07-02 · branch `feat/ems-tier0`_
+_Last updated: 2026-07-02 03:55 CEST · covers 2026-06-19 → 2026-07-02 · branch `feat/ems-tier0`_
 
 ## 1. Scope of this retrospective
 
@@ -150,13 +150,17 @@ check process logs, lsof, and the filesystem the artifact was last seen on befor
 declaring an environment blocked.**
 
 ### 5.5 Blind driver during e2e
-This 86Box build doesn't capture port 0x80/0xE9 postcards, so the driver's own trace
-channel was invisible; every hypothesis had to be tested through the DOS client's stdout.
-The channel's deadness was discovered *mid-debugging*, grepping logs for postcards that
-were never going to be there. **Practice: verify the telemetry channel with a smoke
-postcard at harness bring-up, before the first real debugging session needs it** — and
-give the driver a COM1-postcard fallback (serial *is* captured) so no single dead port
-blinds it.
+*(Corrected 2026-07-02, twice.)* First correction: the patched 86Box **does** have a
+`[POST80]` stderr capture — the probes proved it on the glabios/XT profile on 2026-06-28;
+during the phantom hunt the driver's trace knobs (`LHTRACE` / `CACHE_TRACE`) were simply
+never turned on. Second correction: the capture is **profile-dependent** — on the ami286
+profile no `[POST80]` output appears even with `postcard_enabled=1` (likely the AT
+machine claims port 80h), so 286-profile debugging needs a different channel. The one
+that works everywhere a board exists: **stash diagnostics in board RAM** (a high page the
+pool won't allocate) and read them back post-mortem with `boardmap dump` — this is how
+the 122-page puzzle was closed in three boots. **Practice stands, sharpened: verify the
+telemetry channel with a smoke emission at harness bring-up, per profile; where no port
+capture exists, the board itself is a persistent mailbox.**
 
 ## 6. Open items and technical debt (honest list)
 
@@ -198,8 +202,13 @@ blinds it.
 ## 8. Recommended next moves (priority order)
 
 1. ~~Fix the 286 word-mover linear truncation~~ **Done 2026-07-02** — see §6: misdiagnosed;
-   real fix was seed-time mover proving + fail-loud rc plumbing. Residual: why
-   `bd_count_pages` reports 122 pages on the 0-ext profile but 128 with ext RAM present.
+   real fix was seed-time mover proving + fail-loud rc plumbing. The 122-vs-128 residual
+   is also **closed (2026-07-02): not a bug** — `bd_count_pages` returns 128 in every
+   context (proven by a board-RAM diagnostic stash: blob wrote 128, engine read 128,
+   `g_bfree[0]={0,128}`); the 96 KB delta is **FreeCOM's XMS swap allocation**, which on a
+   0-ext machine correctly spills to the board (QueryFree reports *free*, not capacity).
+   Bonus: FreeCOM has been running its shell swap through the Phase-4 windowed Move on
+   every 0-ext boot — incidental real-workload validation.
 2. Close #78 formally; run the #73 positive relocation demo.
 3. Add COM1 postcards to the driver trace for emulator-blind ports.
 4. Plan a real-hardware validation pass (the single biggest credibility gap).

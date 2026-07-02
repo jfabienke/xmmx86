@@ -156,7 +156,32 @@ unsigned int bd_count_pages(const board_descriptor_t *bd)
         rb = bd_mem_read(frame, 0u);
         bd_map_window0(bd, 0u);                    /* anti-alias: re-check page 0 */
         a0 = bd_mem_read(frame, 0u);
-        if (rb != sp || a0 != s0) break;
+        if (rb != sp || a0 != s0) {
+#if defined(CACHE_TRACE)
+            /* Break-page diagnostics, two channels:
+             * (1) E6 <p> EA <rb> EB <a0> postcards (dual-port; markers 0xE0+
+             *     vs data <0x80 so on-change POST capture can't collapse).
+             * (2) A stash in BOARD RAM at max_page offsets 0..4
+             *     (D1 A6 <p> <rb> <a0>): survives the run and is readable by a
+             *     later client (boardmap `dump`) even where no postcard channel
+             *     exists -- max_page sits outside any undercounted pool, so the
+             *     XMS client can't clobber it. Diagnoses walks that stop early
+             *     only in the driver-seed context (the "122 pages" puzzle). */
+            io_write_byte(0x80, 0xE6); io_write_byte(0xE9, 0xE6);
+            io_write_byte(0x80, (unsigned char) p);  io_write_byte(0xE9, (unsigned char) p);
+            io_write_byte(0x80, 0xEA); io_write_byte(0xE9, 0xEA);
+            io_write_byte(0x80, rb);   io_write_byte(0xE9, rb);
+            io_write_byte(0x80, 0xEB); io_write_byte(0xE9, 0xEB);
+            io_write_byte(0x80, a0);   io_write_byte(0xE9, a0);
+            bd_map_window0(bd, bd->max_page);
+            bd_mem_write(frame, 0u, 0xD1);
+            bd_mem_write(frame, 1u, 0xA6);
+            bd_mem_write(frame, 2u, (unsigned char) p);
+            bd_mem_write(frame, 3u, rb);
+            bd_mem_write(frame, 4u, a0);
+#endif
+            break;
+        }
         installed = p + 1u;
     }
 

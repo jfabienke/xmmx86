@@ -861,17 +861,26 @@ parse_opts:
         jmp     .scan
 .done:
 %ifdef LHTRACE
+        ; parse_opts postcard: 50h then uma_lo/hi, excl_lo/hi high bytes +
+        ; verify_flag. Dual-port like the other LHTRACE blocks -- 0E9h is
+        ; QEMU's debugcon only; 080h is what a POST-card capture sees.
         mov     al, 050h
+        out     080h, al
         out     0E9h, al
         mov     al, [cs:uma_lo+1]
+        out     080h, al
         out     0E9h, al
         mov     al, [cs:uma_hi+1]
+        out     080h, al
         out     0E9h, al
         mov     al, [cs:excl_lo+1]
+        out     080h, al
         out     0E9h, al
         mov     al, [cs:excl_hi+1]
+        out     080h, al
         out     0E9h, al
         mov     al, [cs:verify_flag]
+        out     080h, al
         out     0E9h, al
 %endif
         pop     si
