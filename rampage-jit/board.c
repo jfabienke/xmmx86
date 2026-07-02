@@ -173,6 +173,53 @@ const board_descriptor_t board_everex_ev159 = {
     1                  /* prog_frame: set frame_seg at INIT (the capability) */
 };
 
+/* AST RAMpage/XT -- as 86Box's always-compiled `rampage` card emulates it (isamem.c
+ * ISAMEM_RAMPAGEXT_CARD, USE_ISAMEM_RAMPAGE). NOTE: 86Box models the XT RAMpage as a
+ * PLAIN high-offset EMS card (base+(W<<14): even sub-port = page reg `page|0x80`, 7-bit
+ * page; @isamem ems_out) -- NOT the absolute-window EEMS register file of the real AST
+ * RAMpage 286 (that is board_ast_rampage286, EMIT_AST_RAMPAGE). Base default 0x218,
+ * frame HARDCODED at E000 (@isamem:587), 8-bit ISA. This is the VALIDATABLE AST board
+ * that closes the "AST 86Box ⚠️" gap (rampage286 can't be run on the emulated card).
+ * See docs/re/ast-rampagext.md. */
+const board_descriptor_t board_ast_rampagext = {
+    "AST RAMpage/XT (86Box model)", EMIT_HIGH_OFFSET,
+    0x0218,            /* io_base (default; {208,218,258,268,2A8,2B8,2E8})    */
+    0xE000,            /* frame_seg (FIXED at E000 in the 86Box model)        */
+    4,                 /* window_count (64KB frame)                          */
+    127,               /* max_page (7-bit high-offset page)                   */
+    0,                 /* page_bias                                          */
+    0x80,              /* attr_byte = enable bit OR'd into page              */
+    0x00,              /* unmap_value (bit7 clear disables)                  */
+    COMMIT_NONE, 0,
+    1,                 /* readable (page reg returns page|enable)            */
+    8,                 /* bus_width: 8-bit PC/XT card                        */
+    BUS8               /* slot_compat: native 8-bit                          */
+    /* prog_frame/chipset_enable zero-fill to 0: fixed frame, plain board    */
+};
+
+/* BocaRAM/XT -- 86Box's always-compiled `brxt` card (isamem.c ISAMEM_BRXT_CARD).
+ * RESOLVES A DOC DISCREPANCY: docs/86BOX_EMS_CARDS.md classed BocaRAM/XT as CONSECUTIVE,
+ * but isamem.c gates the consecutive handler SOLELY on Lo-tech (@isamem:842/873) -- every
+ * other EMS card, BocaRAM/XT included, uses the high-offset per-window I/O port
+ * (base+(W<<14)). So it is EMIT_HIGH_OFFSET, base default 0x268, frame config-selectable
+ * D000 (default) / E000 (@isamem BRXT config); 8-bit ISA. Shares base 0x268 with the
+ * consecutive PicoMEM but self-selects by decode-attr + frame-backing (D000 vs PicoMEM's
+ * E000). See docs/re/boca-ramxt.md. */
+const board_descriptor_t board_boca_ramxt = {
+    "BocaRAM/XT", EMIT_HIGH_OFFSET,
+    0x0268,            /* io_base (default; {208,218,258,268})               */
+    0xD000,            /* frame_seg (config default D000; E000 also offered)  */
+    4,                 /* window_count (64KB frame)                          */
+    127,               /* max_page (7-bit high-offset page)                   */
+    0,                 /* page_bias                                          */
+    0x80,              /* attr_byte = enable bit OR'd into page              */
+    0x00,              /* unmap_value (bit7 clear disables)                  */
+    COMMIT_NONE, 0,
+    1,                 /* readable (page reg returns page|enable)            */
+    8,                 /* bus_width: 8-bit PC/XT card                        */
+    BUS8               /* slot_compat: native 8-bit                          */
+};
+
 /* Kingston KTM-16AT ("ATaboard!"): 16-bit ISA/AT RAM board for 286/386SX, up to
  * 16 MB across two banks of 30-pin parity SIMMs, with a CHIPS & Technologies
  * P82C631 EMS/memory controller giving HARDWARE LIM EMS 4.0 (the 82C631 does the

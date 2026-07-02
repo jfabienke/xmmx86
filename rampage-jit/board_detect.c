@@ -324,6 +324,12 @@ const board_descriptor_t *bd_detect(int tier)
         &board_everex_ev165a,
         &board_everex_ev159,   /* after ev165a: programs its D000 frame, so ev165a's
                                 * E000 frame-check falls through to here on an EV-159 */
+        &board_ast_rampagext,  /* 86Box `rampage`: plain high-offset 0x218/E000 (unique
+                                * base). Round-trip probed, unlike the absolute-window
+                                * board_ast_rampage286 below -- the validatable AST card. */
+        &board_boca_ramxt,     /* 86Box `brxt`: high-offset 0x268/D000. Shares base 0x268
+                                * with the consecutive PicoMEM but self-selects by
+                                * decode-attr + frame-backing (D000 vs PicoMEM E000). */
         &board_ast_rampage286,
         &board_kingston_ktm16at,
         /* C&T 82C631 chipset EMS last: its probe first runs the 0x22/0x23

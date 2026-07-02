@@ -99,6 +99,27 @@ int main(void)
     cksim_board_set_frame(0xC400);
     check("bd_detect(0) programmable board -> EV-159", bd_detect(0) == &board_everex_ev159);
 
+    /* --- AST RAMpage/XT (86Box `rampage`): plain high-offset 0x218/E000 ---
+     * The 86Box model is a plain high-offset card (not the absolute-window EEMS of
+     * board_ast_rampage286), so it IS round-trip probed. Unique base 0x218. */
+    cksim_reset();
+    cksim_board_install(0x0218, 1 /*high-offset*/, 4, 127);
+    cksim_board_set_frame(0xE000);
+    check("AST RAMpage/XT (0x218/E000) -> probe hit",  bd_probe(&board_ast_rampagext) == 1);
+    check("bd_detect(0) at 0x218/E000 -> RAMpage/XT",  bd_detect(0) == &board_ast_rampagext);
+    check("  full 2MB RAMpage/XT -> 128 pages",        bd_count_pages(&board_ast_rampagext) == 128u);
+
+    /* --- BocaRAM/XT (86Box `brxt`): HIGH-OFFSET 0x268/D000 (the doc said consecutive) ---
+     * Shares base 0x268 with the consecutive PicoMEM but self-selects: the consecutive
+     * PicoMEM probe writes bit7-clear and reads back mismatched on high-offset hardware,
+     * and its E000 frame isn't backed at D000. */
+    cksim_reset();
+    cksim_board_install(0x0268, 1 /*high-offset*/, 4, 127);
+    cksim_board_set_frame(0xD000);
+    check("BocaRAM/XT (0x268/D000) high-offset -> hit",  bd_probe(&board_boca_ramxt) == 1);
+    check("  consecutive PicoMEM (same base) rejected",  bd_probe(&board_picomem_ems) == 0);
+    check("bd_detect(0) at 0x268/D000 -> BocaRAM/XT",    bd_detect(0) == &board_boca_ramxt);
+
     /* --- bd_detect: selects the present high-offset board --- */
     cksim_reset();
     cksim_board_install(0x0208, 1, 4, 127);
