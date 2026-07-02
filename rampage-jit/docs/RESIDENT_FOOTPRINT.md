@@ -1,6 +1,6 @@
 # Resident footprint matrix — conventional bytes by build × tier × placement
 
-_Last updated: 2026-07-02 13:36 CEST · baselines: default 21400 B / sha
+_Last updated: 2026-07-02 13:52 CEST · baselines: default 21400 B / sha
 a69c3c98d5f5b2b0; CACHE 50880 (five engines — see the board axis below); EMS
 34148 (with the /EMS32 + /EMSHIGH options). Measured cells via FreeDOS/MS-DOS
 `MEM /C` on 86Box; static cells from `ENG_END` prints + stub `_TEXT` sizes._
@@ -72,6 +72,26 @@ the 15,312 figure also *identifies* the mode: the stub keeps the full-4.0 extent
 when a board answers). All four match prediction to the byte under para+header
 accounting. `xmshigh` verdicts corroborate placement (engine `0290:009E`/`0290:0182`
 low; `D800:0000` high).
+
+## The complete 8088 permutation sweep (ALL cells measured, 2026-07-02)
+
+Every tier-0 permutation, MS-DOS `MEM /C` on 86Box glabios (± ems5150):
+
+| Build | Board | Options | Conventional resident | Notes |
+|---|---|---|---|---|
+| default | any | — | **4,336** | board irrelevant: no board machinery exists |
+| CACHE | any | — | **4,576** | t0 composes the PLAIN engine (board axis is tier-1/2); probe confirms no EMM |
+| EMS | absent | — | **4,624** | blob reclaimed whole |
+| EMS | absent | /EMSHIGH | **4,624** | option falls back cleanly on a boardless rig (safety cell) |
+| EMS | present | — (auto 4.0) | **15,440** | `E3 40`, 128-page pool, full probe |
+| EMS | present | /EMS32 | **13,648** | `E3 32`, `EE 84` (4.0 refused), CODE40 reclaimed |
+| EMS | present | /EMSHIGH | **464** | driver in pinned window 3; `E6 7F` pool, 3-window frame |
+| EMS | present | /EMSHIGH /EMS32 | **464** | composition verified: `E3 32` + `EE 84` + `E6 7F` + bank-switch green; the lean blob leaves more spare inside the pinned window |
+
+Every number matches the static prediction under para+device-header accounting.
+The spread tells the composition story end-to-end: the same binary is a 4.3 KB
+plain XMS shim on a bare XT, a 15 KB full EMS 4.0 manager when a board earns it,
+and a **464-byte** sliver when told the board may also house it.
 
 ## The headline row
 
