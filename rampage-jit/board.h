@@ -18,7 +18,10 @@ typedef enum {
     EMIT_HIGH_OFFSET,  /* port = base | (W << 14); OUT page|enable  (Intel Above   */
                        /*   Board Plus family; value = page# | attr_byte (0x80))   */
     EMIT_AST_RAMPAGE,  /* window-bank + page-reg + commit (AST EEMS family)        */
-    EMIT_INDEX_DATA    /* index port selects W, data port = page  - TODO           */
+    EMIT_INDEX_DATA,   /* index port selects W, data port = page  - TODO           */
+    EMIT_KINGSTON_C631 /* Kingston/C&T 82C631 add-in: OUT base+2,window; base+3,   */
+                       /*   page_lo; base+4,page_hi&83h (KTCEMM.SYS @1744h). map +  */
+                       /*   unmap (page 0x3FF) + probe (base+5 enable) all RE'd.    */
 } emitter_family_t;
 
 typedef enum {
@@ -26,6 +29,14 @@ typedef enum {
     COMMIT_ENABLE_ONCE, /* one-time enable at init (smbaker: OUT base+4, 1)        */
     COMMIT_PER_MAP      /* commit after every map (AST: OUT base|0x4001, 1)        */
 } commit_model_t;
+
+/* 8-bit-slot eligibility. The tier-0 provider serves EMS only on an 8-bit slot,
+ * so it must decline a card that needs a 16-bit AT slot (and advise the user). */
+typedef enum {
+    BUS8,            /* native 8-bit card; works in any slot                      */
+    BUS16_FALLBACK,  /* 16-bit card with an 8-bit mode (slot-detect/jumper)       */
+    BUS16_ONLY       /* true 16-bit card; needs a 16-bit AT slot                  */
+} slot_compat_t;
 
 typedef struct board_descriptor {
     const char       *name;
@@ -43,6 +54,7 @@ typedef struct board_descriptor {
     unsigned char     bus_width;     /* EMS-window data path: 8 or 16. Metadata    */
                                      /* only -- mapping regs are 8-bit either way. */
                                      /* The 8-vs-16 pair is the standing test gate.*/
+    unsigned char     slot_compat;   /* slot_compat_t: 8-bit-slot eligibility      */
 } board_descriptor_t;
 
 /* Filled descriptors (board.c) */
@@ -54,6 +66,17 @@ extern const board_descriptor_t board_picomem_ems;
  * 8-bit-behavior gate (see PLUS16_COMPARISON.md / aboveboard-analysis). */
 extern const board_descriptor_t board_above_board_plus;   /* 16-bit ISA */
 extern const board_descriptor_t board_above_board_plus8;  /*  8-bit ISA */
+/* Micro Mainframe EMS-5150(T): 8-bit PC/XT EMS card 86Box emulates (`ems5150`).
+ * The one tier-0 board with an emulated end-to-end validation path. */
+extern const board_descriptor_t board_ems5150t;
+
+/* Kingston KTM-16AT ("ATaboard!"): 16-bit AT board, CHIPS P82C631 EMS controller,
+ * hardware LIM EMS 4.0 on 286/386SX. Register model fully RE'd from KTCEMM.SYS as the
+ * EMIT_KINGSTON_C631 family (Kingston/C&T base+2 select / base+3 page-lo / base+4
+ * page-hi mapper, NOT high-offset). map + unmap (page 0x3FF) + a base+5-enable probe
+ * are all implemented and host-tested, and the board is now in the bd_detect table
+ * (BUS16_ONLY, so recognized on 286+ only). See docs/EMS_BOARD_CATALOG.md §4.1. */
+extern const board_descriptor_t board_kingston_ktm16at;
 
 /* Descriptor-driven emitter: write the map primitive into buf, return its
  * length, or 0 on out-of-range / unimplemented family. */
@@ -62,5 +85,54 @@ size_t bd_synthesize_map(const board_descriptor_t *bd, unsigned char *buf,
 
 /* Native window index for an absolute UMA segment, or -1 if unmappable. */
 int bd_window_for_seg(const board_descriptor_t *bd, unsigned int seg);
+
+/* Direct-OUT fast path for the single-OUT families (consecutive w/o commit,
+ * high-offset): fills port/val for one `OUT DX, AL` and returns 1, or 0 if the
+ * board needs the full emitter. Lets the hot map path skip the JIT round-trip;
+ * encoding matches bd_synthesize_map (verified in test_ems_board.c). */
+int bd_map_io(const board_descriptor_t *bd, unsigned char window, unsigned int page,
+              unsigned int *port, unsigned int *val);
+
+/* Disable a window: write the descriptor's unmap_value to its bank port. The
+ * manager calls this whenever a window goes to EMS_NIL (unmap / restore of an
+ * originally-unmapped window) so the hardware tracks the manager's map state.
+ * bd_synthesize_unmap emits the IF-preserving primitive (0 if out-of-range or an
+ * unsupported family); bd_unmap_io is the single-OUT fast-path twin (1 + port/val
+ * when eligible, else 0). Encodings match (verified in test_ems_board.c). */
+size_t bd_synthesize_unmap(const board_descriptor_t *bd, unsigned char *buf,
+                           unsigned char window);
+int bd_unmap_io(const board_descriptor_t *bd, unsigned char window,
+                unsigned int *port, unsigned int *val);
+
+/*--- run-time board recognition (board_detect.c) ---------------------------*
+ * The probe + selector live here, called from INIT (reclaimed init code) to
+ * decide whether to provision EMS at all. All hardware access is through the
+ * io_read_byte/io_write_byte seam, so the logic is host-testable.            */
+
+/* Is bd usable on a slot at this CPU tier? tier 0 = 8-bit slot (declines a
+ * BUS16_ONLY card); tier >= 1 accepts any. */
+int bd_slot_eligible(const board_descriptor_t *bd, int tier);
+
+/* Non-destructive presence probe: round-trips two distinct pages through the
+ * window-0 page register and checks the read-back, then unmaps. Returns 1 if a
+ * board answering bd's register model is present at bd->io_base, else 0.
+ * Only the readable consecutive/high-offset families are probed this way. */
+int bd_probe(const board_descriptor_t *bd);
+
+/* Walk the tier-0 candidate table; return the first descriptor that is
+ * slot-eligible for `tier` AND whose probe succeeds, or NULL if none. */
+const board_descriptor_t *bd_detect(int tier);
+
+/* Count the board's INSTALLED 16 KB pages (vs the descriptor's max_page
+ * ceiling): walk window 0, map each page, round-trip a page-keyed signature
+ * through the UMA frame. A populated page survives; an unpopulated one reads
+ * open bus (the board disables the window past its size) -- the walk stops at
+ * the first gap. An anchor re-read of page 0 catches boards that wrap-alias
+ * rather than float. Restores window 0 to unmapped. Returns the installed page
+ * count, or 0 for a non-probeable family (AST/index-data) or no usable frame --
+ * the caller then falls back to the descriptor ceiling. The auto API-level
+ * decision (ems_detect_level) keys off this so a partially-stuffed board gets
+ * lean EMS 3.2. INIT-only; reaches RAM solely via the bd_mem_* seam. */
+unsigned int bd_count_pages(const board_descriptor_t *bd);
 
 #endif /* BOARD_H */

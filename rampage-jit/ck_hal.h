@@ -95,6 +95,12 @@ const chipset_ops_t *ck286_detect(void);
 unsigned char io_read_byte(unsigned int port);
 void          io_write_byte(unsigned int port, unsigned char val);
 
+/* Absolute (segment:offset) memory byte access, for the EMS installed-RAM probe
+ * (board_detect.c bd_count_pages): on the target a far-pointer read/write; on a
+ * host build it routes to the simulated board so the probe is unit-testable. */
+unsigned char bd_mem_read(unsigned int seg, unsigned int off);
+void          bd_mem_write(unsigned int seg, unsigned int off, unsigned char val);
+
 unsigned char legacy_read_reg(unsigned int index_port, unsigned int data_port,
                               unsigned char reg);
 void          legacy_write_reg(unsigned int index_port, unsigned int data_port,
@@ -127,6 +133,21 @@ void          cksim_set_reg_window(int lo, int hi);
 /* 8042 output-port simulation (bit1 = A20) for the KBC A20 method. */
 void          cksim_set_kbc_out(unsigned char v);
 unsigned char cksim_get_kbc_out(void);
+/* Install/clear a simulated bank-switched EMS board for board_detect.c probe
+ * tests. high_offset: 1 = base|(W<<14) decode, 0 = consecutive base+W. */
+void          cksim_board_install(unsigned int base, int high_offset,
+                                  unsigned char windows, unsigned int max_page);
+void          cksim_board_clear(void);
+/* Restrict the simulated board's POPULATED page count (default = max_page+1, a
+ * fully-stuffed card). Sets how many 16 KB pages bd_mem_read/write back with RAM;
+ * pages >= this read open bus (0xFF), modelling a partially-populated board. */
+void          cksim_board_set_installed(unsigned int pages);
+/* Install a simulated Kingston/82C631 add-in board (EMIT_KINGSTON_C631) for the
+ * bd_probe_kingston test: base+2 select / base+3 page-lo / base+4 page-hi per
+ * logical register, gated by the base+5 enable bit. Mutually exclusive with
+ * cksim_board_install. */
+void          cksim_kingston_install(unsigned int base);
+void          cksim_kingston_clear(void);
 #endif
 
 #endif /* CK_HAL_H */

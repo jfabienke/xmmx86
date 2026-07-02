@@ -14,6 +14,9 @@
 
 unsigned char io_read_byte(unsigned int port)            { return (unsigned char)inp(port); }
 void          io_write_byte(unsigned int port, unsigned char val) { outp(port, val); }
+/* bd_mem_read/bd_mem_write (the EMS frame probe seam) are TARGET-defined in
+ * bd_io.c, which the tier-0 EMS blob links instead of this file; the XMS tiers
+ * that link ck_io.c don't use them. The host simulation below provides them. */
 
 #else /* ---- host I/O simulation ---- */
 
@@ -26,8 +29,65 @@ static unsigned char sim_kbc_out = 0x01; /* 8042 output port: bit1=A20, bit0=!re
 static unsigned char sim_kbc_cmd;        /* last command byte written to 0x64       */
 static int           sim_kbc_rdpend;     /* 1 => next 0x60 read returns output port */
 
+/* Simulated bank-switched EMS board (for board_detect.c probe tests). Models the
+ * two register decodes from 86Box isamem.c: high-offset (window W reg at
+ * base|(W<<14)) and consecutive (base+W). A page register reads back as
+ * page | (enabled ? 0x80 : 0); an absent board floats to 0xFF (default below). */
+static int           sim_bd_active;
+static unsigned int  sim_bd_base;
+static int           sim_bd_hioff;       /* 1 = high-offset, 0 = consecutive       */
+static unsigned char sim_bd_windows;
+static unsigned int  sim_bd_maxpage;
+static unsigned char sim_bd_page[8];
+static unsigned char sim_bd_en[8];
+/* Installed-RAM model for the bd_count_pages probe: sim_bd_installed populated
+ * 16 KB pages, each holding one signature byte at frame offset 0 (the probe only
+ * touches offset 0 of window 0). A page >= sim_bd_installed has no RAM -> the
+ * frame reads open bus (0xFF) and writes are dropped, mirroring 86Box isamem
+ * disabling the window when the page exceeds the configured size. */
+static unsigned int  sim_bd_installed;
+static unsigned char sim_bd_cell[512];
+
+/* Simulated Kingston/82C631 add-in board (EMIT_KINGSTON_C631 probe tests): base+0
+ * status/regset, base+1 regset select, base+2 logical-register select, base+3/+4
+ * page lo/hi per register, base+5 control/enable. The page registers respond only
+ * when the mapper is enabled (base+5 bit7), mirroring KTCEMM's enable-then-test. */
+static int           sim_kbd_active;
+static unsigned int  sim_kbd_base;
+static unsigned char sim_kbd_sel;          /* current logical register (base+2)    */
+static unsigned char sim_kbd_lo[64];       /* page-low per register (base+3)       */
+static unsigned char sim_kbd_hi[64];       /* page-high/ctrl per register (base+4) */
+static unsigned char sim_kbd_ctl;          /* base+5 control/enable                */
+static unsigned char sim_kbd_regset;       /* base+1 register-set select           */
+
+static int sim_bd_decode(unsigned int port, int *vpage)
+{
+    if (!sim_bd_active) return 0;
+    if (sim_bd_hioff) {
+        if ((port & 0x3FFFu) == sim_bd_base) {
+            unsigned int w = port >> 14;
+            if (w < sim_bd_windows) { *vpage = (int) w; return 1; }
+        }
+        return 0;
+    }
+    if (port >= sim_bd_base && port < sim_bd_base + sim_bd_windows) {
+        *vpage = (int)(port - sim_bd_base);
+        return 1;
+    }
+    return 0;
+}
+
 unsigned char io_read_byte(unsigned int port)
 {
+    if (sim_kbd_active && port >= sim_kbd_base && port <= sim_kbd_base + 5) {
+        unsigned int off = port - sim_kbd_base;
+        if (off == 0) return (unsigned char)(sim_kbd_regset & 0x07); /* status/current regset */
+        if (off == 5) return sim_kbd_ctl;
+        if (!(sim_kbd_ctl & 0x80)) return 0xFF;             /* mapper disabled -> float */
+        if (off == 3) return sim_kbd_lo[sim_kbd_sel & 0x3F];
+        if (off == 4) return sim_kbd_hi[sim_kbd_sel & 0x3F];
+        return 0xFF;
+    }
     if (port == 0x22) return sim_idx;   /* index latch reads back (real NEAT) */
     if (port == 0x23) {
         if ((int) sim_idx >= sim_win_lo && (int) sim_idx <= sim_win_hi)
@@ -40,19 +100,47 @@ unsigned char io_read_byte(unsigned int port)
         if (sim_kbc_rdpend) { sim_kbc_rdpend = 0; return sim_kbc_out; }
         return 0xFF;
     }
+    {   /* simulated board page register? */
+        int vp;
+        if (sim_bd_decode(port, &vp))
+            return (unsigned char)(sim_bd_page[vp] | (sim_bd_en[vp] ? 0x80 : 0));
+    }
     return 0xFF;                        /* unmapped -> floating bus */
 }
 
 void io_write_byte(unsigned int port, unsigned char val)
 {
+    if (sim_kbd_active && port >= sim_kbd_base && port <= sim_kbd_base + 5) {
+        unsigned int off = port - sim_kbd_base;
+        if      (off == 1) sim_kbd_regset = val;
+        else if (off == 2) sim_kbd_sel = (unsigned char)(val & 0x3F);
+        else if (off == 5) sim_kbd_ctl = val;
+        else if (sim_kbd_ctl & 0x80) {              /* page regs writable only when enabled */
+            if      (off == 3) sim_kbd_lo[sim_kbd_sel] = val;
+            else if (off == 4) sim_kbd_hi[sim_kbd_sel] = val;
+        }
+        return;
+    }
     if (port == 0x22)      sim_idx = val;
     else if (port == 0x23) sim_regs[sim_idx] = val;
     else if (port == 0x92) sim_p92 = val;
     else if (port == 0x64) { sim_kbc_cmd = val; if (val == 0xD0) sim_kbc_rdpend = 1; }
     else if (port == 0x60) { if (sim_kbc_cmd == 0xD1) { sim_kbc_out = val; sim_kbc_cmd = 0; } }
+    else {
+        int vp;
+        if (sim_bd_decode(port, &vp)) {
+            if (sim_bd_hioff) {
+                sim_bd_page[vp] = (unsigned char)(val & 0x7f);
+                sim_bd_en[vp]   = (val & 0x80) ? 1 : 0;
+            } else {                            /* consecutive: value is the page */
+                sim_bd_page[vp] = val;
+                sim_bd_en[vp]   = (val <= sim_bd_maxpage) ? 1 : 0;
+            }
+        }
+    }
 }
 
-void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; }
+void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; sim_bd_active=0; sim_kbd_active=0; }
 void          cksim_set_reg(unsigned char reg, unsigned char val) { sim_regs[reg] = val; }
 unsigned char cksim_get_reg(unsigned char reg)              { return sim_regs[reg]; }
 void          cksim_set_p92(unsigned char val)              { sim_p92 = val; }
@@ -60,6 +148,66 @@ unsigned char cksim_get_p92(void)                           { return sim_p92; }
 void          cksim_set_reg_window(int lo, int hi)          { sim_win_lo = lo; sim_win_hi = hi; }
 void          cksim_set_kbc_out(unsigned char v)            { sim_kbc_out = v; }
 unsigned char cksim_get_kbc_out(void)                       { return sim_kbc_out; }
+
+/* Install a simulated EMS board so board_detect.c's probe sees it.
+ * high_offset: 1 = base|(W<<14) decode (EMS-5150T/Above Board/RAMpage),
+ *              0 = consecutive base+W decode (Lo-tech). */
+void cksim_board_install(unsigned int base, int high_offset,
+                         unsigned char windows, unsigned int max_page)
+{
+    int i;
+    sim_bd_active  = 1;
+    sim_bd_base    = base;
+    sim_bd_hioff   = high_offset;
+    sim_bd_windows = (windows > 8) ? 8 : windows;
+    sim_bd_maxpage = max_page;
+    sim_bd_installed = (max_page + 1u > 512u) ? 512u : (max_page + 1u);  /* full by default */
+    for (i = 0; i < 8; i++) { sim_bd_page[i] = 0; sim_bd_en[i] = 0; }
+    for (i = 0; i < 512; i++) sim_bd_cell[i] = 0xFF;
+    sim_kbd_active = 0;            /* mutually exclusive with the Kingston sim */
+}
+void cksim_board_clear(void) { sim_bd_active = 0; }
+
+/* Install a simulated Kingston/82C631 add-in board for the EMIT_KINGSTON_C631 probe
+ * (base+2 select / base+3 page-lo / base+4 page-hi per logical register, gated by
+ * the base+5 enable bit). Mutually exclusive with the simple-board sim above. */
+void cksim_kingston_install(unsigned int base)
+{
+    int i;
+    sim_kbd_active = 1; sim_kbd_base = base;
+    sim_kbd_sel = 0; sim_kbd_ctl = 0; sim_kbd_regset = 0;
+    for (i = 0; i < 64; i++) { sim_kbd_lo[i] = 0; sim_kbd_hi[i] = 0; }
+    sim_bd_active = 0;
+}
+void cksim_kingston_clear(void) { sim_kbd_active = 0; }
+
+/* Restrict the populated page count (default = full = max_page+1). */
+void cksim_board_set_installed(unsigned int pages)
+{
+    sim_bd_installed = (pages > 512u) ? 512u : pages;
+}
+
+/* Absolute memory access through the simulated board: window 0's currently
+ * latched page selects a per-page signature cell when that page has RAM, else
+ * open bus. The probe uses only window 0 / frame offset 0, so seg/off only need
+ * to resolve "is this the frame?" -- modelled as "the board owns all reads here".*/
+unsigned char bd_mem_read(unsigned int seg, unsigned int off)
+{
+    unsigned int pg;
+    (void)seg; (void)off;
+    if (!sim_bd_active) return 0xFF;
+    pg = sim_bd_page[0];
+    if (sim_bd_en[0] && pg < sim_bd_installed && pg < 512u) return sim_bd_cell[pg];
+    return 0xFF;                                   /* no RAM behind this page */
+}
+void bd_mem_write(unsigned int seg, unsigned int off, unsigned char val)
+{
+    unsigned int pg;
+    (void)seg; (void)off;
+    if (!sim_bd_active) return;
+    pg = sim_bd_page[0];
+    if (sim_bd_en[0] && pg < sim_bd_installed && pg < 512u) sim_bd_cell[pg] = val;
+}
 
 #endif
 

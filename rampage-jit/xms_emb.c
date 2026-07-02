@@ -18,6 +18,13 @@
 
 #include "xms.h"
 #include "gxfer.h"            /* g_xfer_copy_lin: the CPU-dispatched mover */
+#include "cache_abi.h"        /* SPEED_* classes (host-safe; struct is __WATCOMC__-gated) */
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+#include "board.h"            /* board_descriptor_t: the resident board bookkeeping (Phase 4) */
+#endif
+#if !defined(__WATCOMC__)     /* the windowed Move + host sim: host only (target far-calls the blob) */
+#include "xms_board.h"        /* xms_board_move_walk / xms_board_host_* (Phase 4) */
+#endif
 
 #define EMB_NONE  0xFFFFFFFFUL
 
@@ -25,8 +32,12 @@
 typedef struct {
     unsigned char used;
     unsigned char lock;
-    unsigned long base_kb;
-    unsigned long size_kb;
+    unsigned long base_kb;             /* linear KB; 0 (poison) when on_board       */
+    unsigned long size_kb;             /* byte size in KB (a multiple of 16 on board)*/
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)   /* XMS-from-EMS-board (Phase 4): host + */
+    unsigned char on_board;            /* the CACHE-blob target (the walk far-calls the   */
+    unsigned int  board_page;          /* blob; the bookkeeping below is resident engine).*/
+#endif
 } emb_handle_t;
 
 typedef struct {
@@ -40,6 +51,24 @@ static emb_extent_t  g_free[XMS_MAX_HANDLES + 1];
 static int           g_freen = 0;
 static unsigned long g_pool_base = 0;   /* KB (used by the host move model) */
 static unsigned long g_pool_end  = 0;   /* KB: base + installed size (fn 88h ECX) */
+
+/* RAM-board caching (Phase 2) fast/slow boundary: the lowest board base, set in
+ * xms_emb_add_slow (which then bumps g_pool_end to the board TOP, erasing it).
+ * The free list is PARTITIONED here -- extent_free never coalesces across it --
+ * so every free extent, hence every allocation, is wholly fast (< boundary) or
+ * wholly slow (>= boundary), never straddling. On a non-board target build the
+ * symbol is absent and TIER_SPLIT collapses to 0 (plain coalescing, zero cost). */
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+static unsigned long g_slow_base_kb = 0;   /* 0 = no board registered */
+#define TIER_SPLIT(j)  ((g_slow_base_kb != 0) && ((j) == g_slow_base_kb))
+/* g_board_speed_class: advisory tiering verdict the SEED-time probe measured (set
+ * in cache_drive_seed); migrate-on-Lock acts only when the board is genuinely
+ * slower. Non-static -- the host test reads it via extern. */
+unsigned char g_board_speed_class = SPEED_UNKNOWN;
+#define MIGRATE_WORTHWHILE(c) ((c) == SPEED_SLOW || (c) == SPEED_VERYSLOW)
+#else
+#define TIER_SPLIT(j)  0
+#endif
 
 /*--- free-extent allocator -------------------------------------------------*/
 static unsigned long extent_alloc(unsigned long kb)
@@ -74,20 +103,105 @@ static void extent_free(unsigned long base, unsigned long size)
     g_free[pos].size_kb = size;
     g_freen++;
 
-    /* coalesce with the following extent, then with the preceding one */
+    /* coalesce with the following extent, then with the preceding one -- but
+     * NEVER across the fast/slow tier boundary (TIER_SPLIT), so no block straddles. */
     if (pos + 1 < g_freen &&
-        g_free[pos].base_kb + g_free[pos].size_kb == g_free[pos + 1].base_kb) {
+        g_free[pos].base_kb + g_free[pos].size_kb == g_free[pos + 1].base_kb &&
+        !TIER_SPLIT(g_free[pos + 1].base_kb)) {
         g_free[pos].size_kb += g_free[pos + 1].size_kb;
         for (i = pos + 1; i < g_freen - 1; i++) g_free[i] = g_free[i + 1];
         g_freen--;
     }
     if (pos > 0 &&
-        g_free[pos - 1].base_kb + g_free[pos - 1].size_kb == g_free[pos].base_kb) {
+        g_free[pos - 1].base_kb + g_free[pos - 1].size_kb == g_free[pos].base_kb &&
+        !TIER_SPLIT(g_free[pos].base_kb)) {
         g_free[pos - 1].size_kb += g_free[pos].size_kb;
         for (i = pos; i < g_freen - 1; i++) g_free[i] = g_free[i + 1];
         g_freen--;
     }
 }
+
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)   /* Phase 4: host + CACHE-blob target */
+/*--- board page pool (XMS-from-EMS-board, Phase 4) --------------------------*
+ * A bank-switched board's 16 KB pages are NOT linear -- they cannot flow through
+ * the extent allocator above (linear KB, partitioned at the tier boundary). They
+ * get their own page-unit first-fit free list, structurally a clone of
+ * extent_alloc/extent_free. Set up once from the detected board. This bookkeeping
+ * is RESIDENT engine state on target (the CACHE build); the windowed Move itself
+ * lives in the blob and is reached via board_move_dispatch -> CACHE_OFF_MOVE. */
+static const board_descriptor_t *g_board_bd    = 0;   /* the bank-switched board   */
+static unsigned int              g_board_frame = 0;   /* its UMA page-frame segment */
+
+typedef struct { unsigned int first_page, page_count; } board_extent_t;
+static board_extent_t g_bfree[XMS_MAX_HANDLES + 1];
+static int            g_bfreen = 0;
+
+#define BOARD_NONE  0xFFFFu
+
+static unsigned int board_alloc(unsigned int pages)   /* first-fit; BOARD_NONE if none */
+{
+    int i, j;
+    if (pages == 0) return 0;
+    for (i = 0; i < g_bfreen; i++) {
+        if (g_bfree[i].page_count >= pages) {
+            unsigned int first = g_bfree[i].first_page;
+            g_bfree[i].first_page += pages;
+            g_bfree[i].page_count -= pages;
+            if (g_bfree[i].page_count == 0) {
+                for (j = i; j < g_bfreen - 1; j++) g_bfree[j] = g_bfree[j + 1];
+                g_bfreen--;
+            }
+            return first;
+        }
+    }
+    return BOARD_NONE;
+}
+
+static void board_free(unsigned int first, unsigned int pages)  /* sorted insert + coalesce */
+{
+    int i, pos;
+    if (pages == 0) return;
+    pos = g_bfreen;
+    for (i = 0; i < g_bfreen; i++) if (g_bfree[i].first_page > first) { pos = i; break; }
+    for (i = g_bfreen; i > pos; i--) g_bfree[i] = g_bfree[i - 1];
+    g_bfree[pos].first_page = first; g_bfree[pos].page_count = pages; g_bfreen++;
+    if (pos + 1 < g_bfreen &&
+        g_bfree[pos].first_page + g_bfree[pos].page_count == g_bfree[pos + 1].first_page) {
+        g_bfree[pos].page_count += g_bfree[pos + 1].page_count;
+        for (i = pos + 1; i < g_bfreen - 1; i++) g_bfree[i] = g_bfree[i + 1];
+        g_bfreen--;
+    }
+    if (pos > 0 &&
+        g_bfree[pos - 1].first_page + g_bfree[pos - 1].page_count == g_bfree[pos].first_page) {
+        g_bfree[pos - 1].page_count += g_bfree[pos].page_count;
+        for (i = pos; i < g_bfreen - 1; i++) g_bfree[i] = g_bfree[i + 1];
+        g_bfreen--;
+    }
+}
+
+/* Register the detected bank-switched board as an XMS page pool. */
+void xms_board_pool_init(const board_descriptor_t *bd, unsigned int frame_seg,
+                         unsigned int first_page, unsigned int n_pages)
+{
+    g_board_bd = bd; g_board_frame = frame_seg; g_bfreen = 0;
+    if (n_pages > 0) { g_bfree[0].first_page = first_page; g_bfree[0].page_count = n_pages; g_bfreen = 1; }
+}
+
+/* Total / largest FREE board capacity in KB (for QueryFree). */
+static unsigned long board_free_total_kb(void)
+{
+    int i; unsigned long t = 0;
+    for (i = 0; i < g_bfreen; i++) t += (unsigned long) g_bfree[i].page_count * 16UL;
+    return t;
+}
+static unsigned long board_free_largest_kb(void)
+{
+    int i; unsigned long m = 0;
+    for (i = 0; i < g_bfreen; i++)
+        if ((unsigned long) g_bfree[i].page_count * 16UL > m) m = (unsigned long) g_bfree[i].page_count * 16UL;
+    return m;
+}
+#endif
 
 static emb_handle_t *handle_get(unsigned int h)
 {
@@ -118,6 +232,9 @@ int xms_emb_init(unsigned long base_kb, unsigned long size_kb, unsigned int num_
     g_nh = num_handles;
     for (i = 0; i < XMS_MAX_HANDLES; i++) {
         g_h[i].used = 0; g_h[i].lock = 0; g_h[i].base_kb = 0; g_h[i].size_kb = 0;
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+        g_h[i].on_board = 0; g_h[i].board_page = 0;
+#endif
     }
     g_pool_base = base_kb;
     g_pool_end  = base_kb + size_kb;
@@ -127,10 +244,234 @@ int xms_emb_init(unsigned long base_kb, unsigned long size_kb, unsigned int num_
         g_free[0].size_kb = size_kb;
         g_freen = 1;
     }
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+    g_slow_base_kb      = 0;             /* no board until add_slow registers one  */
+    g_board_speed_class = SPEED_UNKNOWN; /* don't let a stale verdict fire migration */
+#endif
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)   /* Phase 4 board pool reset */
+    g_bfreen = 0; g_board_bd = 0; g_board_frame = 0;
+#endif
     return 1;
 }
+
 #if defined(__WATCOMC__)
 #pragma code_seg ("_TEXT", "CODE")
+#endif
+
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+/* Register an ISA RAM board as a slower XMS extent above the fast motherboard
+ * pool (RAM-board caching, ISA_BOARD_MEMORY.md §6). The board's linear base must
+ * lie at/above the fast pool end -- a hole between them is fine (the doc's
+ * disjoint-extent case); extents never span it. Fast-first placement is then
+ * automatic and free: the free list is address-sorted and the board sits above
+ * motherboard RAM, so the existing first-fit serves the fast extent first and
+ * spills to the board, and the existing mover reaches the board (linear).
+ *
+ * Residency: this is the registration primitive the caching hook calls (target,
+ * gated XMM_CACHE) and host-test scaffolding (proves the resident allocator
+ * handles a slow extent end-to-end). The substantial caching logic -- recognize,
+ * probe -- stays in the SEPARATE, board-conditional blob (never linked into the
+ * engine), so a board-less machine carries only the minimal hook below, not the
+ * module. Returns 1, or 0 if the base overlaps the fast pool or the list is full. */
+int xms_emb_add_slow(unsigned long base_kb, unsigned long size_kb)
+{
+    if (size_kb == 0)             return 1;          /* nothing to add */
+    if (base_kb < g_pool_end)     return 0;          /* board must sit above fast RAM */
+    if (g_freen >= (int)(XMS_MAX_HANDLES + 1)) return 0;
+
+    if (g_slow_base_kb == 0 || base_kb < g_slow_base_kb)
+        g_slow_base_kb = base_kb;                    /* set boundary BEFORE the insert, so */
+    extent_free(base_kb, size_kb);                   /* extent_free won't coalesce a contiguous */
+                                                     /* board onto the fast tail (TIER_SPLIT). */
+    if (base_kb + size_kb > g_pool_end) g_pool_end = base_kb + size_kb;
+    return 1;
+}
+#endif
+
+#if defined(XMM_CACHE)
+/*--- the minimal resident hook that drives the board-conditional caching blob --*
+ * Engine-side seam for RAM-board caching. The substantial logic (recognize +
+ * probe) lives in the separate blob the stub places only when a board is found;
+ * a board-less machine pays only what is below. cache_drive_seed runs once, from
+ * xmmeng.asm on the first XMS call, iff the stub placed a blob (boot_cache_seg
+ * != 0). It runs in engine context (SS=DS=CS=engine) AFTER g_xfer is up. */
+#include <dos.h>                         /* MK_FP / FP_SEG / FP_OFF */
+/* cache_abi.h is now included unconditionally at the top of the file. */
+
+#define CACHE_MAX_KB  8192UL             /* search bound above the fast pool (KB) */
+
+/* The blob calls these back through cfg->peek/poke via the stack-switching far
+ * thunks in xmmeng.asm, which enter here with engine SS=DS=CS. They bounce one
+ * word through the resident mover, exactly as xmem_read16/write16 do (xmem.c is
+ * not linked into the engine). A single DGROUP scratch word suffices -- the
+ * probe is single-threaded and INIT-time. */
+static unsigned char cseam_b2[2];
+static unsigned long cseam_lin(const void __far *p)
+{
+    return ((unsigned long) FP_SEG(p) << 4) + (unsigned long) FP_OFF(p);
+}
+unsigned int cache_peek_c(unsigned long phys)
+{
+    /* The mover can REFUSE (rc != 0: fast path unproven, or no >1 MB mover). A
+     * refused read MUST read as open bus, never as the scratch word's stale
+     * contents -- otherwise a failing mover echoes the last poke back and the
+     * extent probe sees a phantom "RAM block" at any address (the 2026-07-01
+     * phantom-64KB bug: g_fast was 0 on a 0-ext machine, every copy no-op'd,
+     * and the echo faked exactly one block). */
+    if (g_xfer_copy_lin(cseam_lin(cseam_b2), phys, 2UL) != 0)
+        return 0xFFFFu;                              /* refused -> open bus */
+    return (unsigned int)(cseam_b2[0] | ((unsigned int) cseam_b2[1] << 8));
+}
+void cache_poke_c(unsigned long phys, unsigned int val)
+{
+    cseam_b2[0] = (unsigned char)(val & 0xFF);
+    cseam_b2[1] = (unsigned char)(val >> 8);
+    /* rc ignored deliberately: a refused write IS a dropped write (open-bus
+     * semantics); the paired peek above is what fails loud. */
+    g_xfer_copy_lin(phys, cseam_lin(cseam_b2), 2UL);
+}
+
+/* The blob's SEED-time latency probe drives a BULK copy through cfg->copy(); the
+ * params ride the cfg struct so the parameterless thunk needs no arg marshaling
+ * across the stack switch. The engine reads them through the far view it keeps of
+ * the blob cfg (cseam_cfg, set in cache_drive_seed). */
+static struct cache_cfg far *cseam_cfg = 0;
+static unsigned int cseam_blob_seg = 0;   /* placed caching blob seg (Phase 4 move far-call) */
+static unsigned int cseam_blob_off = 0;   /* placed caching blob base offset                */
+void cache_copy_c(void)
+{
+    /* Carry the mover's verdict back through the cfg: the calibrate path only
+     * degrades to SPEED_UNKNOWN on failure, but the Phase 4 windowed Move moves
+     * REAL DATA through this seam (xb_ext_copy) -- a silent refusal there would
+     * be silent corruption. */
+    cseam_cfg->copy_rc = g_xfer_copy_lin(cseam_cfg->bench_dst, cseam_cfg->bench_src,
+                                         (uint32_t) cseam_cfg->bench_len);
+}
+
+/* g_board_speed_class (the advisory tiering verdict) is defined below in the
+ * broad RAM-board guard, so Phase 2's migrate-on-Lock -- which is NOT XMM_CACHE-
+ * only -- and the host tests can see it. cache_drive_seed sets it (line below). */
+
+/* Seam far pointers to the asm thunks, BUILT AT RUNTIME in xmmeng.asm: the
+ * engine's placement segment (CS) is unknown at link time, so a compile-time far
+ * pointer to the thunks is an invalid flat-model relocation. */
+extern unsigned int (far *cseam_peek_fp)(unsigned long phys);
+extern void         (far *cseam_poke_fp)(unsigned long phys, unsigned int val);
+extern void         (far *cseam_copy_fp)(void);
+
+void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off)
+{
+    unsigned int        cfg_off;
+    struct cache_cfg far *cfg;
+    void (far *seed)(void);
+
+    /* The blob was relocated for cache_off, so its published cfg pointer is
+     * already cache_off-relative and the entry jmps are PC-relative -- find both
+     * through cache_off. */
+    cfg_off = *(unsigned int far *) MK_FP(cache_seg, cache_off + CACHE_OFF_CFGPTR);
+    cfg     = (struct cache_cfg far *) MK_FP(cache_seg, cfg_off);
+    cseam_cfg = cfg;                     /* far view for cache_copy_c            */
+    cseam_blob_seg = cache_seg;          /* stash for the Phase 4 move far-call  */
+    cseam_blob_off = cache_off;
+
+    cfg->peek         = cseam_peek_fp;   /* borrowed-mover seam (built in asm)   */
+    cfg->poke         = cseam_poke_fp;
+    cfg->copy         = cseam_copy_fp;
+    /* A linear board extent always sits above the motherboard extended top, which
+     * is above the reserved 64 KB HMA (1024..1088 KB). On a machine with 0
+     * motherboard-extended RAM, g_pool_end is 1024, so an unclamped probe starts
+     * AT the HMA -- and where the HMA is real RAM (e.g. 86Box provides it even at
+     * mem_size=640, with BIOS Ext=0 so the engine never claims it) it latches a
+     * phantom 64 KB "extent" that pre-empts a bank-switched board. Never probe the
+     * HMA: clamp the search base to the top of the HMA. */
+    cfg->base_kb      = (g_pool_end < 1088UL) ? 1088UL : g_pool_end;
+    cfg->fast_base_kb = g_pool_base;     /* fast reference for the latency probe */
+    cfg->max_kb       = CACHE_MAX_KB;    /* search bound                         */
+    cfg->size_kb      = 0;
+    cfg->board_pages  = 0;               /* Phase 4: 0 unless SEED finds a bank-switched board */
+    cfg->speed_class  = SPEED_UNKNOWN;
+
+    seed = (void (far *)(void)) MK_FP(cache_seg, cache_off + CACHE_OFF_SEED);
+    /* cache_probe_extent / cache_calibrate touch LINEAR addresses >= 1 MB. A20
+     * MUST be on for that: with A20 off, every probe address wraps into
+     * conventional RAM, round-trips its signature there, and the walk latches a
+     * large PHANTOM "extent" that pre-empts the bank-switched board registration.
+     * The first XMS call can arrive with A20 off (FreeDOS, no DOS=HIGH), so
+     * bracket the probe exactly like Move does. */
+    {
+        unsigned char a20err;
+        xms_a20_local_enable(&a20err);
+        /* Prove the borrowed mover BEFORE the blob probes with it. g_fast is
+         * normally established lazily by the Move handler (fast_path_ensure,
+         * xms_core.c), but the seed runs on the FIRST XMS call -- before any
+         * Move -- so without this the probe always borrowed an UNPROVEN mover
+         * whose copies all refuse (backend_copy: !g_fast -> -1) and the probe
+         * read open bus everywhere. Same recipe as fast_path_ensure: a throwaway
+         * 1 KB EMB as the >1 MB scratch; A20 is already up (bracket above). On a
+         * machine with no extended pool the alloc fails and the mover stays
+         * unproven -- correctly: there is no linear >1 MB RAM to probe there,
+         * peek fails loud as open bus, and a bank-switched board still registers. */
+        {
+            unsigned int  sh;
+            unsigned char se   = 0;
+            unsigned long slin = 0;
+            if (xms_emb_alloc(1UL, &sh, &se)) {
+                if (xms_emb_lock(sh, &slin, &se)) {
+                    g_xfer_self_test((uint32_t) slin);
+                    xms_emb_unlock(sh, &se);
+                }
+                xms_emb_free(sh, &se);
+            }
+        }
+        seed();                          /* blob probes + calibrates the board   */
+        xms_a20_local_disable(&a20err);
+    }
+
+    if (cfg->size_kb) {                  /* linear board -> slow XMS extent (#79) */
+        xms_emb_add_slow(cfg->base_kb, cfg->size_kb);   /* register where the probe verified RAM */
+        g_board_speed_class = (unsigned char) cfg->speed_class;  /* advisory; Phase 2 acts */
+    } else if (cfg->board_pages) {       /* bank-switched board -> XMS page pool (§8) */
+        /* The board descriptor + frame live in the blob (g_cache_bd); the engine's
+         * board_move_dispatch far-calls the blob for the actual banking, so bd is 0
+         * here -- only the page count + frame need registering. */
+        xms_board_pool_init(0, cfg->board_frame, 0, cfg->board_pages);
+    }
+}
+#endif
+
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+/* Run one windowed board Move (XMS-from-EMS-board, §8). HOST: call the walk
+ * directly (the walk + host sim are linked in). TARGET (CACHE blob placed): the
+ * walk lives in the blob, so marshal the params into the blob cfg and far-call
+ * CACHE_OFF_MOVE. The CALLER brackets A20 for an extended endpoint (so the Lock
+ * migrate can fail-loud if A20 won't come up); this seam only moves bytes.
+ * Returns 0 iff every chunk copied: the ext side rides the borrowed mover, which
+ * can REFUSE (g_xfer rc != 0), and a refused data move must fail the XMS call,
+ * never silently succeed with nothing moved. */
+static int board_move_dispatch(unsigned int board_page, unsigned long boff,
+                               unsigned long other_lin, int to_board,
+                               int other_is_ext, unsigned long len)
+{
+#if defined(__WATCOMC__)
+    void (far *mv)(void);
+    if (cseam_cfg == 0 || cseam_blob_seg == 0) return -1;   /* blob not placed */
+    cseam_cfg->copy_rc    = 0;
+    cseam_cfg->mv_rc      = 0;
+    cseam_cfg->mv_page    = board_page;
+    cseam_cfg->mv_boff    = boff;
+    cseam_cfg->mv_other   = other_lin;
+    cseam_cfg->mv_len     = len;
+    cseam_cfg->mv_toboard = (unsigned char) to_board;
+    cseam_cfg->mv_ext     = (unsigned char) other_is_ext;
+    mv = (void (far *)(void)) MK_FP(cseam_blob_seg, cseam_blob_off + CACHE_OFF_MOVE);
+    mv();                                                /* blob banks + copies through the frame */
+    return cseam_cfg->mv_rc ? -1 : 0;
+#else
+    xms_board_move_walk(g_board_bd, g_board_frame, board_page, boff,
+                        other_lin, to_board, other_is_ext, len);
+    return 0;                            /* host sim copies never refuse */
+#endif
+}
 #endif
 
 /* Highest ending linear/physical address of the managed extended pool, in bytes
@@ -148,6 +489,10 @@ int xms_emb_query_free(unsigned long *largest_kb, unsigned long *total_kb)
         total += g_free[i].size_kb;
         if (g_free[i].size_kb > largest) largest = g_free[i].size_kb;
     }
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)     /* Phase 4 board pool capacity */
+    total += board_free_total_kb();                 /* bank-switched board capacity */
+    if (board_free_largest_kb() > largest) largest = board_free_largest_kb();
+#endif
     if (largest_kb) *largest_kb = largest;
     if (total_kb)   *total_kb   = total;
     return 1;
@@ -162,25 +507,73 @@ int xms_emb_alloc(unsigned long size_kb, unsigned int *handle, unsigned char *er
 
     if (size_kb == 0) {
         g_h[i].used = 1; g_h[i].lock = 0; g_h[i].base_kb = 0; g_h[i].size_kb = 0;
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+        g_h[i].on_board = 0;
+#endif
         if (handle) *handle = i + 1;
         if (err) *err = 0;
         return 1;
     }
     base = extent_alloc(size_kb);
-    if (base == EMB_NONE) { if (err) *err = XMS_ERR_NO_EXT_MEM; return 0; }  /* 0xA0 */
+    if (base == EMB_NONE) {
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)   /* Phase 4 inc 3: fast-first spill */
+        /* Motherboard-extended RAM is exhausted; if a bank-switched board pool has
+         * free pages, spill this allocation onto it (slower, but memory). The address-
+         * sorted extent allocator already served fast RAM first, so this is the tail.
+         * (Gate on free pages, not g_board_bd -- the host sim registers a NULL bd.) */
+        if (g_bfreen > 0) return xms_emb_alloc_board(size_kb, handle, err);
+#endif
+        if (err) *err = XMS_ERR_NO_EXT_MEM; return 0;                        /* 0xA0 */
+    }
     g_h[i].used = 1; g_h[i].lock = 0; g_h[i].base_kb = base; g_h[i].size_kb = size_kb;
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+    g_h[i].on_board = 0;
+#endif
     if (handle) *handle = i + 1;
     if (err) *err = 0;
     return 1;
 }
+
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)   /* Phase 4: host + CACHE target */
+/* Allocate an EMB out of the bank-switched board's page pool (Phase 4). size_kb is
+ * rounded UP to whole 16 KB pages. base_kb is poisoned to 0 -- a board EMB has no
+ * linear address; it is reached only through the windowed Move. */
+int xms_emb_alloc_board(unsigned long size_kb, unsigned int *handle, unsigned char *err)
+{
+    unsigned int i, pages, first;
+    for (i = 0; i < g_nh; i++) if (!g_h[i].used) break;
+    if (i == g_nh) { if (err) *err = XMS_ERR_NO_HANDLES; return 0; }        /* 0xA1 */
+
+    pages = (unsigned int)((size_kb + 15UL) >> 4);   /* ceil to 16 KB pages */
+    if (pages == 0) pages = 1;
+    first = board_alloc(pages);
+    if (first == BOARD_NONE) { if (err) *err = XMS_ERR_NO_EXT_MEM; return 0; }  /* 0xA0 */
+
+    g_h[i].used = 1; g_h[i].lock = 0;
+    g_h[i].base_kb = 0;                               /* poison: never a linear addr */
+    g_h[i].size_kb = (unsigned long) pages * 16UL;    /* rounded-up byte size in KB  */
+    g_h[i].on_board = 1; g_h[i].board_page = first;
+    if (handle) *handle = i + 1;
+    if (err) *err = 0;
+    return 1;
+}
+#endif
 
 int xms_emb_free(unsigned int handle, unsigned char *err)
 {
     emb_handle_t *h = handle_get(handle);
     if (!h)       { if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
     if (h->lock)  { if (err) *err = XMS_ERR_LOCKED;         return 0; }  /* 0xAB */
-    extent_free(h->base_kb, h->size_kb);
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+    if (h->on_board)                                 /* board EMB: return pages, NOT */
+        board_free(h->board_page, (unsigned int)(h->size_kb >> 4));  /* a linear extent */
+    else
+#endif
+        extent_free(h->base_kb, h->size_kb);
     h->used = 0; h->lock = 0; h->base_kb = 0; h->size_kb = 0;
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+    h->on_board = 0; h->board_page = 0;
+#endif
     if (err) *err = 0;
     return 1;
 }
@@ -190,8 +583,78 @@ int xms_emb_lock(unsigned int handle, unsigned long *linear, unsigned char *err)
     emb_handle_t *h = handle_get(handle);
     if (!h)            { if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
     if (h->lock == 0xFF) { if (err) *err = XMS_ERR_LOCK_OVERFLOW; return 0; } /* 0xAC */
+
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+    /* A bank-switched board block has no stable linear address, so Lock MUST migrate it
+     * into motherboard-extended RAM to yield a lockable address (§8). Unlike Phase-2
+     * migrate-on-Lock below (best-effort; the block is already linear), this migration
+     * is REQUIRED -- if there is no fast RAM or A20 won't come up, Lock fails (0xAD).
+     * lock==0 is guaranteed here: a locked block can never be on_board, because Lock is
+     * the only path that sets it, and it clears on_board on success. On target the copy
+     * runs in the blob (board_move_dispatch far-calls CACHE_OFF_MOVE). */
+    if (h->on_board) {
+        unsigned long nb, bytes = h->size_kb * 1024UL;
+        unsigned char a20err;
+        nb = extent_alloc(h->size_kb);                    /* a fast linear destination */
+        if (nb == EMB_NONE) { if (err) *err = XMS_ERR_LOCK_FAIL; return 0; }     /* 0xAD */
+        xms_a20_local_enable(&a20err);                    /* A20 up for the >1 MB write */
+        if (a20err) {                                     /* enable failed: can't migrate */
+            xms_a20_local_disable(&a20err);
+            extent_free(nb, h->size_kb);
+            if (err) *err = XMS_ERR_LOCK_FAIL; return 0;                         /* 0xAD */
+        }
+        {
+            int mrc = board_move_dispatch(h->board_page, 0UL, nb * 1024UL,
+                                          0 /*board->ext*/, 1 /*ext*/, bytes);
+            xms_a20_local_disable(&a20err);
+            if (mrc != 0) {
+                /* Copy refused (borrowed mover unproven/failed): roll back. The
+                 * migration only READS the board pages, so the block's data is
+                 * intact on the board; give the fast destination back and fail
+                 * the Lock loud rather than hand out an address full of garbage. */
+                extent_free(nb, h->size_kb);
+                if (err) *err = XMS_ERR_LOCK_FAIL; return 0;                     /* 0xAD */
+            }
+        }
+        board_free(h->board_page, (unsigned int)(h->size_kb >> 4));  /* pages back to pool */
+        h->on_board = 0; h->board_page = 0; h->base_kb = nb;   /* now a linear FAST handle */
+        /* fall through to the normal lock on the migrated block */
+    }
+#endif
+
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+    /* Migrate-on-Lock (RAM-board caching Phase 2, ISA_BOARD_MEMORY.md §7): at the
+     * 0->1 lock transition, a block living on a genuinely-slower board is copied
+     * down into free FAST RAM so the pinned address the client uses is fast. Only
+     * at lock==0 (never relocate a pinned block); only when the SEED-time probe
+     * judged the board worth tiering. Best-effort: Lock always succeeds -- if no
+     * fast space, A20 won't come up, or the copy fails, the block stays slow.
+     * The free list is partitioned at g_slow_base_kb, so the block is wholly slow
+     * and any fast destination is wholly below the boundary (no copy overlap). */
+    if (h->lock == 0 && h->size_kb && g_slow_base_kb &&
+        h->base_kb >= g_slow_base_kb && MIGRATE_WORTHWHILE(g_board_speed_class)) {
+        unsigned long nb = extent_alloc(h->size_kb);
+        if (nb == EMB_NONE) {
+            /* fast (and all) full: lock in place; nothing was allocated to free */
+        } else if (nb + h->size_kb <= g_slow_base_kb) {   /* a wholly-FAST block */
+            unsigned char a20err;
+            int rc;
+            xms_a20_local_enable(&a20err);                /* A20 up for the >1 MB copy */
+            rc = a20err ? -1                              /* enable failed: do NOT copy */
+                        : g_xfer_copy_lin((uint32_t)(nb * 1024UL),
+                                          (uint32_t)(h->base_kb * 1024UL),
+                                          (uint32_t)(h->size_kb * 1024UL));
+            xms_a20_local_disable(&a20err);               /* balance the enable */
+            if (rc == 0) { extent_free(h->base_kb, h->size_kb); h->base_kb = nb; }
+            else         { extent_free(nb, h->size_kb); }  /* A20/copy failed: stay slow */
+        } else {
+            extent_free(nb, h->size_kb);                  /* alloc not fast: give it back */
+        }
+    }
+#endif
+
     h->lock++;
-    if (linear) *linear = h->base_kb * 1024UL;     /* 286: linear == physical */
+    if (linear) *linear = h->base_kb * 1024UL;     /* 286: linear == physical (now fast if migrated) */
     if (err) *err = 0;
     return 1;
 }
@@ -225,6 +688,9 @@ int xms_emb_realloc(unsigned int handle, unsigned long new_kb, unsigned char *er
     emb_handle_t *h = handle_get(handle);
     if (!h)      { if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
     if (h->lock) { if (err) *err = XMS_ERR_LOCKED;         return 0; }  /* 0xAB */
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+    if (h->on_board) { if (err) *err = XMS_ERR_NO_EXT_MEM; return 0; }  /* board realloc: later */
+#endif
 
     if (new_kb == h->size_kb) { if (err) *err = 0; return 1; }
 
@@ -282,6 +748,11 @@ static int resolve(unsigned int handle, unsigned long offset, unsigned long leng
     } else {
         emb_handle_t *h = handle_get(handle);
         if (!h) { if (err) *err = err_handle; return 0; }
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+        /* fail-loud: a board EMB has no linear address; xms_emb_move must have
+         * branched to the windowed path before ever reaching here. */
+        if (h->on_board) { if (err) *err = err_handle; return 0; }
+#endif
         if (offset + length > h->size_kb * 1024UL) { if (err) *err = err_offset; return 0; }
         *linear = h->base_kb * 1024UL + offset;
         return 1;
@@ -294,6 +765,62 @@ int xms_emb_move(const xms_move_t *m, unsigned char *err)
     if (!m)              { if (err) *err = XMS_ERR_GENERAL; return 0; }
     if (m->length & 1UL) { if (err) *err = XMS_ERR_LENGTH;  return 0; }  /* 0xA7 odd */
     if (m->length == 0)  { if (err) *err = 0; return 1; }                /* no-op */
+
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)   /* Phase 4 windowed Move: host + CACHE target */
+    /* Board-backed endpoint (XMS-from-EMS-board, §8): a bank-switched board has no
+     * linear address, so resolve() can't handle it -- branch to the windowed walk
+     * BEFORE resolve. board<->conventional and board<->extended; board<->board is
+     * still deferred (inc 5). The walk runs here on host, in the blob on target
+     * (board_move_dispatch). */
+    {
+        emb_handle_t *hs = (m->src_handle != 0) ? handle_get(m->src_handle) : 0;
+        emb_handle_t *hd = (m->dst_handle != 0) ? handle_get(m->dst_handle) : 0;
+        int src_board = hs && hs->on_board;
+        int dst_board = hd && hd->on_board;
+        if (src_board || dst_board) {
+            emb_handle_t *hb, *ho;
+            unsigned long boff, other_off, other_lin;
+            unsigned int  other_handle;
+            int           to_board, other_is_ext;
+
+            if (src_board && dst_board) { if (err) *err = XMS_ERR_GENERAL; return 0; } /* board<->board: inc 5 */
+            if (src_board) { hb = hs; boff = m->src_offset; to_board = 0;
+                             other_handle = m->dst_handle; other_off = m->dst_offset; }
+            else           { hb = hd; boff = m->dst_offset; to_board = 1;
+                             other_handle = m->src_handle; other_off = m->src_offset; }
+            if (boff + m->length > hb->size_kb * 1024UL) {              /* board range check */
+                if (err) *err = src_board ? XMS_ERR_SRC_OFFSET : XMS_ERR_DST_OFFSET;
+                return 0;
+            }
+            if (other_handle == 0) {                                    /* board <-> conventional */
+                other_lin = ((other_off >> 16) & 0xFFFFUL) * 16UL + (other_off & 0xFFFFUL);
+                other_is_ext = 0;
+            } else {                                                    /* board <-> extended */
+                ho = handle_get(other_handle);                         /* linear (board<->board excluded) */
+                if (!ho) { if (err) *err = src_board ? XMS_ERR_DST_HANDLE : XMS_ERR_SRC_HANDLE; return 0; }
+                if (other_off + m->length > ho->size_kb * 1024UL) {
+                    if (err) *err = src_board ? XMS_ERR_DST_OFFSET : XMS_ERR_SRC_OFFSET; return 0;
+                }
+                other_lin = ho->base_kb * 1024UL + other_off;
+                other_is_ext = 1;
+            }
+            {
+                int mrc;
+                if (other_is_ext) {                                    /* >1 MB endpoint: A20 up */
+                    unsigned char a20err;
+                    xms_a20_local_enable(&a20err);
+                    mrc = board_move_dispatch(hb->board_page, boff, other_lin, to_board, 1, m->length);
+                    xms_a20_local_disable(&a20err);
+                } else {
+                    mrc = board_move_dispatch(hb->board_page, boff, other_lin, to_board, 0, m->length);
+                }
+                if (mrc != 0) { if (err) *err = XMS_ERR_GENERAL; return 0; }
+            }
+            if (err) *err = 0;
+            return 1;
+        }
+    }
+#endif
 
     if (!resolve(m->src_handle, m->src_offset, m->length, &src_lin,
                  XMS_ERR_SRC_HANDLE, XMS_ERR_SRC_OFFSET, err)) return 0;

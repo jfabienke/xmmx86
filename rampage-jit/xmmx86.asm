@@ -60,18 +60,88 @@
 
 ;----------------------------------------------------------------------------
 ; Device header + resident data (the only conventional residue after INIT)
+;
+; The 8-char name at offset 0Ah is what the canonical EMS probe reads (INT 67h
+; vector -> name at [seg:000Ah]). With EMS built we name the driver "EMMXXXX0"
+; and hook INT 67h to this segment's ems_entry_tramp, so that probe succeeds.
+; XMS is unaffected: XMS clients detect via INT 2Fh 4300h, never the device name
+; -- so one EMS-named header serves both managers, no second header needed.
 ;----------------------------------------------------------------------------
 header:
         dd      -1
         dw      08000h
         dw      strategy
         dw      interrupt
+%ifdef EMS
+        db      'EMMXXXX0'                ; EMS probe finds this at [seg:000Ah]
+%else
         db      'XMSXXXX0'
+%endif
 
 rh_off    dw    0
 rh_seg    dw    0
 old_2f    dd    0
 eng_entry dd    0                        ; far ptr to the engine (UMB:0, or low fallback)
+; A placed init-only blob (EMS on tier 0, or RAM-board caching on tier 1/2) needs
+; cur_tier + a resident copy of the engine extent. NEED_BLOBINIT gates the shared
+; state; the per-blob state follows under its own switch. The two are tier-
+; exclusive, so they are never both placed (but a build may carry both).
+%ifdef EMS
+%define NEED_BLOBINIT 1
+%endif
+%ifdef CACHE
+%define NEED_BLOBINIT 1
+%endif
+%ifdef NEED_BLOBINIT
+cur_tier  db    0                        ; CPU tier (0/1/2): EMS on tier 0, caching on 1/2
+r_engend     dw 0                        ; RESIDENT copy of sel_engend: the _ITEXT sel_* are
+                                         ; clobbered by the engine copy-down + *_reloc_copy,
+                                         ; so the post-copy resident-end math must not re-read them
+%endif
+%ifdef EMS
+ems_kept  db    0                        ; 1 if the EMS blob was placed (a board was found)
+ems_eng   dd    0                        ; far ptr to the placed EMS blob INT 67h entry
+ems_seg      dw 0                        ; placed EMS blob segment           (INIT scratch)
+ems_base_off dw 0                        ; placed EMS blob base offset        (INIT scratch)
+ems_det_ptr  dd 0                        ; far ptr to the EMS blob detect entry (INIT scratch)
+r_ems_end    dw 0                        ; chosen EMS blob resident extent (bytes): set by
+                                         ; ems_present from the detected level (LTEMM-style):
+                                         ; ENG_END_EMS_40 (full 4.0) or ENG_END_EMS_32 (lean 3.2)
+EMS_OFF_INT67  equ 0                     ; EMS blob entry offsets (ems_head.asm ABI)
+EMS_OFF_DETECT equ 3
+; Three EMS-blob extents (build_loadhigh passes the real ones; segments are
+; ordered ...BSS CODE40 CODEINIT):
+;   _32   = DGROUP end (lean 3.2; the 4.0 CODE40 tail AND CODEINIT reclaimed)
+;   _40   = end of CODE40 (full 4.0; the CODEINIT detect tail reclaimed)
+;   _FULL = whole blob incl CODEINIT -- copied/relocated whole (the detect-thunk
+;           runs from CODEINIT at INIT) and the size the UMB run must reserve.
+; r_ems_end (resident-end) is set to _40 or _32; _FULL is only for copy + reserve.
+%ifndef ENG_END_EMS_32
+%define ENG_END_EMS_32 0x2190
+%endif
+%ifndef ENG_END_EMS_40
+%define ENG_END_EMS_40 0x2800
+%endif
+%ifndef ENG_END_EMS_FULL
+%define ENG_END_EMS_FULL 0x2980
+%endif
+EMS_PARA equ (ENG_END_EMS_FULL + 15) / 16  ; UMB-high pre-reservation: whole blob (incl CODEINIT)
+%endif
+%ifdef CACHE
+cache_kept     db 0                      ; 1 if the caching blob was placed (a board was found)
+cache_seg      dw 0                      ; placed caching blob segment         (INIT scratch)
+cache_base_off dw 0                      ; placed caching blob base offset     (INIT scratch)
+cache_det_ptr  dd 0                      ; far ptr to the caching blob detect entry (INIT scratch)
+CACHE_OFF_SEED   equ 0                   ; caching blob entry offsets (cache_head.asm ABI)
+CACHE_OFF_DETECT equ 3
+; The caching blob has no reclaimable tail (CODE/ITEXT/DATA/BSS only), so when a
+; board is found the WHOLE blob stays resident: ENG_END_CACHE_FULL is the copy
+; size, the UMB pre-reservation, AND the resident extent.
+%ifndef ENG_END_CACHE_FULL
+%define ENG_END_CACHE_FULL 0x9cc
+%endif
+CACHE_PARA equ (ENG_END_CACHE_FULL + 15) / 16
+%endif
 
 strategy:
         mov     [cs:rh_off], bx
@@ -133,6 +203,206 @@ int2f_handler:
 xms_entry_tramp:
         jmp     far [cs:eng_entry]
 
+%ifdef EMS
+;----------------------------------------------------------------------------
+; ems_entry_tramp (resident): the hooked INT 67h vector points here; far-jmp to
+; the engine's fixed EMS entry (engine:ENG_EMS_ENTRY -> int67_handler). The
+; handler IRETs, so this is a plain jmp (the IRET frame is already on the stack).
+;----------------------------------------------------------------------------
+ems_entry_tramp:
+        jmp     far [cs:ems_eng]
+
+;----------------------------------------------------------------------------
+; ems_present (resident _TEXT): on tier 0, place the SEPARATE EMS blob right
+; after the placed engine, ask its INIT probe (offset EMS_OFF_DETECT) whether a
+; board is present, and either KEEP it (hook INT 67h -> the blob) or RECLAIM it
+; (rename the header so EMS isn't detected). The caller adjusts resident-end /
+; the UMB claim from ems_kept. eng_entry must already point at the placed engine;
+; CS = this stub segment. No device chaining: the header is named EMMXXXX0 and
+; the blob exposes int67_handler at its base + EMS_OFF_INT67.
+;----------------------------------------------------------------------------
+ems_present:
+        mov     byte [cs:ems_kept], 0
+        cmp     byte [cs:cur_tier], 0
+        jne     .done                   ; EMS is tier-0 only
+        ; EMS blob base = engine base + engine extent (r_engend = resident sel_engend;
+        ; sel_engend itself may already be clobbered by the engine copy-down)
+        mov     ax, [cs:eng_entry]
+        add     ax, [cs:r_engend]
+        mov     [cs:ems_base_off], ax
+        mov     ax, [cs:eng_entry+2]
+        mov     [cs:ems_seg], ax
+        call    ems_reloc_copy          ; relocate blob_ems for that base + place it there
+        ; far-call the blob's detect entry: ems_detect_level(0) -> AX = 0 (no board)
+        ; / 040h (full 4.0) / 032h (lean 3.2). The level also picks how much of the
+        ; blob stays resident (LTEMM-style API-level reclaim).
+        mov     ax, [cs:ems_base_off]
+        add     ax, EMS_OFF_DETECT
+        mov     [cs:ems_det_ptr], ax
+        mov     ax, [cs:ems_seg]
+        mov     [cs:ems_det_ptr+2], ax
+        push    ds
+        push    es
+        xor     ax, ax                  ; tier 0
+        call    far [cs:ems_det_ptr]
+        pop     es
+        pop     ds
+        test    ax, ax
+        jz      .noboard
+        ; board found: choose the EMS resident extent from the level (default lean,
+        ; bump to full only on 040h) BEFORE AX is reused for the hook below.
+        mov     word [cs:r_ems_end], ENG_END_EMS_32
+        cmp     ax, 040h
+        jne     .ems_lvlset
+        mov     word [cs:r_ems_end], ENG_END_EMS_40
+.ems_lvlset:
+        ; aim the INT 67h trampoline at the blob + hook the vector
+        mov     ax, [cs:ems_base_off]
+        add     ax, EMS_OFF_INT67
+        mov     [cs:ems_eng], ax
+        mov     ax, [cs:ems_seg]
+        mov     [cs:ems_eng+2], ax
+        push    es
+        xor     cx, cx
+        mov     es, cx                  ; IVT segment 0
+        cli
+        mov     word [es:67h*4], ems_entry_tramp
+        mov     [es:67h*4+2], cs
+        sti
+        pop     es
+        mov     byte [cs:ems_kept], 1
+        ret
+.noboard:
+        ; no board: leave INT 67h unhooked and rename EMMXXXX0 -> XMSXXXX0 so the
+        ; device-open EMS probe fails too (DOS reads the name from the header per
+        ; open). The blob is not kept -> the caller reclaims its bytes.
+        mov     byte [cs:header+0Ah], 'X'
+        mov     byte [cs:header+0Ch], 'S'
+.done:  ret
+
+;----------------------------------------------------------------------------
+; ems_reloc_copy (resident _TEXT): relocate blob_ems (incbin'd in this stub's
+; _ITEXT) for base = ems_base_off, then copy it to ems_seg:ems_base_off. The
+; source sits far above the destination in both placement paths, so the forward
+; copy never overwrites a source byte before reading it. Runs from _TEXT (the
+; engine copy-down, if any, is already done and never reaches blob_ems).
+;----------------------------------------------------------------------------
+ems_reloc_copy:
+        push    ds
+        push    es
+        mov     si, reloc_ems
+        mov     cx, (reloc_ems_end - reloc_ems) / 2
+        mov     bp, blob_ems
+        mov     ax, [cs:ems_base_off]
+        jcxz    .rdone
+.rl:    mov     di, [cs:si]             ; reloc[i] = word offset within the blob
+        add     di, bp
+        add     [cs:di], ax             ; 0-based ref -> ems_base_off-based
+        add     si, 2
+        loop    .rl
+.rdone:
+        mov     ax, cs
+        mov     ds, ax                  ; source segment = this stub (blob_ems)
+        mov     si, blob_ems
+        mov     es, [cs:ems_seg]
+        mov     di, [cs:ems_base_off]
+        mov     cx, blob_ems_end - blob_ems
+        cld
+        rep     movsb
+        pop     es
+        pop     ds
+        ret
+%endif
+
+%ifdef CACHE
+;----------------------------------------------------------------------------
+; cache_present (resident _TEXT): place the RAM-board caching blob just past the
+; engine and ask its INIT probe (offset CACHE_OFF_DETECT, I/O-only bd_detect)
+; whether a board is present. KEEP it -- publish the blob's far base in the
+; engine's boot header (boot_cache_seg/off @ 8,10) so the engine drives its lazy
+; SEED on the first XMS call -- or RECLAIM it (leave boot_cache_seg = 0 so the
+; engine never touches caching). The caller adjusts resident-end / the UMB claim
+; from cache_kept. eng_entry must already point at the placed engine; CS = this
+; stub segment. Caching is tier 1/2 only (tier-exclusive with EMS).
+;----------------------------------------------------------------------------
+cache_present:
+        mov     byte [cs:cache_kept], 0
+        cmp     byte [cs:cur_tier], 1
+        jb      .done                   ; caching is tier 1/2 only
+        ; caching blob base = engine base + engine extent (r_engend; sel_engend is
+        ; clobbered by the engine copy-down by now)
+        mov     ax, [cs:eng_entry]
+        add     ax, [cs:r_engend]
+        mov     [cs:cache_base_off], ax
+        mov     ax, [cs:eng_entry+2]
+        mov     [cs:cache_seg], ax
+        call    cache_reloc_copy        ; relocate blob_cache for that base + place it there
+        ; far-call the blob's detect entry: cache_detect_board(tier) -> AX = 0 (no
+        ; board) / nonzero (a board answers -> keep the blob resident).
+        mov     ax, [cs:cache_base_off]
+        add     ax, CACHE_OFF_DETECT
+        mov     [cs:cache_det_ptr], ax
+        mov     ax, [cs:cache_seg]
+        mov     [cs:cache_det_ptr+2], ax
+        push    ds
+        push    es
+        mov     al, [cs:cur_tier]
+        cbw                             ; AX = tier (the blob's detect thunk reads AL)
+        call    far [cs:cache_det_ptr]
+        pop     es
+        pop     ds
+        test    ax, ax
+        jz      .noboard
+        ; board found: publish the blob's far base in the engine boot header so the
+        ; engine's first-call hook drives the lazy SEED into it.
+        push    es
+        mov     es, [cs:eng_entry+2]
+        mov     bx, [cs:eng_entry]
+        mov     ax, [cs:cache_seg]
+        mov     [es:bx+8], ax           ; boot_cache_seg
+        mov     ax, [cs:cache_base_off]
+        mov     [es:bx+10], ax          ; boot_cache_off
+        pop     es
+        mov     byte [cs:cache_kept], 1
+        ret
+.noboard:
+        ; no board: the blob is not kept (caller reclaims its bytes); the engine
+        ; header's boot_cache_seg stays 0, so caching never activates.
+.done:  ret
+
+;----------------------------------------------------------------------------
+; cache_reloc_copy (resident _TEXT): relocate blob_cache (incbin'd in this stub's
+; _ITEXT) for base = cache_base_off, then copy it to cache_seg:cache_base_off.
+; Like ems_reloc_copy: the source sits far above the destination in both
+; placement paths, so the forward copy never overwrites a source byte first.
+;----------------------------------------------------------------------------
+cache_reloc_copy:
+        push    ds
+        push    es
+        mov     si, reloc_cache
+        mov     cx, (reloc_cache_end - reloc_cache) / 2
+        mov     bp, blob_cache
+        mov     ax, [cs:cache_base_off]
+        jcxz    .rdone
+.rl:    mov     di, [cs:si]             ; reloc[i] = word offset within the blob
+        add     di, bp
+        add     [cs:di], ax             ; 0-based ref -> cache_base_off-based
+        add     si, 2
+        loop    .rl
+.rdone:
+        mov     ax, cs
+        mov     ds, ax                  ; source segment = this stub (blob_cache)
+        mov     si, blob_cache
+        mov     es, [cs:cache_seg]
+        mov     di, [cs:cache_base_off]
+        mov     cx, blob_cache_end - blob_cache
+        cld
+        rep     movsb
+        pop     es
+        pop     ds
+        ret
+%endif
+
 ;----------------------------------------------------------------------------
 ; finalize_low (resident _TEXT): copy the (already-relocated) selected blob down
 ; to init_base, point eng_entry at it, report resident-end. Runs from _TEXT so
@@ -149,7 +419,29 @@ finalize_low:
         pop     es
         mov     word [cs:eng_entry], init_base
         mov     [cs:eng_entry+2], cs
-        add     ax, init_base           ; resident-end = init_base + tier ENG_END
+%ifdef EMS
+        call    ems_present             ; tier-0: place + probe the EMS blob (sets ems_kept + r_ems_end)
+%endif
+%ifdef CACHE
+        call    cache_present           ; tier-1/2: place + probe the caching blob (sets cache_kept)
+%endif
+%ifdef NEED_BLOBINIT
+        mov     ax, [cs:r_engend]        ; reload: *_present clobbered AX, and sel_engend is gone
+%endif
+%ifdef EMS
+        cmp     byte [cs:ems_kept], 0
+        je      .resend
+        add     ax, [cs:r_ems_end]       ; board found -> resident covers the EMS blob; r_ems_end
+                                         ; is the level-tailored extent (lean 3.2 drops the 4.0 tail)
+.resend:
+%endif
+%ifdef CACHE
+        cmp     byte [cs:cache_kept], 0
+        je      .resendc
+        add     ax, ENG_END_CACHE_FULL   ; board found -> resident covers the whole caching blob
+.resendc:
+%endif
+        add     ax, init_base           ; resident-end = init_base + tier ENG_END (+EMS/+CACHE)
         les     bx, [cs:rh_off]
         mov     word [es:bx+14], ax
         mov     word [es:bx+16], cs
@@ -167,7 +459,19 @@ do_init:
         call    parse_opts              ; /CLAIM= /EXCLUDE= /ADAPTER* /VERIFY (#72)
 %endif
         call    detect_tier             ; AL = 0 (8086) / 1 (286) / 2 (386+)
+%ifdef NEED_BLOBINIT
+        mov     [cs:cur_tier], al       ; remember tier; ems_present/cache_present gate on it
+%endif
         call    select_tier             ; fill sel_* from AL
+%ifdef NEED_BLOBINIT
+        ; Stash the engine extent in RESIDENT _TEXT now, while sel_engend (in _ITEXT)
+        ; is still intact. The copy-down + *_reloc_copy overwrite _ITEXT, so the
+        ; post-placement resident-end math (finalize_low / *_present) reads r_engend.
+        push    ax
+        mov     ax, [cs:sel_engend]
+        mov     [cs:r_engend], ax
+        pop     ax
+%endif
 %ifdef LHTRACE
         push    ax
         mov     al, 074h                ; trace: tier-tailoring active ...
@@ -180,7 +484,19 @@ do_init:
 
 %ifdef LOADHIGH
         mov     ax, [cs:sel_engpara]
-        mov     [cs:eng_para], ax       ; uma_find sizes the run for THIS tier
+%ifdef EMS
+        cmp     byte [cs:cur_tier], 0
+        jne     .epdone
+        add     ax, EMS_PARA            ; reserve UMB room for the EMS blob too (tier 0)
+.epdone:
+%endif
+%ifdef CACHE
+        cmp     byte [cs:cur_tier], 1
+        jb      .cpdone
+        add     ax, CACHE_PARA          ; reserve UMB room for the caching blob (tier 1/2)
+.cpdone:
+%endif
+        mov     [cs:eng_para], ax       ; uma_find sizes the run for THIS tier (+EMS/+CACHE)
         call    uma_find                ; -> AX = UMB segment (0 if none)
         test    ax, ax
         jz      .low
@@ -202,22 +518,53 @@ do_init:
         mov     word [cs:eng_entry], 0
         mov     [cs:eng_entry+2], ax
 
-        ; --- hand the engine the UMB remainder (run - engine slice) (#74) ---
-        mov     ax, [cs:umb_run_para]
-        sub     ax, [cs:eng_para]       ; paragraphs left after the engine
-        jbe     .noumbrem
-        mov     es, [cs:umb_seg]
-        mov     [es:6], ax              ; boot_umb_para
-        mov     ax, [cs:umb_seg]
-        add     ax, [cs:eng_para]
-        mov     [es:4], ax              ; boot_umb_seg = remainder start
-.noumbrem:
 %ifdef LHTRACE
         mov     al, 06Ah                ; stage: high-placed, INT 2Fh next
         out     080h, al
         out     0E9h, al
 %endif
         call    hook_2f
+%ifdef EMS
+        call    ems_present             ; tier-0: place + probe the EMS blob in the UMB
+%endif
+%ifdef CACHE
+        call    cache_present           ; tier-1/2: place + probe the caching blob in the UMB
+%endif
+        ; --- hand the engine the UMB remainder after engine (+EMS/+CACHE if kept) (#74) ---
+        mov     ax, [cs:sel_engpara]    ; engine slice (NOT eng_para: that reserved the blob)
+%ifdef EMS
+        cmp     byte [cs:ems_kept], 0
+        je      .umbused
+        ; the EMS blob is part of the engine slice, but only its level-tailored
+        ; extent (r_ems_end, rounded up to paragraphs) -- lean 3.2 hands the
+        ; reclaimed 4.0 tail back as free UMB remainder, not just EMS_PARA worth.
+        push    bx
+        push    cx
+        mov     bx, [cs:r_ems_end]
+        add     bx, 15
+        mov     cl, 4
+        shr     bx, cl                  ; bx = ceil(r_ems_end / 16) paragraphs
+        add     ax, bx
+        pop     cx
+        pop     bx
+.umbused:
+%endif
+%ifdef CACHE
+        cmp     byte [cs:cache_kept], 0
+        je      .cumbused
+        add     ax, CACHE_PARA          ; the whole caching blob is resident in the UMB slice
+.cumbused:
+%endif
+        mov     dx, ax                  ; dx = paragraphs used in the UMB
+        mov     ax, [cs:umb_run_para]
+        sub     ax, dx                  ; paragraphs left after engine (+EMS)
+        jbe     .noumbrem
+        mov     es, [cs:umb_seg]
+        mov     [es:6], ax              ; boot_umb_para
+        mov     ax, [cs:umb_seg]
+        add     ax, dx
+        mov     [es:4], ax              ; boot_umb_seg = remainder start
+.noumbrem:
         ; --- resident-end = init_base: DOS reclaims _ITEXT (engine now in UMA) ---
         les     bx, [cs:rh_off]
         mov     word [es:bx+14], init_base
@@ -514,17 +861,26 @@ parse_opts:
         jmp     .scan
 .done:
 %ifdef LHTRACE
+        ; parse_opts postcard: 50h then uma_lo/hi, excl_lo/hi high bytes +
+        ; verify_flag. Dual-port like the other LHTRACE blocks -- 0E9h is
+        ; QEMU's debugcon only; 080h is what a POST-card capture sees.
         mov     al, 050h
+        out     080h, al
         out     0E9h, al
         mov     al, [cs:uma_lo+1]
+        out     080h, al
         out     0E9h, al
         mov     al, [cs:uma_hi+1]
+        out     080h, al
         out     0E9h, al
         mov     al, [cs:excl_lo+1]
+        out     080h, al
         out     0E9h, al
         mov     al, [cs:excl_hi+1]
+        out     080h, al
         out     0E9h, al
         mov     al, [cs:verify_flag]
+        out     080h, al
         out     0E9h, al
 %endif
         pop     si
@@ -657,3 +1013,24 @@ blob1_end:
         align   2
 blob2:  incbin  "eng_t2.bin"
 blob2_end:
+%ifdef EMS
+;--- the separate tier-0 EMS blob + reloc table (init-only; placed only when a
+;    board is found, else reclaimed with the rest of _ITEXT) ---
+        align   2
+reloc_ems: incbin "reloc_ems.bin"
+reloc_ems_end:
+        align   2
+blob_ems:  incbin "eng_ems.bin"
+blob_ems_end:
+%endif
+
+%ifdef CACHE
+;--- the separate RAM-board caching blob + reloc table (init-only; placed only
+;    when a board is found on tier 1/2, else reclaimed with the rest of _ITEXT) ---
+        align   2
+reloc_cache: incbin "reloc_cache.bin"
+reloc_cache_end:
+        align   2
+blob_cache:  incbin "eng_cache.bin"
+blob_cache_end:
+%endif

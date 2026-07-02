@@ -1,0 +1,79 @@
+/*============================================================================
+ * cache_detect.c - extended-configurable ISA RAM-board probe (RAM-board caching)
+ *
+ * Walk-and-test the linear memory above the motherboard extended top to size the
+ * board's RAM, via the cache_mem_* seam (the CPU-dispatched >1 MB mover on the
+ * target; an injectable model in tests). The discipline mirrors the EMS
+ * provider's bd_count_pages: a block-keyed signature round-trip rejects open bus,
+ * and a re-read of the base anchor after every block rejects a board that
+ * size-aliases (wraps high writes onto low RAM) instead of floating.
+ *
+ * Lives in the SEPARATE caching blob -- never resident without a board. See
+ * docs/ISA_BOARD_MEMORY.md §6 and test_cache_detect.c.
+ *============================================================================*/
+#include "cache_detect.h"
+
+/* Block signature: the 0x4000..0x7F7F band -- never 0xFFFF (open bus) and, for
+ * block n>0, never block 0's signature, so an alias onto the anchor is visible. */
+static unsigned int sig_for(unsigned long blk)
+{
+    return (unsigned int)(0x4000u | ((unsigned int)(blk & 0x3FUL) * 0x0101u));
+}
+
+unsigned long cache_probe_extent(unsigned long base_kb, unsigned long max_kb)
+{
+    unsigned long base   = base_kb * 1024UL;
+    unsigned long blocks = max_kb / CACHE_STEP_KB;
+    unsigned long i;
+    unsigned int  sig0   = sig_for(0);
+
+    if (blocks == 0) return 0;
+
+    /* the base block must itself be real RAM, else there is no board here */
+    cache_mem_write16(base, sig0);
+    if (cache_mem_read16(base) != sig0) return 0;
+
+    for (i = 1; i < blocks; i++) {
+        unsigned long a = (base_kb + i * CACHE_STEP_KB) * 1024UL;
+        unsigned int  s = sig_for(i);
+        cache_mem_write16(a, s);
+        if (cache_mem_read16(a) != s)       break;   /* open bus -> end of board    */
+        if (cache_mem_read16(base) != sig0) break;   /* wrapped onto anchor -> alias */
+    }
+    return i * CACHE_STEP_KB;                          /* contiguous KB from base_kb */
+}
+
+/* Advisory speed classification (RAM-board caching §12). The big sample copies
+ * more bytes than the small over the SAME per-call mover path, so big - small
+ * cancels the fixed setup and leaves a per-byte slope for each extent; the
+ * board/fast slope ratio is then independent of how heavy the borrowed g_xfer
+ * path is. Pure arithmetic, kept here (not in the target-only cache_init.c) so
+ * the classification is host-tested deterministically -- the actual PIT timing
+ * cannot be exercised on a too-fast emulator (slope_fast < CACHE_SLOPE_MIN ->
+ * UNKNOWN), so the math is proven in test_cache_detect.c instead. */
+unsigned char cache_classify(unsigned int tf_small, unsigned int tf_big,
+                             unsigned int tb_small, unsigned int tb_big,
+                             unsigned int *ratio_x256)
+{
+    int           slope_fast  = (int) tf_big - (int) tf_small;
+    int           slope_board = (int) tb_big - (int) tb_small;
+    unsigned long ratio;
+
+    if (ratio_x256) *ratio_x256 = 0;
+
+    /* timer too coarse to resolve the fast extent -> decline to classify */
+    if (slope_fast < CACHE_SLOPE_MIN) return SPEED_UNKNOWN;
+    if (slope_board < 0) slope_board = 0;   /* board faster than fast -> clamp to 0 */
+
+    ratio = ((unsigned long) slope_board * 256UL) / (unsigned long) slope_fast;
+    if (ratio_x256) *ratio_x256 = (unsigned int)(ratio > 0xFFFFUL ? 0xFFFFUL : ratio);
+
+    if (ratio < 320UL) return SPEED_COMPARABLE;   /* < ~1.25x  */
+    if (ratio < 512UL) return SPEED_SLOW;         /* ~1.25-2x  */
+    return SPEED_VERYSLOW;                         /* >= ~2x    */
+}
+
+/* The cache_mem_* seam is supplied by the link context: test_cache_detect.c
+ * injects a bounded board model; cache_seam.c (target) borrows the resident XMS
+ * engine's word-mover. cache_detect.c itself stays pure algorithm so it links
+ * unchanged into both. */

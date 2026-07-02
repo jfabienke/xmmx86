@@ -337,6 +337,20 @@ as DRAM, or a chipset the driver programs to enable free shadow — then promote
 load-high from opt-in to auto-detect. See the QEMM386 RE (`qemm386/re/`) for the
 reference classifier architecture (priority-predicate type map).
 
+**Demo harness READY; only the rig is missing (2026-07-02).** The emulated path is
+now exhausted: 86Box v6.0 `isamem.c` (read in full) has **no device that maps plain
+writable RAM into D000–EFFF at boot** — every isamem card sends its RAM to
+conventional backfill and/or extended, holds the 384K UMA slice as a *disabled*
+remap mapping, and exposes UMA only as bank-switched EMS frames. Prepared and
+verified pieces: `xmshigh.exe` (residency verdict via the stub-header `eng_entry`
+far ptr at `stub_seg:001Ah` — the 4310h entry segment is NOT a high indicator, the
+stub stays low by design; exit 0 iff HIGH), and the **LOADHIGH+CACHE build**
+(`LHTRACE=1 CACHE=1 ./build_loadhigh.sh LOADHIGH`, 33,056 B) proven on the ami286
+board profile: boots clean, `uma_find`→0, LOW fallback, xmshigh reports LOW, full
+Phase-4 XMS suite passes. Unblock condition, precisely: any rig where a write/read
+probe of a paragraph in D000–E000 succeeds at DEVICE= INIT — then run
+`XMSHIGH` (expect HIGH + exit 0) and `XMSTST` (expect all-pass) from the same boot.
+
 **Init-code disposal — verified open, not pursued (2026-06-23).** The engine
 inits *lazily* (first XMS call), so its `_ITEXT` (the `xms_*_init` functions,
 ~483 B) and the stub's INIT code (`do_init`/`uma_find` + reloc table, ~892 B) stay
@@ -417,12 +431,18 @@ below. Re-run on the p65up5 board, `XMSINFO`'s `AH=8Eh` now **succeeds**:
 `AH=8E, size(EDX): 64 kB, lock count (BH): 0, free handles (CX): 30` (matching the
 `0Eh` values), alongside the still-working 16-bit `XMSALLOC`/`XMSINFO`/`XMSFREE`.
 
-**Method note (reusable).** To attribute a DOS-on-286 failure, swap the XMS driver
-(XMMx86 ↔ MS-DOS HIMEM.SYS) on the same image — identical failure ⇒ not the driver.
-To trace runtime state, instrument the **resident stub** (`xmmx86.asm`
-`xms_entry_tramp`, `-dSTUBTRACE`), never the relocatable engine (adding engine code
-perturbs the diff-derived reloc table and corrupts it). Trace stream: `[POST80] XX`
-on 86Box **stdout** (postcard → stderr), not the `-L` logfile.
+**Method note (reusable; corrected 2026-07-02).** To attribute a DOS-on-286 failure,
+swap the XMS driver (XMMx86 ↔ MS-DOS HIMEM.SYS) on the same image — identical failure
+⇒ not the driver. To trace runtime state, instrument the **resident stub**
+(`xmmx86.asm`, knob is **`LHTRACE=1`** at build — there is no `STUBTRACE`), never the
+relocatable engine via ad-hoc code (adding engine code perturbs the diff-derived reloc
+table); gated `CACHE_TRACE` postcards in the blob C are fine
+(`CACHE_XCFLAGS="-dCACHE_TRACE" CACHE=1 ./build_loadhigh.sh`). Trace stream:
+`[POST80] XX` on 86Box stderr — **but only on the glabios/XT profile**; on `ami286`
+no `[POST80]` appears even with `postcard_enabled=1` (the AT machine claims port 80h).
+On 286 profiles use the **board-RAM stash** channel instead: write diagnostics into a
+high board page the pool won't allocate (see `board_detect.c`/`cache_init.c`
+CACHE_TRACE stashes) and read them back with `boardmap <board> dump`.
 
 ## HMA budget across DOS versions (#67 evidence)
 

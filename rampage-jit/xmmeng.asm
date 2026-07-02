@@ -44,6 +44,18 @@
 %endif
         extern xms_driver_init_         ; int  xms_driver_init(unsigned hmamin, unsigned nh)
         extern xms_umb_init_            ; int  xms_umb_init(const xms_umb_region_t*, int)  (#74)
+%ifdef XMM_CACHE
+        extern cache_drive_seed_        ; void cache_drive_seed(unsigned cache_seg)   (xms_emb.c)
+        extern cache_peek_c_            ; unsigned int cache_peek_c(unsigned long)     (xms_emb.c)
+        extern cache_poke_c_            ; void cache_poke_c(unsigned long, unsigned)   (xms_emb.c)
+        extern cache_copy_c_            ; void cache_copy_c(void)  -- bulk g_xfer        (xms_emb.c)
+        global cache_peek_thunk_        ; far thunks the caching blob calls back through
+        global cache_poke_thunk_
+        global cache_copy_thunk_
+        global _cseam_peek_fp           ; runtime far ptrs to the thunks (cache_drive_seed reads)
+        global _cseam_poke_fp
+        global _cseam_copy_fp
+%endif
         extern _edata                   ; start of engine BSS (0xC000-based)
         extern _end                     ; end   of engine BSS
 
@@ -51,12 +63,19 @@
 ; Entry at the blob base (0xC000): the low A20 trampoline far-jmps here.
 ; A fixed 8-byte header so the stub can hand us boot params by offset (an ABI,
 ; like eng_entry@0): [jmp near (3)][pad (1)][boot UMB region: seg, paras (4)].
+; EMS is no longer an entry here -- it lives in a SEPARATE tier-0 EMS blob
+; (ems_head.asm) the stub places only when a board is found, so the XMS engine
+; carries no EMS code regardless of the EMS build option.
 ;----------------------------------------------------------------------------
 eng_base:
         jmp     xms_entry               ; offset 0 (NASM may emit a 2- or 3-byte jmp)
         align   4                       ; force the boot header to offset 4 regardless
 boot_umb_seg    dw 0                    ; offset 4: claimable UMB region seg (0 = none) (#74)
 boot_umb_para   dw 0                    ; offset 6: UMB region size in paragraphs
+%ifdef XMM_CACHE
+boot_cache_seg  dw 0                    ; offset 8:  placed caching blob seg (0 = none)
+boot_cache_off  dw 0                    ; offset 10: placed caching blob base offset
+%endif
 
 ;----------------------------------------------------------------------------
 ; xms_entry: far-jmp'd here by the low A20 trampoline (the client far-called
@@ -142,6 +161,30 @@ xms_entry:
 .cpudone:
         push    cx
         popf                            ; restore original FLAGS
+%endif
+
+%ifdef XMM_CACHE
+        ; --- RAM-board caching (tier 1/2): if the stub placed a caching blob
+        ;     (boot_cache_seg != 0), drive its lazy SEED now that g_xfer is up.
+        ;     cache_drive_seed wires the borrowed-mover seam + search window into
+        ;     the blob, far-calls SEED to size the board's slow extent, and
+        ;     splices it into the EMB free list. With no board the call is skipped
+        ;     -- the board-less machine carries only this hook, not the module.
+        ;     Still on the engine private stack; DS=CS=engine. ---
+        mov     ax, [cs:boot_cache_seg]
+        test    ax, ax
+        jz      .nocache
+        ; build the seam far ptrs to the thunks at runtime (seg = engine CS) --
+        ; a compile-time far code pointer is an invalid reloc in the base-0 blob.
+        mov     word [cs:_cseam_peek_fp],   cache_peek_thunk_
+        mov     [cs:_cseam_peek_fp+2],      cs
+        mov     word [cs:_cseam_poke_fp],   cache_poke_thunk_
+        mov     [cs:_cseam_poke_fp+2],      cs
+        mov     word [cs:_cseam_copy_fp],   cache_copy_thunk_
+        mov     [cs:_cseam_copy_fp+2],      cs
+        mov     dx, [cs:boot_cache_off]
+        call    cache_drive_seed_       ; cache_drive_seed(seg /*AX*/, off /*DX*/)
+.nocache:
 %endif
 
         cli
@@ -252,6 +295,85 @@ xms_entry:
         retf
 %endif
 
+%ifdef XMM_CACHE
+;----------------------------------------------------------------------------
+; cache_peek_thunk / cache_poke_thunk: far entries the caching blob calls back
+; through cfg->peek/poke during its SEED. The blob enters with SS=DS=blob; the
+; word bounce (cache_peek_c/poke_c -> g_xfer) is engine C and assumes the
+; small-model SS=DS=CS=engine invariant, so switch to a private engine scratch
+; stack + DS=CS here, then restore the blob's SS:SP:DS and retf. The arg regs
+; (phys in DX:AX, poke val in BX) are untouched by the switch. INIT-time only.
+;----------------------------------------------------------------------------
+cache_peek_thunk_:                      ; far unsigned int(unsigned long phys)
+        mov     [cs:cseam_ss], ss
+        mov     [cs:cseam_sp], sp
+        mov     [cs:cseam_ds], ds
+        cli
+        push    cs
+        pop     ss
+        mov     sp, drv_stack+768       ; reuse the idle drv_stack: thunk takes the
+                                        ; bottom 768, leaving the top 256 for the
+                                        ; suspended cache_drive_seed frame (~60 B)
+        push    cs
+        pop     ds
+        sti
+        call    cache_peek_c_           ; phys in DX:AX -> AX
+        cli
+        mov     ss, [cs:cseam_ss]
+        mov     sp, [cs:cseam_sp]
+        mov     ds, [cs:cseam_ds]
+        sti
+        retf
+
+cache_poke_thunk_:                      ; far void(unsigned long phys, unsigned int val)
+        mov     [cs:cseam_ss], ss
+        mov     [cs:cseam_sp], sp
+        mov     [cs:cseam_ds], ds
+        cli
+        push    cs
+        pop     ss
+        mov     sp, drv_stack+768       ; reuse the idle drv_stack: thunk takes the
+                                        ; bottom 768, leaving the top 256 for the
+                                        ; suspended cache_drive_seed frame (~60 B)
+        push    cs
+        pop     ds
+        sti
+        call    cache_poke_c_           ; phys in DX:AX, val in BX
+        cli
+        mov     ss, [cs:cseam_ss]
+        mov     sp, [cs:cseam_sp]
+        mov     ds, [cs:cseam_ds]
+        sti
+        retf
+
+;----------------------------------------------------------------------------
+; cache_copy_thunk: the bulk-copy seam the SEED-time latency probe calls (no
+; args -- the copy params ride the cfg struct). Unlike peek/poke this is
+; IF-PRESERVING: the probe times its g_xfer copies under interrupts-off (cli) to
+; keep the BIOS tick from jittering the PIT count, so the thunk must NOT force
+; sti. pushf is saved on the caller (blob) stack before the switch and popf'd
+; after restoring it, so the caller's IF (cli during timing) is preserved.
+;----------------------------------------------------------------------------
+cache_copy_thunk_:                      ; far void(void)
+        pushf                           ; save caller IF on the blob stack first
+        mov     [cs:cseam_ss], ss
+        mov     [cs:cseam_sp], sp       ; sp now points at the saved flags
+        mov     [cs:cseam_ds], ds
+        cli
+        push    cs
+        pop     ss
+        mov     sp, drv_stack+768
+        push    cs
+        pop     ds
+        call    cache_copy_c_           ; void: copies cfg->bench_* via g_xfer
+        cli                             ; the mover may have restored IF; force off for the switch
+        mov     ss, [cs:cseam_ss]
+        mov     sp, [cs:cseam_sp]
+        mov     ds, [cs:cseam_ds]
+        popf                            ; restore the caller's IF (cli during timing)
+        retf
+%endif
+
 ;----------------------------------------------------------------------------
 ; Initialised DATA (copied with the blob; survives the BSS-zero)
 ;----------------------------------------------------------------------------
@@ -274,3 +396,11 @@ save_ss:        resw 1
 save_sp:        resw 1
 drv_stack:      resb 1024
 drv_stack_top:
+%ifdef XMM_CACHE
+_cseam_peek_fp: resd 1                  ; runtime far ptr to cache_peek_thunk (built in hook)
+_cseam_poke_fp: resd 1                  ; runtime far ptr to cache_poke_thunk
+_cseam_copy_fp: resd 1                  ; runtime far ptr to cache_copy_thunk
+cseam_ss:       resw 1                  ; blob SS:SP:DS saved across the mover thunks
+cseam_sp:       resw 1
+cseam_ds:       resw 1
+%endif

@@ -1,0 +1,778 @@
+/*============================================================================
+ * ems_core.c - LIM EMS 3.2 handle/page manager (tier-0 / 8088)
+ *
+ * Pure C89 bookkeeping over a board's pool of 16 KB pages: handle allocation,
+ * logical->board page chaining, the four-window map state, and page-map
+ * save/restore. The actual bank-switch is delegated to a registered backend
+ * (ems_map_fn) -- the board JIT on target, a recording mock on the host -- so
+ * this file is fully host-testable (see test_ems.c). See docs/EMS_DESIGN.md.
+ *============================================================================*/
+
+#include "ems.h"
+
+/*--- registered backend ----------------------------------------------------*/
+static ems_map_fn   g_backend;       /* performs the hardware page map        */
+static unsigned int g_total_pages;   /* board's 16 KB page count (<= MAX_PAGES)*/
+static unsigned int g_frame_seg;     /* real-mode segment of window 0          */
+
+/*--- board page pool -------------------------------------------------------*/
+static unsigned char g_owner[EMS_MAX_PAGES];  /* 0 = free, else owning handle  */
+static unsigned int  g_link[EMS_MAX_PAGES];   /* next board page in chain / NIL */
+static unsigned int  g_free;                  /* free board pages              */
+
+/*--- handle table (handle 0 reserved) --------------------------------------*/
+static struct {
+    unsigned char used;
+    unsigned int  count;   /* logical pages owned                            */
+    unsigned int  first;   /* head of the board-page chain / NIL             */
+    unsigned char saved;   /* a page-map snapshot is held                    */
+    unsigned int  save[EMS_PHYS_PAGES];  /* snapshot of the window map        */
+    char          name[EMS_HANDLE_NAME_LEN]; /* 4.0 handle name (blank=unnamed)*/
+} g_handle[EMS_MAX_HANDLES];
+
+/*--- current window map ----------------------------------------------------*/
+static unsigned int g_window[EMS_PHYS_PAGES]; /* board page in each window/NIL */
+
+/*--- runtime EMS API level (LTEMM-style): 0x40 = full 4.0, 0x32 = lean 3.2.
+ * Set once at INIT by ems_detect_level() from the detected board's capacity;
+ * in INITIALISED data so it survives the lazy BSS-zero (like g_ems_inited).
+ * In lean mode the six 4.0 functions are refused (84h) and their handler code
+ * (the CODE40 class) is reclaimed by the stub -- the resident analogue of
+ * LTEMM setting its device break address to func16 vs emminit. ------------*/
+unsigned char g_ems_level = EMS_VERSION_BCD;
+
+/* the six functions beyond EMS 3.2 -- gated off (and code-reclaimed) in lean mode */
+static int ems_is_40_fn(unsigned char fn)
+{
+    return fn == EMS_FN_PAGE_MAP  || fn == EMS_FN_MAP_MULTI ||
+           fn == EMS_FN_HANDLE_NAME || fn == EMS_FN_HANDLE_DIR ||
+           fn == EMS_FN_MOVE_REGION || fn == EMS_FN_MAPPABLE;
+}
+
+/*============================================================================
+ * backend registration
+ *============================================================================*/
+void ems_backend_set(ems_map_fn map, unsigned int total_pages, unsigned int frame_seg)
+{
+    g_backend     = map;
+    g_total_pages = (total_pages > EMS_MAX_PAGES) ? EMS_MAX_PAGES : total_pages;
+    g_frame_seg   = frame_seg;
+}
+
+/*============================================================================
+ * reset all allocation state (call after ems_backend_set)
+ *============================================================================*/
+/*--- clear a handle's 8-byte name (all zero = unnamed) ---------------------*/
+static void clear_name(unsigned int h)
+{
+    unsigned int k;
+    for (k = 0; k < EMS_HANDLE_NAME_LEN; k++)
+        g_handle[h].name[k] = 0;
+}
+
+void ems_init(void)
+{
+    unsigned int i;
+
+    for (i = 0; i < EMS_MAX_PAGES; i++) {
+        g_owner[i] = 0;
+        g_link[i]  = EMS_NIL;
+    }
+    for (i = 0; i < EMS_MAX_HANDLES; i++) {
+        g_handle[i].used  = 0;
+        g_handle[i].count = 0;
+        g_handle[i].first = EMS_NIL;
+        g_handle[i].saved = 0;
+        clear_name(i);
+    }
+    for (i = 0; i < EMS_PHYS_PAGES; i++)
+        g_window[i] = EMS_NIL;
+
+    g_free = g_total_pages;
+}
+
+/*--- walk a handle's chain to its n-th logical page ------------------------*/
+static unsigned int nth_board_page(unsigned int first, unsigned int n)
+{
+    unsigned int p = first;
+    while (n-- > 0 && p != EMS_NIL)
+        p = g_link[p];
+    return p;
+}
+
+static int handle_ok(unsigned int h)
+{
+    return (h != 0 && h < EMS_MAX_HANDLES && g_handle[h].used);
+}
+
+/*============================================================================
+ * fn 40h - Get Manager Status
+ *============================================================================*/
+unsigned char ems_status(void)
+{
+    return (g_backend != 0) ? EMS_OK : EMS_ERR_HARDWARE;
+}
+
+/*============================================================================
+ * fn 41h - Get Page Frame Segment
+ *============================================================================*/
+unsigned int ems_frame_segment(void)
+{
+    return g_frame_seg;
+}
+
+/*============================================================================
+ * fn 42h - Get Unallocated + Total Page Count
+ *============================================================================*/
+unsigned char ems_page_count(unsigned int *total, unsigned int *avail)
+{
+    if (total) *total = g_total_pages;
+    if (avail) *avail = g_free;
+    return EMS_OK;
+}
+
+/*============================================================================
+ * fn 43h - Allocate Pages -> handle
+ *============================================================================*/
+unsigned char ems_alloc(unsigned int pages, unsigned int *handle)
+{
+    unsigned int h, got, p, prev;
+
+    if (pages == 0)            return EMS_ERR_ZERO_PAGES;
+    if (pages > g_total_pages) return EMS_ERR_TOTAL_EXCEEDED;
+    if (pages > g_free)        return EMS_ERR_AVAIL_EXCEEDED;
+
+    for (h = 1; h < EMS_MAX_HANDLES; h++)
+        if (!g_handle[h].used) break;
+    if (h >= EMS_MAX_HANDLES)  return EMS_ERR_NO_HANDLES;
+
+    /* claim `pages` free board pages, chained in allocation order */
+    prev = EMS_NIL;
+    got  = 0;
+    for (p = 0; p < g_total_pages && got < pages; p++) {
+        if (g_owner[p] != 0) continue;
+        g_owner[p] = (unsigned char) h;
+        g_link[p]  = EMS_NIL;
+        if (prev == EMS_NIL) g_handle[h].first = p;
+        else                 g_link[prev] = p;
+        prev = p;
+        got++;
+    }
+
+    g_handle[h].used  = 1;
+    g_handle[h].count = pages;
+    g_handle[h].saved = 0;
+    clear_name(h);
+    g_free -= pages;
+
+    if (handle) *handle = h;
+    return EMS_OK;
+}
+
+/*============================================================================
+ * program one physical window and record it (internal physical-unmap helper)
+ *
+ * board == EMS_NIL disables the window: the backend writes the descriptor's
+ * unmap_value so the hardware tracks the manager's map. Without driving the
+ * backend on unmap, the manager could mark a window unmapped while the borrowed
+ * page stayed physically live -- the divergence the 50h unmap and the restore
+ * paths (48h/4Eh/57h) all hit. The client-facing unmap sentinel (EMS_PAGE_UNMAP)
+ * is a 4.0-only API reached through 50h, NOT through 44h (see ems_map_page).
+ *============================================================================*/
+static unsigned char window_set(unsigned int board, unsigned char window)
+{
+    unsigned char rc = EMS_OK;
+    if (g_backend != 0)
+        rc = g_backend(board, window);     /* EMS_NIL => backend unmaps */
+    if (rc != EMS_OK) return rc;
+    g_window[window] = board;
+    return EMS_OK;
+}
+
+/*============================================================================
+ * fn 44h - Map Handle Page (logical page of handle -> physical window).
+ * 44h is a 3.2 function with no unmap sentinel: a logical of 0FFFFh is just an
+ * out-of-range logical page (LOG_RANGE). The 4.0 unmap API is 50h /
+ * EMS_PAGE_UNMAP -- routing unmap through 44h would leak 4.0 behavior into lean
+ * 3.2 mode, where 44h is exposed but the 4.0 functions are gated off.
+ *============================================================================*/
+unsigned char ems_map_page(unsigned int handle, unsigned int logical, unsigned char window)
+{
+    unsigned int board;
+
+    if (!handle_ok(handle))            return EMS_ERR_INVALID_HANDLE;
+    if (window >= EMS_PHYS_PAGES)      return EMS_ERR_PHYS_RANGE;
+    if (logical >= g_handle[handle].count) return EMS_ERR_LOG_RANGE;
+    if (g_backend == 0)                return EMS_ERR_HARDWARE;
+
+    board = nth_board_page(g_handle[handle].first, logical);
+    if (board == EMS_NIL)              return EMS_ERR_INTERNAL;
+
+    return window_set(board, window);
+}
+
+/*============================================================================
+ * fn 45h - Deallocate Pages (free a handle)
+ *============================================================================*/
+unsigned char ems_dealloc(unsigned int handle)
+{
+    unsigned int p, next;
+
+    if (!handle_ok(handle)) return EMS_ERR_INVALID_HANDLE;
+
+    p = g_handle[handle].first;
+    while (p != EMS_NIL) {
+        next = g_link[p];
+        g_owner[p] = 0;
+        g_link[p]  = EMS_NIL;
+        g_free++;
+        p = next;
+    }
+    g_handle[handle].used  = 0;
+    g_handle[handle].count = 0;
+    g_handle[handle].first = EMS_NIL;
+    g_handle[handle].saved = 0;
+    clear_name(handle);
+    return EMS_OK;
+}
+
+/*============================================================================
+ * fn 46h - Get EMM Version (packed BCD)
+ *============================================================================*/
+unsigned char ems_version(unsigned char *bcd)
+{
+    if (bcd) *bcd = g_ems_level;          /* 0x40 full / 0x32 lean (set at INIT) */
+    return EMS_OK;
+}
+
+/*============================================================================
+ * fn 47h - Save Page Map (snapshot the window map for this handle)
+ *============================================================================*/
+unsigned char ems_save_map(unsigned int handle)
+{
+    unsigned int w;
+
+    if (!handle_ok(handle))     return EMS_ERR_INVALID_HANDLE;
+    if (g_handle[handle].saved) return EMS_ERR_SAVE_DUP;
+
+    for (w = 0; w < EMS_PHYS_PAGES; w++)
+        g_handle[handle].save[w] = g_window[w];
+    g_handle[handle].saved = 1;
+    return EMS_OK;
+}
+
+/*============================================================================
+ * fn 48h - Restore Page Map (re-establish a saved window map)
+ *============================================================================*/
+unsigned char ems_restore_map(unsigned int handle)
+{
+    unsigned int w;
+    unsigned char rc;
+
+    if (!handle_ok(handle))      return EMS_ERR_INVALID_HANDLE;
+    if (!g_handle[handle].saved) return EMS_ERR_RESTORE_NONE;
+
+    for (w = 0; w < EMS_PHYS_PAGES; w++) {
+        rc = window_set(g_handle[handle].save[w], (unsigned char) w);  /* EMS_NIL => unmap */
+        if (rc != EMS_OK) return rc;
+    }
+    g_handle[handle].saved = 0;
+    return EMS_OK;
+}
+
+/*============================================================================
+ * fn 4Bh - Get Handle Count (active handles)
+ *============================================================================*/
+unsigned char ems_handle_count(unsigned int *count)
+{
+    unsigned int h, n = 0;
+    for (h = 1; h < EMS_MAX_HANDLES; h++)
+        if (g_handle[h].used) n++;
+    if (count) *count = n;
+    return EMS_OK;
+}
+
+/*============================================================================
+ * fn 4Ch - Get Pages Owned by Handle
+ *============================================================================*/
+unsigned char ems_handle_pages(unsigned int handle, unsigned int *pages)
+{
+    if (!handle_ok(handle)) return EMS_ERR_INVALID_HANDLE;
+    if (pages) *pages = g_handle[handle].count;
+    return EMS_OK;
+}
+
+/*============================================================================
+ * fn 4Dh - Get Pages for All Handles
+ *============================================================================*/
+unsigned char ems_all_handle_pages(unsigned int *handles, unsigned int *pages,
+                                   unsigned int max, unsigned int *n)
+{
+    unsigned int h, w = 0;
+    for (h = 1; h < EMS_MAX_HANDLES; h++) {
+        if (!g_handle[h].used) continue;
+        if (w < max) {
+            if (handles) handles[w] = h;
+            if (pages)   pages[w]   = g_handle[h].count;
+        }
+        w++;
+    }
+    if (n) *n = w;
+    return EMS_OK;
+}
+
+/*============================================================================
+ * introspection (harness): board page currently in `window`
+ *============================================================================*/
+unsigned int ems_window_board_page(unsigned char window)
+{
+    return (window < EMS_PHYS_PAGES) ? g_window[window] : EMS_NIL;
+}
+
+/*============================================================================
+ * 4.0-ONLY helpers (53h/54h names, 4Eh/57h snapshot, 58h/50h map-anywhere).
+ * Placed in the CODE40 class so the stub can reclaim them at INIT when the
+ * detected board makes lean 3.2 the right level (LTEMM's reclaim trick). NONE
+ * of these may be called from a 3.2 path -- the dispatcher gates the six 4.0
+ * functions off in lean mode, so these are unreachable once reclaimed.
+ * (ems_conv stays resident: 4Dh, a 3.2 fn, reaches it via get_word/put_word.)
+ *============================================================================*/
+#pragma code_seg ( "EMS40_TEXT", "CODE40" )
+
+/*============================================================================
+ * 4.0 handle names (fn 53h / 54h)
+ *============================================================================*/
+static int name_is_blank(const char *n)
+{
+    unsigned int k;
+    for (k = 0; k < EMS_HANDLE_NAME_LEN; k++)
+        if (n[k] != 0) return 0;
+    return 1;
+}
+
+static int name_eq(const char *a, const char *b)
+{
+    unsigned int k;
+    for (k = 0; k < EMS_HANDLE_NAME_LEN; k++)
+        if (a[k] != b[k]) return 0;
+    return 1;
+}
+
+/* fn 53h/00 - get a handle's name into name8 (EMS_HANDLE_NAME_LEN bytes) */
+unsigned char ems_get_name(unsigned int handle, char *name8)
+{
+    unsigned int k;
+    if (!handle_ok(handle)) return EMS_ERR_INVALID_HANDLE;
+    for (k = 0; k < EMS_HANDLE_NAME_LEN; k++)
+        name8[k] = g_handle[handle].name[k];
+    return EMS_OK;
+}
+
+/* fn 53h/01 - set a handle's name; a non-blank name must be unique */
+unsigned char ems_set_name(unsigned int handle, const char *name8)
+{
+    unsigned int h, k;
+
+    if (!handle_ok(handle)) return EMS_ERR_INVALID_HANDLE;
+
+    if (!name_is_blank(name8)) {
+        for (h = 1; h < EMS_MAX_HANDLES; h++)
+            if (h != handle && g_handle[h].used && name_eq(g_handle[h].name, name8))
+                return EMS_ERR_NAME_EXISTS;
+    }
+    for (k = 0; k < EMS_HANDLE_NAME_LEN; k++)
+        g_handle[handle].name[k] = name8[k];
+    return EMS_OK;
+}
+
+/* fn 54h/00 - fill caller arrays with {handle, name} for each active handle;
+ * names is a flat array of `max` * EMS_HANDLE_NAME_LEN bytes. */
+unsigned char ems_handle_dir(unsigned int *handles, char *names,
+                             unsigned int max, unsigned int *n)
+{
+    unsigned int h, k, w = 0;
+    for (h = 1; h < EMS_MAX_HANDLES; h++) {
+        if (!g_handle[h].used) continue;
+        if (w < max) {
+            if (handles) handles[w] = h;
+            if (names)
+                for (k = 0; k < EMS_HANDLE_NAME_LEN; k++)
+                    names[w * EMS_HANDLE_NAME_LEN + k] = g_handle[h].name[k];
+        }
+        w++;
+    }
+    if (n) *n = w;
+    return EMS_OK;
+}
+
+/* fn 54h/01 - find the handle owning a (non-blank) name */
+unsigned char ems_find_name(const char *name8, unsigned int *handle)
+{
+    unsigned int h;
+    if (name_is_blank(name8)) return EMS_ERR_NAME_NOT_FOUND;
+    for (h = 1; h < EMS_MAX_HANDLES; h++)
+        if (g_handle[h].used && name_eq(g_handle[h].name, name8)) {
+            if (handle) *handle = h;
+            return EMS_OK;
+        }
+    return EMS_ERR_NAME_NOT_FOUND;
+}
+
+/* fn 54h/02 - total number of handles the manager supports (0 reserved) */
+unsigned char ems_total_handles(unsigned int *total)
+{
+    if (total) *total = EMS_MAX_HANDLES - 1u;
+    return EMS_OK;
+}
+
+/*============================================================================
+ * physical window-map snapshot / restore (internal; used by 57h, core of 4Eh)
+ *============================================================================*/
+void ems_phys_snapshot(unsigned int out_pages[EMS_PHYS_PAGES])
+{
+    unsigned int w;
+    for (w = 0; w < EMS_PHYS_PAGES; w++)
+        out_pages[w] = g_window[w];
+}
+
+unsigned char ems_phys_restore(const unsigned int pages[EMS_PHYS_PAGES])
+{
+    unsigned int w;
+    unsigned char rc;
+    for (w = 0; w < EMS_PHYS_PAGES; w++) {
+        rc = window_set(pages[w], (unsigned char) w);   /* EMS_NIL => unmap */
+        if (rc != EMS_OK) return rc;
+    }
+    return EMS_OK;
+}
+
+/*============================================================================
+ * 4.0 map-anywhere subset (58h mappable array + 50h map-multiple)
+ *============================================================================*/
+
+/* fn 58h - number of mappable physical pages (our four page-frame windows) */
+unsigned char ems_mappable_count(unsigned int *count)
+{
+    if (count) *count = EMS_PHYS_PAGES;
+    return EMS_OK;
+}
+
+/* fn 50h - map/unmap several pages of one handle in a single call. Each pair is
+ * [logical, physical]; physical is a window number (by_segment=0) or a window
+ * segment (by_segment=1). logical==EMS_PAGE_UNMAP unmaps that window. */
+unsigned char ems_map_multi(unsigned int handle, unsigned int count,
+                            const unsigned int *pairs, int by_segment)
+{
+    unsigned int  i, frame = g_frame_seg;
+
+    if (count == 0)              return EMS_OK;
+    if (count > EMS_PHYS_PAGES)  return EMS_ERR_PHYS_RANGE;   /* only 4 windows */
+    if (!handle_ok(handle))      return EMS_ERR_INVALID_HANDLE;
+
+    for (i = 0; i < count; i++) {
+        unsigned int logical = pairs[2 * i];
+        unsigned int phys    = pairs[2 * i + 1];
+        unsigned int window;
+        unsigned char rc;
+
+        if (by_segment) {
+            if (phys < frame) return EMS_ERR_PHYS_RANGE;
+            window = (phys - frame) / 0x400u;
+        } else {
+            window = phys;
+        }
+        if (window >= EMS_PHYS_PAGES) return EMS_ERR_PHYS_RANGE;
+
+        /* 50h is the 4.0 unmap API: logical==EMS_PAGE_UNMAP physically disables
+         * the window via the internal helper (drives the backend to write
+         * unmap_value, not a bare g_window poke); else map via the 44h path. */
+        if (logical == EMS_PAGE_UNMAP)
+            rc = window_set(EMS_NIL, (unsigned char) window);
+        else
+            rc = ems_map_page(handle, logical, (unsigned char) window);
+        if (rc != EMS_OK) return rc;
+    }
+    return EMS_OK;
+}
+
+#pragma code_seg ( )                      /* back to default _TEXT (resident) */
+
+/*============================================================================
+ * INT 67h dispatcher
+ *
+ * Decodes AH and marshals the manager results back into the register block per
+ * the LIM calling convention. The asm trampoline (ems67.asm) loads the real
+ * CPU registers into *r before the call and copies them back to the client
+ * afterward; everything between is this pure, host-testable switch.
+ *
+ * Register map by function (status always returned in AH):
+ *   40h Status            -> AH
+ *   41h Frame Segment     -> BX = segment
+ *   42h Page Count        -> BX = unallocated, DX = total
+ *   43h Allocate          BX = pages           -> DX = handle
+ *   44h Map               AL = window, BX = logical page, DX = handle
+ *   45h Deallocate        DX = handle
+ *   46h Version           -> AL = version (BCD)
+ *   47h Save Page Map     DX = handle
+ *   48h Restore Page Map  DX = handle
+ *   4Bh Handle Count      -> BX = count
+ *   4Ch Handle Pages      DX = handle          -> BX = pages
+ *   4Dh All Handle Pages  ES:DI = buffer        -> BX = count, buffer filled
+ *   53h Get/Set Name      AL=00 DX,ES:DI<-name / AL=01 DX,DS:SI->name
+ *   54h Handle Directory  AL=00 ES:DI<-dir,AL=cnt / 01 DS:SI->name,DX=h / 02 BX=total
+ *   57h Move/Exchange     AL=00 move / 01 exchange; DS:SI -> 18-byte request
+ *
+ * Client buffers (ES:DI / DS:SI) are reached through the ems_conv seam, which
+ * is a far-pointer copy on target and the simulated address space on the host
+ * -- so the whole marshalling, buffers included, stays host-testable.
+ *============================================================================*/
+static void ems_set_ah(ems_regs_t *r, unsigned char status)
+{
+    r->ax = (unsigned int)((r->ax & 0x00FFu) | ((unsigned int)status << 8));
+}
+
+/*--- little-endian client-buffer access via the conv seam ------------------*/
+static unsigned int get_byte(unsigned int seg, unsigned int off)
+{
+    unsigned char b;
+    ems_conv_read(seg, off, &b, 1u);
+    return b;
+}
+
+static unsigned int get_word(unsigned int seg, unsigned int off)
+{
+    unsigned char w[2];
+    ems_conv_read(seg, off, w, 2u);
+    return (unsigned int)(w[0] | (w[1] << 8));
+}
+
+static void put_word(unsigned int seg, unsigned int off, unsigned int val)
+{
+    unsigned char w[2];
+    w[0] = (unsigned char)(val & 0xFFu);
+    w[1] = (unsigned char)((val >> 8) & 0xFFu);
+    ems_conv_write(seg, off, w, 2u);
+}
+
+void ems_dispatch(ems_regs_t *r)
+{
+    unsigned char fn = (unsigned char)(r->ax >> 8);
+    unsigned int  a, b;
+    unsigned char st, v;
+
+    /* lean 3.2 mode: the six 4.0 functions are refused -- their handler code
+     * (CODE40) was reclaimed at INIT, so we must never reach those arms. */
+    if (g_ems_level < EMS_VERSION_BCD && ems_is_40_fn(fn)) {
+        ems_set_ah(r, EMS_ERR_UNDEF_FUNCTION);
+        return;
+    }
+
+    switch (fn) {
+    case EMS_FN_STATUS:                       /* 40h */
+        ems_set_ah(r, ems_status());
+        break;
+
+    case EMS_FN_FRAME_SEG:                    /* 41h */
+        r->bx = ems_frame_segment();
+        ems_set_ah(r, EMS_OK);
+        break;
+
+    case EMS_FN_PAGE_COUNT:                   /* 42h: BX=avail, DX=total */
+        ems_page_count(&a, &b);               /* a=total, b=avail        */
+        r->bx = b;
+        r->dx = a;
+        ems_set_ah(r, EMS_OK);
+        break;
+
+    case EMS_FN_ALLOC:                        /* 43h: BX=pages -> DX=handle */
+        st = ems_alloc(r->bx, &a);
+        if (st == EMS_OK) r->dx = a;
+        ems_set_ah(r, st);
+        break;
+
+    case EMS_FN_MAP:                          /* 44h: AL=window, BX=logical, DX=handle */
+        ems_set_ah(r, ems_map_page(r->dx, r->bx, (unsigned char)(r->ax & 0x00FFu)));
+        break;
+
+    case EMS_FN_DEALLOC:                      /* 45h: DX=handle */
+        ems_set_ah(r, ems_dealloc(r->dx));
+        break;
+
+    case EMS_FN_VERSION:                      /* 46h: -> AL=version */
+        ems_version(&v);
+        r->ax = (unsigned int)(((unsigned int)EMS_OK << 8) | v);
+        break;
+
+    case EMS_FN_SAVE_MAP:                     /* 47h: DX=handle */
+        ems_set_ah(r, ems_save_map(r->dx));
+        break;
+
+    case EMS_FN_RESTORE_MAP:                  /* 48h: DX=handle */
+        ems_set_ah(r, ems_restore_map(r->dx));
+        break;
+
+    case EMS_FN_HANDLE_COUNT:                 /* 4Bh: -> BX=count */
+        ems_handle_count(&a);
+        r->bx = a;
+        ems_set_ah(r, EMS_OK);
+        break;
+
+    case EMS_FN_HANDLE_PAGES:                 /* 4Ch: DX=handle -> BX=pages */
+        st = ems_handle_pages(r->dx, &a);
+        if (st == EMS_OK) r->bx = a;
+        ems_set_ah(r, st);
+        break;
+
+    case EMS_FN_ALL_PAGES: {                  /* 4Dh: ES:DI <- {handle,pages} pairs, BX=count */
+        unsigned int h, cnt = 0, di = r->di;
+        for (h = 1; h < EMS_MAX_HANDLES; h++) {
+            if (!g_handle[h].used) continue;
+            put_word(r->es, di, h);                 di += 2u;
+            put_word(r->es, di, g_handle[h].count); di += 2u;
+            cnt++;
+        }
+        r->bx = cnt;
+        ems_set_ah(r, EMS_OK);
+        break;
+    }
+
+    case EMS_FN_HANDLE_NAME: {                /* 53h: AL=00 get / 01 set */
+        unsigned char sub = (unsigned char)(r->ax & 0x00FFu);
+        char nm[EMS_HANDLE_NAME_LEN];
+        if (sub == EMS_SUB_NAME_GET) {        /* DX=handle -> ES:DI = name */
+            st = ems_get_name(r->dx, nm);
+            if (st == EMS_OK)
+                ems_conv_write(r->es, r->di, nm, EMS_HANDLE_NAME_LEN);
+            ems_set_ah(r, st);
+        } else if (sub == EMS_SUB_NAME_SET) { /* DX=handle, DS:SI -> name */
+            ems_conv_read(r->ds, r->si, nm, EMS_HANDLE_NAME_LEN);
+            ems_set_ah(r, ems_set_name(r->dx, nm));
+        } else {
+            ems_set_ah(r, EMS_ERR_SUBFUNCTION);
+        }
+        break;
+    }
+
+    case EMS_FN_HANDLE_DIR: {                 /* 54h: AL=00 dir / 01 search / 02 count */
+        unsigned char sub = (unsigned char)(r->ax & 0x00FFu);
+        if (sub == EMS_SUB_DIR_GET_ALL) {     /* ES:DI <- {handle,name} entries, AL=count */
+            unsigned int h, cnt = 0, di = r->di;
+            for (h = 1; h < EMS_MAX_HANDLES; h++) {
+                if (!g_handle[h].used) continue;
+                put_word(r->es, di, h); di += 2u;
+                ems_conv_write(r->es, di, g_handle[h].name, EMS_HANDLE_NAME_LEN);
+                di += EMS_HANDLE_NAME_LEN;
+                cnt++;
+            }
+            r->ax = (unsigned int)(((unsigned int)EMS_OK << 8) | (cnt & 0xFFu));
+        } else if (sub == EMS_SUB_DIR_SEARCH) {   /* DS:SI -> name, DX = handle */
+            char nm[EMS_HANDLE_NAME_LEN];
+            ems_conv_read(r->ds, r->si, nm, EMS_HANDLE_NAME_LEN);
+            st = ems_find_name(nm, &a);
+            if (st == EMS_OK) r->dx = a;
+            ems_set_ah(r, st);
+        } else if (sub == EMS_SUB_DIR_COUNT) {    /* BX = total handles */
+            ems_total_handles(&a);
+            r->bx = a;
+            ems_set_ah(r, EMS_OK);
+        } else {
+            ems_set_ah(r, EMS_ERR_SUBFUNCTION);
+        }
+        break;
+    }
+
+    case EMS_FN_MOVE_REGION: {                /* 57h: AL=00 move / 01 exchange; DS:SI -> request */
+        unsigned char sub = (unsigned char)(r->ax & 0x00FFu);
+        ems_move_t m;
+        if (sub != EMS_SUB_MOVE && sub != EMS_SUB_EXCHANGE) {
+            ems_set_ah(r, EMS_ERR_SUBFUNCTION);
+            break;
+        }
+        m.length       = (unsigned long)get_word(r->ds, r->si + 0u)
+                       | ((unsigned long)get_word(r->ds, r->si + 2u) << 16);
+        m.src_type     = (unsigned char)get_byte(r->ds, r->si + 4u);
+        m.src_handle   = get_word(r->ds, r->si + 5u);
+        m.src_offset   = get_word(r->ds, r->si + 7u);
+        m.src_page_seg = get_word(r->ds, r->si + 9u);
+        m.dst_type     = (unsigned char)get_byte(r->ds, r->si + 11u);
+        m.dst_handle   = get_word(r->ds, r->si + 12u);
+        m.dst_offset   = get_word(r->ds, r->si + 14u);
+        m.dst_page_seg = get_word(r->ds, r->si + 16u);
+        ems_set_ah(r, ems_move(&m, sub == EMS_SUB_EXCHANGE));
+        break;
+    }
+
+    case EMS_FN_PAGE_MAP: {                   /* 4Eh: AL=00 get/01 set/02 get+set/03 size */
+        unsigned char sub = (unsigned char)(r->ax & 0x00FFu);
+        unsigned int snap[EMS_PHYS_PAGES], w;
+        switch (sub) {
+        case EMS_SUB_PMAP_GET:                /* ES:DI <- current map (4 words) */
+            ems_phys_snapshot(snap);
+            for (w = 0; w < EMS_PHYS_PAGES; w++) put_word(r->es, r->di + w * 2u, snap[w]);
+            ems_set_ah(r, EMS_OK);
+            break;
+        case EMS_SUB_PMAP_SET:                /* DS:SI -> new map */
+            for (w = 0; w < EMS_PHYS_PAGES; w++) snap[w] = get_word(r->ds, r->si + w * 2u);
+            ems_set_ah(r, ems_phys_restore(snap));
+            break;
+        case EMS_SUB_PMAP_GETSET:             /* ES:DI <- current, then DS:SI -> new */
+            ems_phys_snapshot(snap);
+            for (w = 0; w < EMS_PHYS_PAGES; w++) put_word(r->es, r->di + w * 2u, snap[w]);
+            for (w = 0; w < EMS_PHYS_PAGES; w++) snap[w] = get_word(r->ds, r->si + w * 2u);
+            ems_set_ah(r, ems_phys_restore(snap));
+            break;
+        case EMS_SUB_PMAP_SIZE:               /* AL = save-array size in bytes */
+            r->ax = (unsigned int)(((unsigned int)EMS_OK << 8) | (EMS_PHYS_PAGES * 2u));
+            break;
+        default:
+            ems_set_ah(r, EMS_ERR_SUBFUNCTION);
+            break;
+        }
+        break;
+    }
+
+    case EMS_FN_MAP_MULTI: {                  /* 50h: DX=handle, CX=count, DS:SI=array */
+        unsigned char sub = (unsigned char)(r->ax & 0x00FFu);
+        unsigned int pairs[2 * EMS_PHYS_PAGES];
+        unsigned int cnt = r->cx, i;
+        if (sub != EMS_SUB_MAP_BY_PAGE && sub != EMS_SUB_MAP_BY_SEG) {
+            ems_set_ah(r, EMS_ERR_SUBFUNCTION);
+            break;
+        }
+        if (cnt > EMS_PHYS_PAGES) {           /* only four windows exist */
+            ems_set_ah(r, EMS_ERR_PHYS_RANGE);
+            break;
+        }
+        for (i = 0; i < cnt; i++) {
+            pairs[2 * i]     = get_word(r->ds, r->si + i * 4u + 0u);   /* logical  */
+            pairs[2 * i + 1] = get_word(r->ds, r->si + i * 4u + 2u);   /* physical */
+        }
+        ems_set_ah(r, ems_map_multi(r->dx, cnt, pairs, sub == EMS_SUB_MAP_BY_SEG));
+        break;
+    }
+
+    case EMS_FN_MAPPABLE: {                   /* 58h: AL=00 get array (ES:DI),CX=cnt / 01 CX=cnt */
+        unsigned char sub = (unsigned char)(r->ax & 0x00FFu);
+        unsigned int n, w, di = r->di, frame = ems_frame_segment();
+        ems_mappable_count(&n);
+        if (sub == EMS_SUB_MAPARR_GET) {
+            for (w = 0; w < n; w++) {
+                put_word(r->es, di, (unsigned int)(frame + w * 0x400u)); di += 2u; /* segment */
+                put_word(r->es, di, w);                                  di += 2u; /* page #  */
+            }
+            r->cx = n;
+            ems_set_ah(r, EMS_OK);
+        } else if (sub == EMS_SUB_MAPARR_COUNT) {
+            r->cx = n;
+            ems_set_ah(r, EMS_OK);
+        } else {
+            ems_set_ah(r, EMS_ERR_SUBFUNCTION);
+        }
+        break;
+    }
+
+    default:
+        ems_set_ah(r, EMS_ERR_UNDEF_FUNCTION);
+        break;
+    }
+}

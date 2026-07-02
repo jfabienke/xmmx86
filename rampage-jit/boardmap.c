@@ -9,7 +9,15 @@
  *
  *   boardmap lotech      (lotechems @ 0x260, frame E000)
  *   boardmap aboveboard  (iab       @ 0x258, frame C000)
+ *   boardmap ems5150     (ems5150   @ 0x208, fixed frame D000)
  *   boardmap ast         (rampage   @ 0x218, maps across the UMA)
+ *
+ * Second arg `count`: run a VERBOSE clone of bd_count_pages' installed-RAM walk
+ * (same signatures, same order, same anchor re-check) and report exactly where
+ * and why it stops -- built to diagnose the driver-observed 122-vs-128 page
+ * count on the 86Box ems5150 (2026-07-02, RETROSPECTIVE.md §8). Self-contained
+ * on run_map so the diagnostic exercises the same JIT map path boardmap already
+ * validates, without linking board_detect.c.
  *
  * Build (DOS): wmake boardmap.exe   (needs __WATCOMC__ for the far call)
  *============================================================================*/
@@ -17,6 +25,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <dos.h>          /* MK_FP */
+#include <conio.h>        /* inp/outp (count mode's KBC A20 toggle) */
 #include "board.h"
 
 /* Emit a map primitive for (window,page) and execute it on the board:
@@ -67,6 +76,64 @@ static int test_board(const board_descriptor_t *bd)
     return 0;
 }
 
+/* Verbose clone of bd_count_pages (board_detect.c): identical anchor sig
+ * (0xA5 at page 0), identical per-page sig 0x40|(p&0x3F), identical
+ * write -> readback -> remap-0 -> anchor-recheck order. Differences are
+ * diagnostic only: it REPORTS the break page with rb/sp/a0, and it logs the
+ * page-63/64 sig-wrap crossing (pages 64..127 reuse the sigs of 0..63). */
+static int count_pages_verbose(const board_descriptor_t *bd)
+{
+    unsigned int  frame = bd->frame_seg ? bd->frame_seg : 0xE000u;
+    unsigned char volatile __far *b = (unsigned char volatile __far *) MK_FP(frame, 0);
+    unsigned int  p, installed;
+    unsigned char s0 = 0xA5, sp, rb, a0;
+
+    printf("  count   : %s  frame %04X  max_page %u\n", bd->name, frame, bd->max_page);
+
+    if (!run_map(bd, 0, 0)) { printf("  emit/exec failed\n"); return 0; }
+    *b = s0;
+    rb = *b;
+    if (rb != s0) { printf("  anchor: page 0 wrote A5 read %02X -> no RAM\n", rb); return 0; }
+    installed = 1u;
+
+    for (p = 1u; p <= bd->max_page; p++) {
+        sp = (unsigned char)(0x40u | (p & 0x3Fu));
+        run_map(bd, 0, p);
+        *b = sp;
+        rb = *b;
+        run_map(bd, 0, 0);
+        a0 = *b;
+        if (rb != sp || a0 != s0) {
+            printf("  BREAK at page %u: wrote %02X read %02X, anchor %02X (want A5)\n",
+                   p, sp, rb, a0);
+            break;
+        }
+        installed = p + 1u;
+        if (p == 63u || p == 64u || (p & 31u) == 0u)
+            printf("  ok through page %u (sig %02X)\n", p, sp);
+    }
+
+    printf("  RESULT: %u pages (%u KB)\n", installed, installed * 16u);
+    return installed;
+}
+
+/* KBC A20 gate toggle (the same D1/DF|DD sequence xms_a20 uses on a 286): the
+ * driver's seed-time walk runs inside its A20 bracket, the bare client's does
+ * not -- so `count` runs one pass per A20 state to discriminate whether A20 is
+ * what makes the driver-context walk stop early. */
+static void kbc_wait(void)
+{
+    unsigned int i;
+    for (i = 0; i < 50000u; i++)
+        if (!(inp(0x64) & 0x02)) return;
+}
+static void a20_set_kbc(int on)
+{
+    kbc_wait(); outp(0x64, 0xD1);
+    kbc_wait(); outp(0x60, on ? 0xDF : 0xDD);
+    kbc_wait();
+}
+
 int main(int argc, char **argv)
 {
     const board_descriptor_t *bd = &board_lotech_2mb;
@@ -76,8 +143,38 @@ int main(int argc, char **argv)
     printf("--------------------------------------------\n");
 
     if      (!strcmp(which, "aboveboard")) bd = &board_above_board_plus;
+    else if (!strcmp(which, "ems5150"))    bd = &board_ems5150t;
     else if (!strcmp(which, "ast"))        bd = &board_ast_rampage286;
     else                                   bd = &board_lotech_2mb;
+
+    if (argc > 2 && !strcmp(argv[2], "dump")) {
+        /* Post-mortem reader for the driver's CACHE_TRACE break stash (see
+         * board_detect.c): map interesting pages and print their first bytes.
+         * max_page carries D1 A6 <p> <rb> <a0> if the driver walk broke. */
+        static const unsigned int pg[] = { 0u, 1u, 121u, 122u, 123u, 126u, 127u };
+        unsigned char volatile __far *b =
+            (unsigned char volatile __far *) MK_FP(bd->frame_seg ? bd->frame_seg : 0xE000u, 0);
+        unsigned int i, j;
+        for (i = 0; i < sizeof(pg) / sizeof(pg[0]); i++) {
+            if (!run_map(bd, 0, pg[i])) { printf("  emit/exec failed\n"); return 1; }
+            printf("  page %3u:", pg[i]);
+            for (j = 0; j < 20; j++) printf(" %02X", b[j]);
+            printf("\n");
+        }
+        return 0;
+    }
+
+    if (argc > 2 && !strcmp(argv[2], "count")) {
+        int n1, n2;
+        printf("pass 1: A20 off (client default)\n");
+        n1 = count_pages_verbose(bd);
+        printf("pass 2: A20 on (driver-seed context)\n");
+        a20_set_kbc(1);
+        n2 = count_pages_verbose(bd);
+        a20_set_kbc(0);
+        printf("A20-off: %d pages / A20-on: %d pages\n", n1, n2);
+        return (n1 && n2) ? 0 : 1;
+    }
 
     return test_board(bd) ? 0 : 1;
 }

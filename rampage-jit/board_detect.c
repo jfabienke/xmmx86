@@ -1,0 +1,222 @@
+/*============================================================================
+ * board_detect.c - Run-time recognition of a bank-switched EMS RAM board
+ *
+ * The tier-0 provider serves EMS only when a board is actually present, so INIT
+ * must probe for one before committing the resident EMS image (see the
+ * conditional-blob placement in xmmx86.asm). This module is the probe + the
+ * selector; it is INIT-only logic (reclaimed) and reaches the hardware solely
+ * through the io_read_byte/io_write_byte seam, so it is host-testable against a
+ * simulated board (ck_io.c cksim_board_*).
+ *
+ * The probe is non-destructive: at INIT no window is mapped yet, and the probe
+ * leaves window 0 unmapped on exit. It round-trips a value through the window-0
+ * page register, so it only works on READABLE consecutive/high-offset boards
+ * (EMS-5150T, PicoMEM, Above Board). Write-only boards (real Lo-tech 2MB,
+ * readable=0) and the AST family read 0 here and would need a memory-based probe
+ * -- write a page, map the frame, read it back through uma_read -- which is a
+ * later refinement (the EMS-5150T, our emulated validation target, is readable).
+ *============================================================================*/
+
+#include "board.h"
+#include "ck_hal.h"   /* io_read_byte / io_write_byte */
+
+/* All of board_detect.c is INIT-only: it runs at the stub's detect-thunk and
+ * caches its result (ems_provider.c g_det) for the lazy seed, so it is placed in
+ * the CODEINIT segment and reclaimed from the resident image after INIT. Nothing
+ * here is on any run-time path. (No-op off-target; the host build ignores it.) */
+#if defined(__WATCOMC__)
+#pragma code_seg ( "EMS_INIT_TEXT", "CODEINIT" )
+#endif
+
+/* The window-0 page-register port for a probeable family, or 0 if the family is
+ * not probed by the readable round-trip method. Window 0 is `io_base` for both
+ * the consecutive (base+W) and high-offset (base|(W<<14)) models. */
+static unsigned int window0_port(const board_descriptor_t *bd)
+{
+    switch (bd->emitter) {
+        case EMIT_CONSECUTIVE:
+        case EMIT_HIGH_OFFSET:
+            return bd->io_base;            /* window 0 */
+        default:
+            return 0;                      /* AST / index-data: not probed here */
+    }
+}
+
+int bd_slot_eligible(const board_descriptor_t *bd, int tier)
+{
+    if (bd == 0) return 0;
+    if (bd->slot_compat == BUS16_ONLY)
+        return (tier >= 1);                /* a true 16-bit card needs an AT slot */
+    return 1;                              /* BUS8 / BUS16_FALLBACK: any slot */
+}
+
+/* Kingston/82C631 add-in board presence probe (EMIT_KINGSTON_C631). Its 3-port
+ * protocol differs from the single-register consecutive/high-offset families, so it
+ * gets a dedicated probe modelled on KTCEMM.SYS: enable the mapper (base+5 |= 0xC0,
+ * @0x1602), select logical map register 0, and round-trip 0x55 then 0xAA through the
+ * page-low register (base+3) under a control value at base+4 -- the driver's own
+ * register test (@0x62f6), which rejects a floating bus and stuck lines. Leaves the
+ * register unmapped (physical page 0x3FF) on exit. INIT-only, I/O seam, host-testable. */
+static int bd_probe_kingston(const board_descriptor_t *bd)
+{
+    unsigned int  base;
+    unsigned char ctl;
+    int           ok;
+
+    if (bd == 0) return 0;
+    base = bd->io_base;
+
+    ctl = io_read_byte(base + 5);                    /* enable the mapper */
+    io_write_byte(base + 5, (unsigned char)(ctl | 0xC0));
+
+    io_write_byte(base + 2, 0x00);                   /* select logical map register 0 */
+    io_write_byte(base + 4, 0x01);                   /* page-high/control = 1 */
+    io_write_byte(base + 3, 0x55);                   /* page-low = 0x55 */
+    ok = ((io_read_byte(base + 4) & 0x03) == 0x01) && (io_read_byte(base + 3) == 0x55);
+    if (ok) {
+        io_write_byte(base + 4, 0x02);
+        io_write_byte(base + 3, 0xAA);
+        ok = ((io_read_byte(base + 4) & 0x03) == 0x02) && (io_read_byte(base + 3) == 0xAA);
+    }
+
+    io_write_byte(base + 2, 0x00);                   /* leave register 0 unmapped (page 0x3FF) */
+    io_write_byte(base + 3, 0xFF);
+    io_write_byte(base + 4, 0x03);
+    return ok;
+}
+
+int bd_probe(const board_descriptor_t *bd)
+{
+    unsigned int  port;
+    unsigned char w1, w2, r1, r2;
+    /* Two distinct, in-range physical pages to round-trip. */
+    const unsigned char p1 = 0x01, p2 = 0x02;
+
+    if (bd == 0) return 0;
+    if (bd->emitter == EMIT_KINGSTON_C631) return bd_probe_kingston(bd);
+    if (!bd->readable) return 0;
+    port = window0_port(bd);
+    if (port == 0) return 0;
+    if (p1 > bd->max_page || p2 > bd->max_page) return 0;
+
+    /* The written value carries the enable attribute (0x80 on high-offset,
+     * 0x00 on consecutive); both models read the register back as page|0x80
+     * once a valid page is selected. Writing two distinct values and matching
+     * both read-backs rejects a floating bus (always 0xFF) and stuck lines. */
+    w1 = (unsigned char)(p1 | bd->attr_byte);
+    w2 = (unsigned char)(p2 | bd->attr_byte);
+
+    io_write_byte(port, w1);
+    r1 = io_read_byte(port);
+    io_write_byte(port, w2);
+    r2 = io_read_byte(port);
+
+    io_write_byte(port, bd->unmap_value);  /* leave window 0 unmapped */
+
+    return (r1 == (unsigned char)(p1 | 0x80)) &&
+           (r2 == (unsigned char)(p2 | 0x80));
+}
+
+/* Latch `page` into window 0's page register (same encoding bd_probe writes:
+ * page | attr_byte -- attr 0x80 sets the high-offset enable bit, 0 on
+ * consecutive where the raw page value is the register). */
+static void bd_map_window0(const board_descriptor_t *bd, unsigned int page)
+{
+    io_write_byte(window0_port(bd), (unsigned char)(page | bd->attr_byte));
+}
+
+unsigned int bd_count_pages(const board_descriptor_t *bd)
+{
+    unsigned int  port, frame, p, installed;
+    unsigned char s0, sp, rb, a0;
+
+    if (bd == 0) return 0;
+    port  = window0_port(bd);
+    frame = bd->frame_seg;
+    if (port == 0 || frame < 0xA000u) return 0;    /* non-probeable / no UMA frame */
+
+    /* Anchor: page 0 must hold RAM, or we cannot size the board this way. */
+    bd_map_window0(bd, 0u);
+    s0 = 0xA5;
+    bd_mem_write(frame, 0u, s0);
+    if (bd_mem_read(frame, 0u) != s0) {
+        io_write_byte(port, bd->unmap_value);
+        return 0;
+    }
+    installed = 1u;
+
+    /* Walk up: a populated page round-trips its own signature AND leaves page 0
+     * intact. Open bus (rb != sp) ends a float board; a disturbed anchor
+     * (a0 != s0) ends a wrap-aliasing board. Signatures are 0x40..0x7F: never
+     * 0xFF (open bus) and never s0 (so an alias onto page 0 is detectable). */
+    for (p = 1u; p <= bd->max_page; p++) {
+        sp = (unsigned char)(0x40u | (p & 0x3Fu));
+        bd_map_window0(bd, p);
+        bd_mem_write(frame, 0u, sp);
+        rb = bd_mem_read(frame, 0u);
+        bd_map_window0(bd, 0u);                    /* anti-alias: re-check page 0 */
+        a0 = bd_mem_read(frame, 0u);
+        if (rb != sp || a0 != s0) {
+#if defined(CACHE_TRACE)
+            /* Break-page diagnostics, two channels:
+             * (1) E6 <p> EA <rb> EB <a0> postcards (dual-port; markers 0xE0+
+             *     vs data <0x80 so on-change POST capture can't collapse).
+             * (2) A stash in BOARD RAM at max_page offsets 0..4
+             *     (D1 A6 <p> <rb> <a0>): survives the run and is readable by a
+             *     later client (boardmap `dump`) even where no postcard channel
+             *     exists -- max_page sits outside any undercounted pool, so the
+             *     XMS client can't clobber it. Diagnoses walks that stop early
+             *     only in the driver-seed context (the "122 pages" puzzle). */
+            io_write_byte(0x80, 0xE6); io_write_byte(0xE9, 0xE6);
+            io_write_byte(0x80, (unsigned char) p);  io_write_byte(0xE9, (unsigned char) p);
+            io_write_byte(0x80, 0xEA); io_write_byte(0xE9, 0xEA);
+            io_write_byte(0x80, rb);   io_write_byte(0xE9, rb);
+            io_write_byte(0x80, 0xEB); io_write_byte(0xE9, 0xEB);
+            io_write_byte(0x80, a0);   io_write_byte(0xE9, a0);
+            bd_map_window0(bd, bd->max_page);
+            bd_mem_write(frame, 0u, 0xD1);
+            bd_mem_write(frame, 1u, 0xA6);
+            bd_mem_write(frame, 2u, (unsigned char) p);
+            bd_mem_write(frame, 3u, rb);
+            bd_mem_write(frame, 4u, a0);
+#endif
+            break;
+        }
+        installed = p + 1u;
+    }
+
+    io_write_byte(port, bd->unmap_value);          /* leave window 0 unmapped */
+    return installed;
+}
+
+const board_descriptor_t *bd_detect(int tier)
+{
+    /* Tier-0 candidate order: most-specific / likeliest first. A BUS16_ONLY
+     * card (AST RAMpage 286) is in the list but the slot gate skips it on an
+     * 8-bit slot. Each board is probed at its default base; scanning a board's
+     * full base-option list is a later refinement. */
+    /* board_kingston_ktm16at (CHIPS 82C631) last: fully RE'd now (map/unmap/probe),
+     * BUS16_ONLY so the slot gate skips it on a tier-0 8-bit slot (recognized on
+     * 286+). Its dedicated bd_probe_kingston enables base+5 and round-trips through
+     * base+3, so it never matches the single-register families probed before it. */
+    static const board_descriptor_t *const table[] = {
+        &board_ems5150t,
+        &board_lotech_2mb,
+        &board_picomem_ems,
+        &board_above_board_plus8,
+        &board_above_board_plus,
+        &board_ast_rampage286,
+        &board_kingston_ktm16at,
+        0
+    };
+    int i;
+    for (i = 0; table[i] != 0; i++) {
+        if (!bd_slot_eligible(table[i], tier)) continue;
+        if (bd_probe(table[i])) return table[i];
+    }
+    return 0;
+}
+
+#if defined(__WATCOMC__)
+#pragma code_seg ( )                      /* back to default _TEXT */
+#endif

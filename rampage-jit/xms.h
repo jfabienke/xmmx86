@@ -179,6 +179,33 @@ typedef struct {
  * range minus any out-of-band DMA reservation); num_handles is /NUMHANDLES. */
 int xms_emb_init(unsigned long base_kb, unsigned long size_kb, unsigned int num_handles);
 
+/* RAM-board caching (ISA_BOARD_MEMORY.md §6): register an ISA board as a slower
+ * XMS extent above the fast motherboard pool; Alloc/Lock then serve the fast tier
+ * first and spill to the board (free, via address-sorted first-fit). On the
+ * target this is the registration primitive the caching hook calls (gated
+ * XMM_CACHE); the recognize/probe logic stays in a separate, board-conditional
+ * blob (never linked into the engine). Also host-test scaffolding. See xms_emb.c. */
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+int xms_emb_add_slow(unsigned long base_kb, unsigned long size_kb);
+#endif
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)   /* XMS-from-EMS-board (Phase 4): host + CACHE target */
+/* Register the detected bank-switched board as a page pool, then allocate board-backed
+ * EMBs out of it (reached only via the windowed Move). bd/frame_seg come from the
+ * detected board; on host they're test-supplied. */
+struct board_descriptor;
+void xms_board_pool_init(const struct board_descriptor *bd, unsigned int frame_seg,
+                         unsigned int first_page, unsigned int n_pages);
+int  xms_emb_alloc_board(unsigned long size_kb, unsigned int *handle, unsigned char *err);
+#endif
+
+#if defined(XMM_CACHE)
+/* Driven once by xmmeng.asm on the first XMS call (g_xfer up) iff the stub placed
+ * a caching blob (cache_seg:cache_off = its relocated base). Wires the mover seam
+ * + window into the blob, far-calls its SEED to size the board's slow extent,
+ * then registers it via xms_emb_add_slow. */
+void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off);
+#endif
+
 int xms_emb_query_free(unsigned long *largest_kb, unsigned long *total_kb);          /* 08h */
 int xms_emb_alloc(unsigned long size_kb, unsigned int *handle, unsigned char *err);  /* 09h */
 int xms_emb_free(unsigned int handle, unsigned char *err);                           /* 0Ah */
