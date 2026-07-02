@@ -31,8 +31,9 @@
         segment _TEXT
 
         extern int67_handler            ; ems67.asm  - INT 67h dispatcher
-        extern ems_detect_level_        ; ems_provider.c - int ems_detect_level(int tier)
+        extern ems_detect_level_        ; ems_provider.c - int ems_detect_level(int arg: AL=tier, AH=level cap)
         extern ems_autostart_           ; ems_provider.c - int ems_autostart(int tier)
+        extern ems_uma_pin_             ; ems_provider.c - unsigned ems_uma_pin(int arg) (/EMSHIGH)
         extern _edata                   ; start of EMS blob BSS
         extern _end                     ; end   of EMS blob BSS
 
@@ -44,6 +45,7 @@
 ems_blob_base:
         jmp     strict near ems_int67_entry   ; offset 0  (EMS_OFF_INT67)
         jmp     strict near ems_detect_thunk  ; offset 3  (EMS_OFF_DETECT)
+        jmp     strict near ems_umapin_thunk  ; offset 6  (EMS_OFF_UMAPIN, /EMSHIGH)
 
 ;----------------------------------------------------------------------------
 ; ems_int67_entry: the hooked INT 67h vector (via the stub trampoline) lands
@@ -113,6 +115,34 @@ ems_int67_entry:
 ; resident only for 0x40. DS/ES are left = blob seg (the caller restores its own).
 ;----------------------------------------------------------------------------
 ems_detect_thunk:
+        mov     [cs:ems_arg], ax        ; caller AX: AL = tier, AH = level cap
+        mov     [cs:ems_isave_ss], ss   ; (AH=32h is the /EMS32 lean force)
+        mov     [cs:ems_isave_sp], sp
+        mov     ax, cs
+        cli
+        mov     ss, ax
+        mov     sp, ems_init_stack_top
+        sti
+        mov     ds, ax
+        mov     es, ax
+        mov     ax, [cs:ems_arg]
+        call    ems_detect_level_       ; ems_detect_level(AL=tier | AH<<8=cap)
+        cli
+        mov     ss, [cs:ems_isave_ss]
+        mov     sp, [cs:ems_isave_sp]
+        sti
+        retf                            ; AX = 0 none / 0x40 full / 0x32 lean
+
+;----------------------------------------------------------------------------
+; ems_umapin_thunk (/EMSHIGH): the stub far-calls this at INIT -- BEFORE
+; uma_find -- to park the driver's residency page in frame window 3: detect
+; (I/O-only), count pages, map the TOP page into window 3 and leave it mapped,
+; exclude it from the EMS pool, and drop the client-mappable window count to 3.
+; AX in = AL tier / AH level cap (forwarded, so /EMSHIGH /EMS32 compose).
+; Returns AX = claim segment (frame+0C00h, one 16 KB window) or 0 = no pin.
+;----------------------------------------------------------------------------
+ems_umapin_thunk:
+        mov     [cs:ems_arg], ax
         mov     [cs:ems_isave_ss], ss
         mov     [cs:ems_isave_sp], sp
         mov     ax, cs
@@ -122,19 +152,21 @@ ems_detect_thunk:
         sti
         mov     ds, ax
         mov     es, ax
-        xor     ax, ax                  ; ems_detect_level(0 /*tier 0*/)
-        call    ems_detect_level_
+        mov     ax, [cs:ems_arg]
+        call    ems_uma_pin_            ; unsigned ems_uma_pin(int arg)
         cli
         mov     ss, [cs:ems_isave_ss]
         mov     sp, [cs:ems_isave_sp]
         sti
-        retf                            ; AX = 0 none / 0x40 full / 0x32 lean
+        retf                            ; AX = claim seg / 0
 
 ;----------------------------------------------------------------------------
 ; Initialised DATA (copied with the blob; survives the BSS-zero)
 ;----------------------------------------------------------------------------
         segment _DATA
 g_ems_inited    db 0                    ; 0 until the first INT 67h call seeds EMS
+ems_arg         dw 0                    ; caller AX stashed across the stack switch
+                                        ; (detect/umapin thunks; _DATA: survives copy)
 
 ;----------------------------------------------------------------------------
 ; Blob BSS (zeroed by the one-time init). A small private init stack for the

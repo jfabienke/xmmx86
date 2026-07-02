@@ -107,8 +107,13 @@ ems_det_ptr  dd 0                        ; far ptr to the EMS blob detect entry 
 r_ems_end    dw 0                        ; chosen EMS blob resident extent (bytes): set by
                                          ; ems_present from the detected level (LTEMM-style):
                                          ; ENG_END_EMS_40 (full 4.0) or ENG_END_EMS_32 (lean 3.2)
+ems32_flag   db 0                        ; /EMS32: force lean 3.2 residency + level
+emshigh_flag db 0                        ; /EMSHIGH: one-page pin, driver goes high
+ems_cur_base dw 0                        ; current base of the in-image EMS blob reloc
+                                         ; words (the /EMSHIGH pre-pass runs it in place)
 EMS_OFF_INT67  equ 0                     ; EMS blob entry offsets (ems_head.asm ABI)
 EMS_OFF_DETECT equ 3
+EMS_OFF_UMAPIN equ 6                     ; /EMSHIGH: detect + pin window 3 as UMA
 ; Three EMS-blob extents (build_loadhigh passes the real ones; segments are
 ; ordered ...BSS CODE40 CODEINIT):
 ;   _32   = DGROUP end (lean 3.2; the 4.0 CODE40 tail AND CODEINIT reclaimed)
@@ -136,6 +141,8 @@ cache_cur_base dw 0                      ; current base of the in-image blob rel
                                          ; UMA-pin pre-pass relocates the image for blob_cache and
                                          ; runs it in place, so relocation must be delta-composable
 pin_pool_v     dw 0                      ; #73: pool page count when board UMA was pinned (0 = none)
+board_flag     db 0                      ; board axis: 1 = INIT detect found a board -> x-variant
+                                         ; engine selected, blob placed, CACHE_PARA reserved
 CACHE_OFF_SEED   equ 0                   ; caching blob entry offsets (cache_head.asm ABI)
 CACHE_OFF_DETECT equ 3
 CACHE_OFF_UMAPIN equ 11                  ; INIT: detect + pin board top pages as UMA (#73)
@@ -248,7 +255,11 @@ ems_present:
         mov     [cs:ems_det_ptr+2], ax
         push    ds
         push    es
-        xor     ax, ax                  ; tier 0
+        xor     ax, ax                  ; AL = tier 0, AH = level cap (0 = auto)
+        cmp     byte [cs:ems32_flag], 0
+        je      .nocap
+        mov     ah, 032h                ; /EMS32: cap the level -> lean residency
+.nocap:
         call    far [cs:ems_det_ptr]
         pop     es
         pop     ds
@@ -293,19 +304,9 @@ ems_present:
 ; engine copy-down, if any, is already done and never reaches blob_ems).
 ;----------------------------------------------------------------------------
 ems_reloc_copy:
+        call    ems_reloc_words
         push    ds
         push    es
-        mov     si, reloc_ems
-        mov     cx, (reloc_ems_end - reloc_ems) / 2
-        mov     bp, blob_ems
-        mov     ax, [cs:ems_base_off]
-        jcxz    .rdone
-.rl:    mov     di, [cs:si]             ; reloc[i] = word offset within the blob
-        add     di, bp
-        add     [cs:di], ax             ; 0-based ref -> ems_base_off-based
-        add     si, 2
-        loop    .rl
-.rdone:
         mov     ax, cs
         mov     ds, ax                  ; source segment = this stub (blob_ems)
         mov     si, blob_ems
@@ -315,6 +316,29 @@ ems_reloc_copy:
         cld
         rep     movsb
         pop     es
+        pop     ds
+        ret
+
+; ems_reloc_words: rebase the in-image EMS blob's relocation words for
+; ems_base_off. DELTA-based (mirrors cache_reloc_words): the /EMSHIGH pre-pass
+; first bases the image at blob_ems to run EMS_OFF_UMAPIN in place, and the
+; final placement then re-bases the same words.
+ems_reloc_words:
+        push    ds
+        mov     si, reloc_ems
+        mov     cx, (reloc_ems_end - reloc_ems) / 2
+        mov     bp, blob_ems
+        mov     ax, [cs:ems_base_off]
+        sub     ax, [cs:ems_cur_base]   ; delta from the words' current base
+        jcxz    .rdone
+.rl:    mov     di, [cs:si]             ; reloc[i] = word offset within the blob
+        add     di, bp
+        add     [cs:di], ax             ; current-base ref -> ems_base_off-based
+        add     si, 2
+        loop    .rl
+.rdone:
+        mov     ax, [cs:ems_base_off]
+        mov     [cs:ems_cur_base], ax
         pop     ds
         ret
 %endif
@@ -334,6 +358,10 @@ cache_present:
         mov     byte [cs:cache_kept], 0
         cmp     byte [cs:cur_tier], 1
         jb      .done                   ; caching is tier 1/2 only
+        cmp     byte [cs:board_flag], 0
+        je      .done                   ; board axis: plain engine selected -- no
+                                        ; blob, and NO header pokes (the plain
+                                        ; engine has no boot_cache fields at 8..13)
         ; caching blob base = engine base + engine extent (r_engend; sel_engend is
         ; clobbered by the engine copy-down by now)
         mov     ax, [cs:eng_entry]
@@ -481,7 +509,39 @@ do_init:
 %ifdef NEED_BLOBINIT
         mov     [cs:cur_tier], al       ; remember tier; ems_present/cache_present gate on it
 %endif
-        call    select_tier             ; fill sel_* from AL
+%ifdef CACHE
+        ; --- board axis of tier-tailoring: run the caching blob's I/O-only
+        ;     DETECT in place in the load image BEFORE selecting the engine, so
+        ;     a board-less machine composes the PLAIN tier engine and never
+        ;     carries the engine-side board seam (the JIT principle: don't load
+        ;     modules this machine doesn't need). Same in-image delta-reloc
+        ;     technique as the #73 UMA-pin pre-pass; the detect is idempotent
+        ;     pure port I/O, safe at DEVICE INIT (#64/#66). ---
+        cmp     al, 1
+        jb      .noselb                 ; tier 0: caching never applies
+        push    ax
+        mov     ax, blob_cache
+        mov     [cs:cache_base_off], ax
+        call    cache_reloc_words       ; rebase the in-image blob (delta-tracked)
+        mov     ax, blob_cache + CACHE_OFF_DETECT
+        mov     [cs:cache_det_ptr], ax
+        mov     ax, cs
+        mov     [cs:cache_det_ptr+2], ax
+        push    ds
+        push    es
+        mov     al, [cs:cur_tier]
+        cbw                             ; AL = tier for the detect thunk
+        call    far [cs:cache_det_ptr]
+        pop     es
+        pop     ds
+        test    ax, ax
+        jz      .nodetb
+        mov     byte [cs:board_flag], 1
+.nodetb:
+        pop     ax                      ; AL = tier again for select_tier
+.noselb:
+%endif
+        call    select_tier             ; fill sel_* from (AL x board_flag)
 %ifdef NEED_BLOBINIT
         ; Stash the engine extent in RESIDENT _TEXT now, while sel_engend (in _ITEXT)
         ; is still intact. The copy-down + *_reloc_copy overwrite _ITEXT, so the
@@ -517,9 +577,11 @@ do_init:
         ;     safe. Returns DX:AX = (pool_pages << 16) | claim_seg, 0 = no pin.
         cmp     byte [cs:cur_tier], 1
         jb      .nopin                  ; caching (and pinning) is tier 1/2 only
+        cmp     byte [cs:board_flag], 0
+        je      .nopin                  ; no board (INIT detect): nothing to pin
         mov     ax, blob_cache
         mov     [cs:cache_base_off], ax
-        call    cache_reloc_words       ; rebase the in-image blob for blob_cache
+        call    cache_reloc_words       ; delta-tracked (already based: no-op)
         mov     ax, blob_cache + CACHE_OFF_UMAPIN
         mov     [cs:cache_det_ptr], ax
         mov     ax, cs
@@ -536,6 +598,40 @@ do_init:
         mov     [cs:pin_pool_v], dx     ; pool pages (installed count minus the 2 pinned)
 .nopin:
 %endif
+%ifdef EMS
+        ; --- /EMSHIGH pre-pass (opt-in): BEFORE uma_find, ask the EMS blob to
+        ;     pin its frame's TOP page into window 3 and leave it mapped -- one
+        ;     16 KB run of genuinely-writable UMA, exactly enough for the whole
+        ;     tier-0 driver (stub-adjacent engine + EMS blob ~15.3 KB). uma_find
+        ;     then claims it naturally and the stock HIGH path relocates. The
+        ;     provider drops to a 3-window client frame (fn 58h reports it) and
+        ;     the pinned page leaves the EMS pool -- STRICT 3.2 CLIENTS THAT
+        ;     ASSUME THE 4-PAGE FRAME BREAK, which is why this is opt-in only.
+        ;     In-image delta reloc, same technique as the board-axis pre-pass. ---
+        cmp     byte [cs:emshigh_flag], 0
+        je      .nemspin
+        cmp     byte [cs:cur_tier], 0
+        jne     .nemspin                ; the EMS blob is tier-0 only
+        mov     ax, blob_ems
+        mov     [cs:ems_base_off], ax
+        call    ems_reloc_words         ; rebase the in-image blob (delta-tracked)
+        mov     ax, blob_ems + EMS_OFF_UMAPIN
+        mov     [cs:ems_det_ptr], ax
+        mov     ax, cs
+        mov     [cs:ems_det_ptr+2], ax
+        push    ds
+        push    es
+        xor     ax, ax                  ; AL = tier 0, AH = level cap
+        cmp     byte [cs:ems32_flag], 0
+        je      .npcap
+        mov     ah, 032h                ; /EMSHIGH /EMS32 compose
+.npcap: call    far [cs:ems_det_ptr]
+        pop     es
+        pop     ds
+        ; AX = claim segment or 0 -- either way uma_find decides (a pinned
+        ; window is simply found as writable UMA; 0 falls back LOW).
+.nemspin:
+%endif
         mov     ax, [cs:sel_engpara]
 %ifdef EMS
         cmp     byte [cs:cur_tier], 0
@@ -546,6 +642,8 @@ do_init:
 %ifdef CACHE
         cmp     byte [cs:cur_tier], 1
         jb      .cpdone
+        cmp     byte [cs:board_flag], 0
+        je      .cpdone                 ; no board: no blob will be placed
         add     ax, CACHE_PARA          ; reserve UMB room for the caching blob (tier 1/2)
 .cpdone:
 %endif
@@ -691,6 +789,10 @@ select_tier:
         cmp     al, 1
         je      .s1
         ; tier 2 (386+)
+%ifdef CACHE
+        cmp     byte [cs:board_flag], 0  ; board axis: x-variant iff a board
+        jne     .s2x                     ; answered the INIT detect
+%endif
         mov     word [cs:sel_blob],    blob2
         mov     word [cs:sel_size],    blob2_end - blob2
         mov     word [cs:sel_reloc],   reloc2
@@ -698,13 +800,36 @@ select_tier:
         mov     word [cs:sel_engend],  ENG_END2
         mov     word [cs:sel_engpara], (ENG_END2 + 15) / 16
         ret
-.s1:    mov     word [cs:sel_blob],    blob1
+%ifdef CACHE
+.s2x:   mov     word [cs:sel_blob],    blob2x
+        mov     word [cs:sel_size],    blob2x_end - blob2x
+        mov     word [cs:sel_reloc],   reloc2x
+        mov     word [cs:sel_rcount],  (reloc2x_end - reloc2x) / 2
+        mov     word [cs:sel_engend],  ENG_END2X
+        mov     word [cs:sel_engpara], (ENG_END2X + 15) / 16
+        ret
+%endif
+.s1:
+%ifdef CACHE
+        cmp     byte [cs:board_flag], 0
+        jne     .s1x
+%endif
+        mov     word [cs:sel_blob],    blob1
         mov     word [cs:sel_size],    blob1_end - blob1
         mov     word [cs:sel_reloc],   reloc1
         mov     word [cs:sel_rcount],  (reloc1_end - reloc1) / 2
         mov     word [cs:sel_engend],  ENG_END1
         mov     word [cs:sel_engpara], (ENG_END1 + 15) / 16
         ret
+%ifdef CACHE
+.s1x:   mov     word [cs:sel_blob],    blob1x
+        mov     word [cs:sel_size],    blob1x_end - blob1x
+        mov     word [cs:sel_reloc],   reloc1x
+        mov     word [cs:sel_rcount],  (reloc1x_end - reloc1x) / 2
+        mov     word [cs:sel_engend],  ENG_END1X
+        mov     word [cs:sel_engpara], (ENG_END1X + 15) / 16
+        ret
+%endif
 .s0:    mov     word [cs:sel_blob],    blob0
         mov     word [cs:sel_size],    blob0_end - blob0
         mov     word [cs:sel_reloc],   reloc0
@@ -894,6 +1019,16 @@ parse_opts:
         mov     di, kw_verify
         call    kw_try
         jc      .o_verify
+%ifdef EMS
+        ; NB: EMSHIGH before EMS32 before any future bare "EMS" keyword --
+        ; kw_try matches a prefix, so longer keywords must be tried first.
+        mov     di, kw_emshigh
+        call    kw_try
+        jc      .o_emshigh
+        mov     di, kw_ems32
+        call    kw_try
+        jc      .o_ems32
+%endif
         jmp     .scan
 .o_claim:
         call    parse_range
@@ -910,6 +1045,14 @@ parse_opts:
 .o_verify:
         mov     byte [cs:verify_flag], 1
         jmp     .scan
+%ifdef EMS
+.o_emshigh:
+        mov     byte [cs:emshigh_flag], 1   ; /EMSHIGH: one-page pin, driver high
+        jmp     .scan
+.o_ems32:
+        mov     byte [cs:ems32_flag], 1     ; /EMS32: force lean 3.2 residency
+        jmp     .scan
+%endif
 .done:
 %ifdef LHTRACE
         ; parse_opts postcard: 50h then uma_lo/hi, excl_lo/hi high bytes +
@@ -1043,6 +1186,10 @@ kw_exclude    db "EXCLUDE",0
 kw_adapterram db "ADAPTERRAM",0
 kw_adapterrom db "ADAPTERROM",0
 kw_verify     db "VERIFY",0
+%ifdef EMS
+kw_emshigh    db "EMSHIGH",0
+kw_ems32      db "EMS32",0
+%endif
 
 ;--- the per-tier base-0 engine blobs + reloc tables (init-only) ---
         align   2
@@ -1063,6 +1210,25 @@ blob1_end:
         align   2
 blob2:  incbin  "eng_t2.bin"
 blob2_end:
+
+%ifdef CACHE
+;--- board-flavored tier-1/2 engines (the board axis of tier-tailoring): the
+;    stub composes plain vs x-variant from the INIT board-detect result, so a
+;    board-less machine never carries the engine-side board seam (~4 KB) and a
+;    board machine gets it -- the JIT principle applied to the second axis. ---
+        align   2
+reloc1x: incbin "reloc_t1x.bin"
+reloc1x_end:
+        align   2
+reloc2x: incbin "reloc_t2x.bin"
+reloc2x_end:
+        align   2
+blob1x: incbin  "eng_t1x.bin"
+blob1x_end:
+        align   2
+blob2x: incbin  "eng_t2x.bin"
+blob2x_end:
+%endif
 %ifdef EMS
 ;--- the separate tier-0 EMS blob + reloc table (init-only; placed only when a
 ;    board is found, else reclaimed with the rest of _ITEXT) ---
