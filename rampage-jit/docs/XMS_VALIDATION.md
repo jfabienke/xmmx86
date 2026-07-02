@@ -417,12 +417,18 @@ below. Re-run on the p65up5 board, `XMSINFO`'s `AH=8Eh` now **succeeds**:
 `AH=8E, size(EDX): 64 kB, lock count (BH): 0, free handles (CX): 30` (matching the
 `0Eh` values), alongside the still-working 16-bit `XMSALLOC`/`XMSINFO`/`XMSFREE`.
 
-**Method note (reusable).** To attribute a DOS-on-286 failure, swap the XMS driver
-(XMMx86 ↔ MS-DOS HIMEM.SYS) on the same image — identical failure ⇒ not the driver.
-To trace runtime state, instrument the **resident stub** (`xmmx86.asm`
-`xms_entry_tramp`, `-dSTUBTRACE`), never the relocatable engine (adding engine code
-perturbs the diff-derived reloc table and corrupts it). Trace stream: `[POST80] XX`
-on 86Box **stdout** (postcard → stderr), not the `-L` logfile.
+**Method note (reusable; corrected 2026-07-02).** To attribute a DOS-on-286 failure,
+swap the XMS driver (XMMx86 ↔ MS-DOS HIMEM.SYS) on the same image — identical failure
+⇒ not the driver. To trace runtime state, instrument the **resident stub**
+(`xmmx86.asm`, knob is **`LHTRACE=1`** at build — there is no `STUBTRACE`), never the
+relocatable engine via ad-hoc code (adding engine code perturbs the diff-derived reloc
+table); gated `CACHE_TRACE` postcards in the blob C are fine
+(`CACHE_XCFLAGS="-dCACHE_TRACE" CACHE=1 ./build_loadhigh.sh`). Trace stream:
+`[POST80] XX` on 86Box stderr — **but only on the glabios/XT profile**; on `ami286`
+no `[POST80]` appears even with `postcard_enabled=1` (the AT machine claims port 80h).
+On 286 profiles use the **board-RAM stash** channel instead: write diagnostics into a
+high board page the pool won't allocate (see `board_detect.c`/`cache_init.c`
+CACHE_TRACE stashes) and read them back with `boardmap <board> dump`.
 
 ## HMA budget across DOS versions (#67 evidence)
 

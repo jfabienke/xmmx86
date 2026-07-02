@@ -176,6 +176,26 @@ void cache_seed(void)
          * register a bank-switched XMS page pool (XMS-from-EMS-board, §8). */
         g_cache_cfg.board_pages = bd_count_pages(g_cache_bd);
         g_cache_cfg.board_frame = g_cache_bd->frame_seg;
+#if defined(CACHE_TRACE)
+        /* E7 <count>: seed-time page-count postcard (count <= 0xFF here; a
+         * 128-page board reads E7 80). Pairs with board_detect.c's E6 break
+         * postcard to make the driver-context walk observable. */
+        io_write_byte(0x80, 0xE7); io_write_byte(0xE9, 0xE7);
+        io_write_byte(0x80, (unsigned char) g_cache_cfg.board_pages);
+        io_write_byte(0xE9, (unsigned char) g_cache_cfg.board_pages);
+        /* Board-RAM stash (postcard-less rigs): D1 A7 <lo> <hi> at max_page
+         * offset 8 = the count exactly as written into cfg->board_pages.
+         * boardmap `dump` reads it back post-mortem. */
+        {
+            const board_descriptor_t *sb = g_cache_bd;
+            io_write_byte((unsigned int)(sb->io_base), (unsigned char)(sb->max_page | sb->attr_byte));
+            *(volatile unsigned char __far *) MK_FP(sb->frame_seg,  8) = 0xD1;
+            *(volatile unsigned char __far *) MK_FP(sb->frame_seg,  9) = 0xA7;
+            *(volatile unsigned char __far *) MK_FP(sb->frame_seg, 10) = (unsigned char)(g_cache_cfg.board_pages & 0xFF);
+            *(volatile unsigned char __far *) MK_FP(sb->frame_seg, 11) = (unsigned char)(g_cache_cfg.board_pages >> 8);
+            io_write_byte((unsigned int)(sb->io_base), sb->unmap_value);
+        }
+#endif
     }
 }
 #endif

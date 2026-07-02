@@ -2,7 +2,7 @@
 
 _Status: **HANDOFF** (session-continuation prompt + durable lessons). Paste the top
 half into a fresh Claude Code session to resume; the bottom half (Toolchain lessons,
-RAM-board RE playbook) is reference we keep. Last updated: 2026-07-01 19:11 CEST ·
+RAM-board RE playbook) is reference we keep. Last updated: 2026-07-02 03:55 CEST ·
 branch `feat/ems-tier0` · HEAD `a91b8d4`._
 
 ---
@@ -219,6 +219,30 @@ Compile/link only — 86Box (§6.2) is still needed for **runtime** board valida
   exercised against an emulated board (real hardware is the remaining gap).
 - **`box_*.cfg`** configs live in the repo; `boardmap.exe` is the headless probe harness
   (built via the 86Box boardmap harness, #89).
+
+## 6.2a Driver telemetry recipe (proven 2026-07-02 — verify the channel BEFORE debugging)
+
+- **Build knobs.** Stub trace: `LHTRACE=1 ./build_loadhigh.sh [LOADHIGH]` (there is NO
+  `STUBTRACE` — old doc references are stale). Blob trace:
+  `CACHE=1 CACHE_XCFLAGS="-dCACHE_TRACE" ./build_loadhigh.sh` (E5 calibration postcard,
+  E6 break-page + E7 count postcards, and the board-RAM stashes below). Both knobs are
+  off by default; default + plain-CACHE binaries are byte-identical with them off.
+- **Channels by profile.** `[POST80] XX` on 86Box stderr works on the **glabios/XT**
+  profile (proven 2026-06-28 with xmsprobe/emsprobe); it does **NOT** fire on `ami286`
+  (tested 2026-07-02, `postcard_enabled=1` included — the AT machine claims port 80h).
+  Port `0xE9` is QEMU debugcon only. On-change collapse: a POST capture drops repeated
+  identical bytes — interleave markers (0xE0–0xEF) with data (< 0xE0), see
+  `emsprobe.asm:12-34`.
+- **286-profile channel: the board-RAM stash.** Where a board exists, write diagnostics
+  into a HIGH board page the pool won't allocate (allocation is first-fit from page 0)
+  and read them back post-mortem: `boardmap <board> dump` prints the first bytes of
+  pages {0,1,121,122,123,126,127}. Stash format in the driver: `D1 A6 <p> <rb> <a0>`
+  (walk break, board_detect.c) at offset 0; `D1 A7 <count lo> <count hi>` (seed count,
+  cache_init.c) at offset 8. Board RAM is calloc'd per 86Box launch, so a stash is
+  always from the current boot. This channel closed the "122 pages" puzzle in 3 boots.
+- **Client channel.** `printf > RESULT.TXT` via the FDAUTO redirect, read back with
+  `mtype -i fd.img ::/RESULT.TXT`. `boardmap <board> count` runs a verbose
+  bd_count_pages clone (break page + rb/sp/a0, A20 off AND on).
 
 ## 6.3 QEMU is tier-2 only, and limited
 

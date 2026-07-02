@@ -63,6 +63,16 @@ High-offset model, **frame fixed at D000h** (`frame_addr[0]=0xd0000`, init line 
 4 windows, 7-bit page, read-back, 8-bit. Register-identical to the Above Board;
 differs only in the fixed frame and the 2-port base. Derived `board.c` descriptor:
 
+> **Capacity note (2026-07-02).** The emulated card always exposes its full page count
+> (`size=2048` ⇒ 128 pages: `start_addr=0` in isamem.c's ems5150 case means no
+> conventional/extended carve — everything goes to EMS; the page-reg decode is a full
+> `val & 0x7f`). If XMS QueryFree on a 0-ext machine shows **1952 KB**, that is NOT an
+> undercount: FreeCOM allocates ~96 KB of XMS for its shell swap at startup, and with no
+> motherboard-extended RAM the fast-first spill serves it from the board. Verified by
+> board-RAM stash diagnostics (blob count 128 → engine read 128 → `g_bfree[0]={0,128}`),
+> `boardmap ems5150 count` (128 pages under both A20 states, driver absent), and
+> FreeCOM's transient ASCII visible in board pages 0–5 via `boardmap ems5150 dump`.
+
 ```c
 /* Micro Mainframe EMS-5150(T): 8-bit PC/XT EMS board. 86Box `ems5150`
  * (isamem.c): high-offset page regs OUT base|(window<<14), val page|0x80;
