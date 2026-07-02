@@ -38,7 +38,18 @@ void xb_out(unsigned int port, unsigned char val);
 
 /* Map board `page` into frame window 0. Native window = bd_window_for_seg(frame):
  * the fast single-OUT path for consecutive/high-offset, else the JIT primitive
- * (AST/Kingston), exactly as ems_board_map. */
+ * (AST/Kingston), exactly as ems_board_map.
+ *
+ * Patch-in-place (docs/JIT_FRAGMENTS.md, Workstream B): the walk banks a new
+ * page every <=16 KB chunk, so on the JIT families the primitive is
+ * synthesized ONCE per (bd, window) into a persistent buffer and each
+ * subsequent chunk re-applies only the page slots (bd_page_repatch, 1-3
+ * bytes) before the call. SMC invariant: the indirect call through xb_prim
+ * per invocation IS the prefetch flush -- never fall through into the buffer. */
+static unsigned char             xb_mapbuf[64];
+static const board_descriptor_t *xb_map_bd = 0;   /* buffer synthesized for... */
+static int                       xb_map_win = -1; /* ...this (bd, window)      */
+
 static void xb_bank(const board_descriptor_t *bd, unsigned int frame_seg, unsigned int page)
 {
     int          nw = bd_window_for_seg(bd, frame_seg);
@@ -47,9 +58,14 @@ static void xb_bank(const board_descriptor_t *bd, unsigned int frame_seg, unsign
     if (bd_map_io(bd, (unsigned char) nw, page, &port, &val)) {
         xb_out(port, (unsigned char) val);
     } else {
-        unsigned char buf[64];
-        size_t n = bd_synthesize_map(bd, buf, (unsigned char) nw, page);
-        if (n) ((void (*)(void))(void *) buf)();       /* IF-preserving primitive */
+        if (xb_map_bd != bd || xb_map_win != nw) {
+            if (bd_synthesize_map(bd, xb_mapbuf, (unsigned char) nw, page) == 0)
+                return;
+            xb_map_bd = bd; xb_map_win = nw;
+        } else if (!bd_page_repatch(bd, xb_mapbuf, page)) {
+            return;
+        }
+        ((void (*)(void))(void *) xb_mapbuf)();        /* IF-preserving primitive */
     }
 }
 

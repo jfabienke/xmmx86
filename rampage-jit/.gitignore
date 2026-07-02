@@ -8,3 +8,4 @@ test_host
 bench_host
 *.lst
 *.com
+build/

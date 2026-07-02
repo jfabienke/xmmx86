@@ -12,12 +12,15 @@
  *   boardmap ems5150     (ems5150   @ 0x208, fixed frame D000)
  *   boardmap ast         (rampage   @ 0x218, maps across the UMA)
  *
- * Second arg `count`: run a VERBOSE clone of bd_count_pages' installed-RAM walk
- * (same signatures, same order, same anchor re-check) and report exactly where
- * and why it stops -- built to diagnose the driver-observed 122-vs-128 page
- * count on the 86Box ems5150 (2026-07-02, RETROSPECTIVE.md §8). Self-contained
- * on run_map so the diagnostic exercises the same JIT map path boardmap already
- * validates, without linking board_detect.c.
+ * Second arg modes:
+ *   count - VERBOSE clone of bd_count_pages' installed-RAM walk (same sigs,
+ *           order, anchor re-check), run under A20 off AND on; reports the
+ *           break page + rb/sp/a0. Built for the 122-vs-128 diagnosis.
+ *   dump  - post-mortem reader for the driver's CACHE_TRACE board-RAM stashes
+ *           (D1 A6 break / D1 A7 count at high pages) + page-content peek.
+ *   frags - print the frag-synthesized map/unmap primitives as hex without
+ *           executing (the on-target twin of test_frag_parity.c's goldens;
+ *           see docs/JIT_FRAGMENTS.md).
  *
  * Build (DOS): wmake boardmap.exe   (needs __WATCOMC__ for the far call)
  *============================================================================*/
@@ -146,6 +149,30 @@ int main(int argc, char **argv)
     else if (!strcmp(which, "ems5150"))    bd = &board_ems5150t;
     else if (!strcmp(which, "ast"))        bd = &board_ast_rampage286;
     else                                   bd = &board_lotech_2mb;
+
+    if (argc > 2 && !strcmp(argv[2], "frags")) {
+        /* On-target twin of the host golden tests (docs/JIT_FRAGMENTS.md):
+         * print the frag-synthesized map/unmap primitives for sample pages as
+         * hex, without executing anything. Usable on real hardware during a
+         * board RE to eyeball what would be emitted. mkfrag.py --dump is the
+         * build-time counterpart (templates + slot offsets). */
+        unsigned char b[64];
+        unsigned int i;
+        size_t n;
+        n = bd_synthesize_map(bd, b, 0, 0);
+        printf("  map w0 p0   (%2u):", (unsigned int) n);
+        for (i = 0; i < n; i++) printf(" %02X", b[i]);
+        printf("\n");
+        n = bd_synthesize_map(bd, b, 1, 63);
+        printf("  map w1 p63  (%2u):", (unsigned int) n);
+        for (i = 0; i < n; i++) printf(" %02X", b[i]);
+        printf("\n");
+        n = bd_synthesize_unmap(bd, b, 0);
+        printf("  unmap w0    (%2u):", (unsigned int) n);
+        for (i = 0; i < n; i++) printf(" %02X", b[i]);
+        printf("\n");
+        return 0;
+    }
 
     if (argc > 2 && !strcmp(argv[2], "dump")) {
         /* Post-mortem reader for the driver's CACHE_TRACE break stash (see

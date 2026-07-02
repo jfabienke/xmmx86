@@ -16,66 +16,33 @@
  * ======================================================================== */
 
 #include "rampage.h"
-
-#define EMIT_BYTE(b)  do { buffer[ptr++] = (uint8_t)(b); } while (0)
-#define EMIT_WORD(w)  do {                                       \
-        buffer[ptr++] = (uint8_t)((uint16_t)(w) & 0xFFu);        \
-        buffer[ptr++] = (uint8_t)(((uint16_t)(w) >> 8) & 0xFFu); \
-    } while (0)
+#include "board.h"
 
 /* ------------------------------------------------------------------------
  * synthesize_map_page
- *   Emits a primitive that maps logical window `window_idx` (16 KB slot,
- *   0..63) to physical DRAM page `physical_page` (0..511) and commits it.
- *   Caller IF is preserved (PUSHF/CLI ... POPF); ends in near RET.
- *   Returns bytes written, or 0 if an argument is out of range.
+ *   Maps logical window `window_idx` (16 KB slot, 0..63) to physical DRAM
+ *   page `physical_page` (0..511) and commits it. Caller IF is preserved
+ *   (PUSHF/CLI ... POPF); ends in near RET. Returns bytes written, or 0 if
+ *   an argument is out of range.
+ *
+ *   Since the fragment pipeline (docs/JIT_FRAGMENTS.md) this is a thin
+ *   RampageConfig-API wrapper over board.c's frag-synthesized AST role
+ *   (frag/ast4.asm template): the byte sequence is unchanged and still
+ *   anchored to the REMM.SYS v4.31 golden vector by test_ems_board.c.
  * ---------------------------------------------------------------------- */
 size_t synthesize_map_page(uint8_t *buffer, const RampageConfig *config,
                            uint8_t window_idx, uint16_t physical_page)
 {
-    size_t   ptr = 0;
-    uint8_t  win_select_val;
-    uint16_t page_reg_val;
-    uint16_t port_map, port_base, port_commit;
+    board_descriptor_t bd;
 
     if (window_idx > RAMPAGE_MAX_WINDOW || physical_page > RAMPAGE_MAX_PAGE)
         return 0;
 
-    win_select_val = RAMPAGE_WIN_SELECT(window_idx);   /* window_idx << 2     */
-    page_reg_val   = RAMPAGE_PAGE_REG(physical_page);  /* (P<<2)|2, 9-bit     */
+    bd = board_ast_rampage286;           /* AST shape: 64 windows, 9-bit page */
+    bd.io_base   = config->base_port;
+    bd.attr_byte = config->attribute_byte;
 
-    port_map    = config->base_port | RAMPAGE_BANK_MAP;                 /* |0xC000 */
-    port_base   = config->base_port;                                    /*  BASE   */
-    port_commit = config->base_port | RAMPAGE_BANK_ENABLE
-                                    | RAMPAGE_COMMIT_OFF;               /* |0x4001 */
-
-    EMIT_BYTE(0x9C);                 /* PUSHF                 save caller IF   */
-    EMIT_BYTE(0xFA);                 /* CLI                   lock the sequence */
-
-    /* 1. window select -> BASE|0xC000 */
-    EMIT_BYTE(0xBA); EMIT_WORD(port_map);   /* MOV DX, port_map */
-    EMIT_BYTE(0xB0); EMIT_BYTE(win_select_val); /* MOV AL, win<<2 */
-    EMIT_BYTE(0xEE);                            /* OUT DX, AL */
-
-    /* 2. attribute -> BASE|0xC001 */
-    EMIT_BYTE(0x42);                            /* INC DX (-> 0xC001) */
-    EMIT_BYTE(0xB0); EMIT_BYTE(config->attribute_byte); /* MOV AL, attr */
-    EMIT_BYTE(0xEE);                            /* OUT DX, AL */
-
-    /* 3. physical DRAM page -> BASE (16-bit) */
-    EMIT_BYTE(0xBA); EMIT_WORD(port_base);  /* MOV DX, BASE */
-    EMIT_BYTE(0xB8); EMIT_WORD(page_reg_val);   /* MOV AX, (P<<2)|2 */
-    EMIT_BYTE(0xEF);                            /* OUT DX, AX */
-
-    /* 4. commit / enable -> BASE|0x4001 */
-    EMIT_BYTE(0xBA); EMIT_WORD(port_commit); /* MOV DX, port_commit */
-    EMIT_BYTE(0xB0); EMIT_BYTE(0x01);           /* MOV AL, 1 */
-    EMIT_BYTE(0xEE);                            /* OUT DX, AL */
-
-    EMIT_BYTE(0x9D);                 /* POPF                  restore caller IF */
-    EMIT_BYTE(0xC3);                 /* RET  (near)                             */
-
-    return ptr;
+    return bd_synthesize_map(&bd, buffer, window_idx, physical_page);
 }
 
 /* synthesize_batch_context_swap moved to jit_batch.c: the resident driver never

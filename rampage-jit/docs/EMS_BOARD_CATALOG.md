@@ -2,7 +2,15 @@
 
 _Status: **REFERENCE.** A catalog of the ISA expanded-memory boards XMMx86's
 board layer targets, classified for the tier-0 EMS provider (#78) board-
-recognition work. Last updated: 2026-06-30 07:41 CEST._
+recognition work. Last updated: 2026-07-02 12:16 CEST._
+
+> **Cross-project synergy (2026-07-02).** The sibling `3com-pktdrv` packet driver
+> plans an XMS-DMA extension (its `docs/09-xms-dma-ext.md`) whose 286 path requires
+> an XMS provider for NIC receive buffers (its prerequisite table says "HIMEM.SYS
+> loaded"). On board-equipped 8088/286 machines **XMMX86.SYS is that provider** —
+> and its planned INT 15h AH=87h copies can ride XMS Move (0Bh) instead, which on a
+> 0-ext machine transparently reaches board-backed EMBs through the windowed walk.
+> The two projects also now share the JIT-fragment discipline (`JIT_FRAGMENTS.md`).
 
 This is the *catalog* (the universe of boards + how each maps onto our model).
 It complements — does not replace — the design and validation notes:
