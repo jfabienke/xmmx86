@@ -1,6 +1,6 @@
 # `docs/re/` — per-board reverse-engineering records
 
-_Last updated: 2026-07-02 15:05 CEST · Status: REFERENCE_
+_Last updated: 2026-07-02 19:56 CEST · Status: REFERENCE_
 
 This directory is the **canonical, git-tracked home for deep per-board RE findings** —
 the register maps, probe protocols, and closed/open gates lifted from vendor DOS
@@ -32,6 +32,8 @@ To add a board to the *driver*, follow [`../ADD_A_BOARD.md`](../ADD_A_BOARD.md).
 | C&T 82C631 chipset EMS (KTCEMM.SYS) | `chipset_enable` + `EMIT_KINGSTON_C631` | [`ct-neat-82c631.md`](ct-neat-82c631.md) | host-golden; no 82C631 emulator model |
 | AST RAMpage/XT (86Box model) | `EMIT_HIGH_OFFSET` | [`ast-rampagext.md`](ast-rampagext.md) | 86Box `rampage` ✅ (closes the AST gap) |
 | BocaRAM/XT (86Box model) | `EMIT_HIGH_OFFSET` | [`boca-ramxt.md`](boca-ramxt.md) | 86Box `brxt` ✅ (was mis-doc'd consecutive) |
+| C&T SCAT 82C235 / SCATsx (SCATEMM.SYS) | `chipset_enable` + map (prelim) | [`ct-scat-82c235.md`](ct-scat-82c235.md) | **ACQUIRED — RE pending** (86Box emulates SCAT; EMS-mapper wiring TBD) |
+| Headland HT12 / HT18 (HT12MM.SYS) | `EMIT_INDEX_DATA`? (prelim) | [`headland-ht12.md`](headland-ht12.md) | **ACQUIRED — RE pending** (86Box emulates Headland; EMS-mapper wiring TBD) |
 
 New records land here as `docs/re/<vendor>-<board>.md`. Older per-driver working
 dirs (`remm-analysis/`, `aboveboard-analysis/`, `lotech-analysis/`) keep their
