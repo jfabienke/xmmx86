@@ -1,6 +1,6 @@
 # Headland HT12 / HT18 chipset EMS — RE record
 
-_Last updated: 2026-07-02 20:34 CEST · Status: **ACQUIRED — RE pending; VALIDATABLE (gating PASS, §5)** — register map not yet disassembled, but 86Box confirmed to wire the EMS mapper_
+_Last updated: 2026-07-02 22:20 CEST · Status: **RE'd + IMPLEMENTED + VALIDATED (map primitive)** — `EMIT_INDEX_DATA` emitter family + `bd_probe_headland` auto-detection shipped (§9); the shipping emitter's map encoding is PROVEN on emulated silicon (`quadt286`, §8/§9). Full resident-driver e2e remains HT18-machine-gated (§5)._
 
 Motherboard-chipset EMS for the **Headland Technologies HT12/A** (and register-compatible
 **HT18**) 286 chipsets. Acquired as the strongest remaining candidate to finally justify the
@@ -31,10 +31,14 @@ distinct from the C&T 0x22/0x23 chipsets ([`ct-neat-82c631.md`](ct-neat-82c631.m
 - **EMS 4.0 full:** contexts (map save/restore, ≤255), depth (≤32), Noshadow (converts 640K–1024K shadow RAM to EMS), `Extended=nnnn` (splits extended vs EMS), configurable Frame on a 16K boundary.
 - **The open question that decides everything:** is the page **map** primitive `OUT 0x1ED,index / OUT 0x1EF,page` (a genuine **index/data map** → implements `EMIT_INDEX_DATA` at last), or is 0x1ED/0x1EF config/enable with the map through a separate window (→ another `chipset_enable` variant)? The doc doesn't say; only the disasm settles it. **This is the whole reason to RE HT12.**
 
-## 4. Emitter-family mapping (preliminary — the fork)
+## 4. Emitter-family mapping — **RESOLVED: index/data map** (§8 poke settled the fork)
 
-- **If index/data map:** first real `EMIT_INDEX_DATA` implementation — new `frag/idx2.asm` sentinel (`OUT idx,reg / OUT data,val`, IF-preserving), `mkfrag` FRAGS+ROLES, `VID_*`, the six-switch dispatch (full new-family touch list, ADD_A_BOARD.md §"New family").
-- **If config + window:** a `chipset_enable`-style Headland variant reusing an existing map emitter — much cheaper, like SCAT/NEAT.
+- ✅ **Index/data map [CONFIRMED]:** the first real `EMIT_INDEX_DATA` implementation — `frag/idx2.asm`
+  sentinel (`OUT mar_port,slot` / `OUT data_port,mr`, IF-preserving), `mkfrag` FRAGS+ROLES
+  (`R_MAP_INDEXDATA`/`R_UNMAP_INDEXDATA`), `VID_PORT_HL_*`/`VID_HL_*`, the six-switch `board.c` dispatch —
+  full new-family touch list per ADD_A_BOARD.md §"New family". Shipped: see §9.
+- ~~config + window~~ — ruled out: `0x1EE`/`0x1EC` **is** the page-map (MAR select + map-register word);
+  `0x1ED`/`0x1EF` is the config/enable CRI (§8).
 
 ## 5. Validation outlook — **GATING EXPERIMENT: PASS** (2026-07-02)
 
@@ -65,11 +69,15 @@ skips setup ⇒ HT12MM installs on its native HT18 ⇒ EMS appears), or (b) a di
 poke** COM on the already-bootable `quadt286` (GC103, non-CRI enable path from `headland.c`) — which is
 exactly what our future emitter would do. Either yields the positive page-map on emulated Headland silicon.
 
-## 6. Open gates (for the RE round, if pursued)
+## 6. Open gates — **ALL CLOSED** (§8/§9)
 
-1. Disassemble the 0x1ED/0x1EF sequence → **settle map-vs-config** (the `EMIT_INDEX_DATA` decision).
-2. Page encoding: width, enable bit, unmap value, per-window register numbering.
-3. Mirror the driver's Headland-detect for `bd_probe` (the 0x1ED/0x1EF signature read).
+1. ~~Disassemble the 0x1ED/0x1EF sequence → settle map-vs-config~~ → **DONE (§8): the map is index/data
+   (`0x1EE` MAR select / `0x1EC` map-register word); `0x1ED`/`0x1EF` is the config/enable CRI.**
+2. ~~Page encoding: width, enable bit, unmap value, per-window register numbering~~ → **DONE (§8/§9):
+   16 KB pages; `mr` bit9 = per-page enable; byte write ORs `0xFF00`, word write is clean; unmap = `mr=0`;
+   64 page-registers (slot = `((frame_lin≥0xC0000 ? frame_lin−0x20000 : frame_lin)>>14)−16`, D000→slot 28).**
+3. ~~Mirror the driver's Headland-detect for `bd_probe`~~ → **DONE (§9): `bd_probe_headland` (CRI enable →
+   map window-0 slot → frame round-trip), host-simulated + tested.**
 4. ~~Confirm 86Box Headland EMS-mapper wiring~~ → **DONE (§5/§8): validatable, PASS — positive page-map demonstrated.**
 
 ## 8. Validation — POSITIVE MAP PROVEN (2026-07-02, `quadt286`/GC103 direct poke)
@@ -91,3 +99,30 @@ primitive `EMIT_INDEX_DATA` will emit. Sequence (grounded in 86Box `headland.c` 
 **Conclusion:** 86Box decodes the Headland EMS map registers, so `EMIT_INDEX_DATA` (map = `OUT 0x1EE`,slot /
 `OUT 0x1EC`,page; enable = `OUT 0x1EF`,cfg) is a genuine, end-to-end-validatable map primitive. This settles
 the §3 map-vs-config question: **the map IS index/data (`0x1EE`/`0x1EC`); `0x1ED`/`0x1EF` is the config/enable CRI.**
+
+## 9. Implementation status — SHIPPED (2026-07-02)
+
+The full `EMIT_INDEX_DATA` emitter family + auto-detection are implemented, host-tested, and the shipping
+emitter's encoding is validated live on emulated Headland silicon.
+
+- **Descriptor:** `board_headland_ht18` — `EMIT_INDEX_DATA`, data base `0x1EC`, frame `D000`, 4 windows,
+  max_page 63, `BUS16_FALLBACK` (byte + word I/O). `board.c`/`board.h`.
+- **Emitter family** (commit `6a9fa62`): `frag/idx2.asm` (17-byte template, IF-preserving), `mkfrag.py`
+  FRAGS+ROLES, `board.c` `VID_PORT_HL_MAR`/`VID_HL_MARVAL`/`VID_PORT_HL_DATA`/`VID_HL_PAGE`/`VID_HL_UNMAP`
+  + `headland_base_slot()`/`headland_mr()` helpers + the six-switch dispatch. Uses the **word write**
+  (`OUT 0x1EC,mr` 16-bit) for a clean `mr` (no `0xFF00` OR). Goldens in `test_frag_parity.c`
+  (`g_headland_map`/`g_headland_unmap`, w1/p63) — fragment goldens **45/0**.
+- **Live emitter validation:** [`../../tools/headland_emit_validate.asm`](../../tools/headland_emit_validate.asm)
+  drives the *shipping* emitter's word-write encoding (CRI enable + `OUT 0x1EE,28` + `OUT 0x1EC,0x0301` map /
+  `OUT 0x1EC,0x0000` unmap) on `quadt286` → `EMIT B=FF  A5>A5  5A>5A  OFF>FF : PASS emitter maps`. So not just
+  a hand-poke (§8) but the emitter itself maps a page.
+- **Auto-detection** (commit `7d0437e`): `bd_probe_headland` (CRI enable → map window-0 slot via a byte write →
+  frame round-trip → disable), wired into `bd_probe` (`EMIT_INDEX_DATA` branch) + last in the `bd_detect`
+  table (disjoint `0x1EC–0x1EF` ports + frame-round-trip gate ⇒ no earlier family false-matches). Host-sim
+  `cksim_headland_install` in `ck_io.c` models cr0/CRI + MAR + the `mr` map registers + frame backing;
+  `test_board_detect.c` covers present/absent/no-false-detect/eligibility/`bd_detect` — board recognition **60/0**.
+- **Gates:** full host suite **0 failed**; DEFAULT build **byte-identical** (21400 B / `1db1a8fad48b3c9f` — board
+  work is descriptor-driven, so the default engine is untouched); EMS=1 target build links.
+- **Remaining (not this round):** full resident-driver e2e (driver installs, provides EMS) needs a
+  keyboard-injectable **HT18** machine — the AMI-BIOS Setup-menu wall blocks `ama932j`/`ama932j`-class profiles
+  headless (§5). The map primitive is proven; the provider-over-Headland smoke is HT18-machine-gated.
