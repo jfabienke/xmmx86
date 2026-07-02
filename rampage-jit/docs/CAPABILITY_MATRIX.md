@@ -34,11 +34,13 @@ for how to add a board, [`ADD_A_BOARD.md`](ADD_A_BOARD.md).
 
 ¹ Advertises 4.0; the level auto-drops to lean 3.2 on a board with <1 MB populated (LTEMM-style reclaim), and `/EMS32` forces it. ² 7-bit page reg caps one frame at 128 pages / 2 MB; the board's 3 MB needs its 2nd bank (open follow-up). `bd_count_pages` measures actual installed pages. ³ Lo-tech's registers don't read back → not round-trip-probed; a memory-based probe is a follow-up. ⁴ AST's map-anywhere family isn't round-trip-probed; golden-vector verification stands, live cross-check needs real 286 hardware. ⁵ **Motherboard-chipset EMS**, not an add-in board: the 0x22/0x23 config registers DETECT (reg 0x6D writable), PROGRAM (reg 0x6D frame+base nibbles), and ENABLE (reg 0xB0) the on-chipset 82C631 mapper at INIT (`bd_chipset_enable`); once enabled it presents a Kingston-compatible I/O window, so the runtime map reuses `EMIT_KINGSTON_C631`. RE'd from KTCEMM.SYS's native chipset path; `EMIT_INDEX_DATA` stays unimplemented (the index/data is a config protocol here, not a map primitive). See [`re/ct-neat-82c631.md`](re/ct-neat-82c631.md).
 
-## In flight (RE campaign)
+## Planned — not started (RE campaign, Phase 4)
+
+_Nothing is currently in flight; these are queued, no RE/implementation begun._
 
 | Vendor / Model | Emitter | Status |
 |---|---|---|
-| **BocaRAM/XT**, **AST RAMpage/XT** | `HIGH_OFFSET` | **Phase 4** — validatable 86Box cards; BocaRAM resolves a consecutive-vs-high-offset doc discrepancy; RAMpage/XT closes the AST `86Box ⚠️` gap |
+| **BocaRAM/XT**, **AST RAMpage/XT** | `HIGH_OFFSET` (expected) | **Phase 4 — PLANNED, not started.** Both are always-compiled 86Box cards (validatable): BocaRAM resolves a consecutive-vs-high-offset doc discrepancy; RAMpage/XT closes the AST `86Box ⚠️` gap. |
 
 _Phase 3 (C&T 82C631 chipset EMS) landed — see the board row above. RE overturned its premise:
 it is a chipset-enable capability (0x22/0x23 config), not an `EMIT_INDEX_DATA` map family, which
