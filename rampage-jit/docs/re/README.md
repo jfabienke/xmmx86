@@ -33,7 +33,7 @@ To add a board to the *driver*, follow [`../ADD_A_BOARD.md`](../ADD_A_BOARD.md).
 | AST RAMpage/XT (86Box model) | `EMIT_HIGH_OFFSET` | [`ast-rampagext.md`](ast-rampagext.md) | 86Box `rampage` ✅ (closes the AST gap) |
 | BocaRAM/XT (86Box model) | `EMIT_HIGH_OFFSET` | [`boca-ramxt.md`](boca-ramxt.md) | 86Box `brxt` ✅ (was mis-doc'd consecutive) |
 | C&T SCAT 82C235 / SCATsx (SCATEMM.SYS) | `chipset_enable` + map (prelim) | [`ct-scat-82c235.md`](ct-scat-82c235.md) | **ACQUIRED — RE pending** (86Box emulates SCAT; EMS-mapper wiring TBD) |
-| Headland HT12 / HT18 (HT12MM.SYS) | `EMIT_INDEX_DATA`? (prelim) | [`headland-ht12.md`](headland-ht12.md) | **RE pending; VALIDATABLE** — gating PASS: 86Box `headland.c` wires the EMS mapper (0x1EC–0x1EF); `quadt286` boots headless |
+| Headland HT12 / HT18 (HT12MM.SYS) | **`EMIT_INDEX_DATA`** (0x1EC–0x1EF MAR/data) | [`headland-ht12.md`](headland-ht12.md) | **RE'd + IMPLEMENTED** — emitter family + `bd_probe_headland`; **86Box `quadt286` ✅** map primitive proven (§8); full driver e2e HT18-machine-gated |
 
 New records land here as `docs/re/<vendor>-<board>.md`. Older per-driver working
 dirs (`remm-analysis/`, `aboveboard-analysis/`, `lotech-analysis/`) keep their

@@ -1,6 +1,6 @@
 # XMMx86 Capability Matrix — vendor/model × what the driver handles
 
-_Last updated: 2026-07-02 17:47 CEST · Status: MAINTAINED (update on every board add)_
+_Last updated: 2026-07-02 22:20 CEST · Status: MAINTAINED (update on every board add)_
 
 The single consolidated view of **which boards XMMx86 drives and how**. Rows are
 vendor/models; columns are the driver's capabilities for each. Derived from the
@@ -33,19 +33,26 @@ for how to add a board, [`ADD_A_BOARD.md`](ADD_A_BOARD.md).
 | C&T **82C631 chipset EMS** (NEAT) | `chipset_enable`⁵ + `KINGSTON_C631` | 16 / t1-2 | 4.0 | **`prog`**⁵ (→D000) | 4 / 1023 | chipset⁵ | host (RE'd from KTCEMM.SYS; no 82C631 emulator) |
 | AST **RAMpage/XT** (86Box model) | `HIGH_OFFSET` | 8 / t0 | 4.0 | `fixed@E000` | 4 / 127 | round-trip +frame | **86Box `rampage` ✅** (closes the AST gap⁶) |
 | Boca **BocaRAM/XT** | `HIGH_OFFSET` | 8 / t0 | 4.0 | `fixed@D000` | 4 / 127 | round-trip +frame | **86Box `brxt` ✅** (was mis-doc'd consecutive⁷) |
+| Headland **HT12/HT18 chipset EMS** | **`INDEX_DATA`**⁸ | 8/16 / t0-2 | 4.0 | `fixed@D000` | 4 / 63 | headland⁸ | **86Box `quadt286` ✅** (map primitive proven⁸) |
 
-¹ Advertises 4.0; the level auto-drops to lean 3.2 on a board with <1 MB populated (LTEMM-style reclaim), and `/EMS32` forces it. ² 7-bit page reg caps one frame at 128 pages / 2 MB; the board's 3 MB needs its 2nd bank (open follow-up). `bd_count_pages` measures actual installed pages. ³ Lo-tech's registers don't read back → not round-trip-probed; a memory-based probe is a follow-up. ⁴ AST's map-anywhere family isn't round-trip-probed; golden-vector verification stands, live cross-check needs real 286 hardware. ⁶ 86Box models the AST RAMpage **XT** as a plain high-offset card (not the absolute-window EEMS of `board_ast_rampage286`) — this is the validatable AST board. ⁷ `isamem.c` gates the consecutive handler solely on Lo-tech; BocaRAM/XT is high-offset. ⁵ **Motherboard-chipset EMS**, not an add-in board: the 0x22/0x23 config registers DETECT (reg 0x6D writable), PROGRAM (reg 0x6D frame+base nibbles), and ENABLE (reg 0xB0) the on-chipset 82C631 mapper at INIT (`bd_chipset_enable`); once enabled it presents a Kingston-compatible I/O window, so the runtime map reuses `EMIT_KINGSTON_C631`. RE'd from KTCEMM.SYS's native chipset path; `EMIT_INDEX_DATA` stays unimplemented (the index/data is a config protocol here, not a map primitive). See [`re/ct-neat-82c631.md`](re/ct-neat-82c631.md).
+¹ Advertises 4.0; the level auto-drops to lean 3.2 on a board with <1 MB populated (LTEMM-style reclaim), and `/EMS32` forces it. ² 7-bit page reg caps one frame at 128 pages / 2 MB; the board's 3 MB needs its 2nd bank (open follow-up). `bd_count_pages` measures actual installed pages. ³ Lo-tech's registers don't read back → not round-trip-probed; a memory-based probe is a follow-up. ⁴ AST's map-anywhere family isn't round-trip-probed; golden-vector verification stands, live cross-check needs real 286 hardware. ⁶ 86Box models the AST RAMpage **XT** as a plain high-offset card (not the absolute-window EEMS of `board_ast_rampage286`) — this is the validatable AST board. ⁷ `isamem.c` gates the consecutive handler solely on Lo-tech; BocaRAM/XT is high-offset. ⁵ **Motherboard-chipset EMS**, not an add-in board: the 0x22/0x23 config registers DETECT (reg 0x6D writable), PROGRAM (reg 0x6D frame+base nibbles), and ENABLE (reg 0xB0) the on-chipset 82C631 mapper at INIT (`bd_chipset_enable`); once enabled it presents a Kingston-compatible I/O window, so the runtime map reuses `EMIT_KINGSTON_C631`. RE'd from KTCEMM.SYS's native chipset path; `EMIT_INDEX_DATA` is not this board's map path (the index/data is a config protocol for the 82C631, not a page-map primitive — the family's true user is the Headland chipset EMS, footnote 8). See [`re/ct-neat-82c631.md`](re/ct-neat-82c631.md).
+
+⁸ **Motherboard-chipset EMS** (Headland HT12/HT18 / GC10x), the map primitive the `EMIT_INDEX_DATA` family was declared for: `OUT 0x1EE,slot` selects a page register (MAR), `OUT 0x1EC,mr` writes the map-register word (bit9 = per-page enable). Enabled once at INIT through the CRI: `OUT 0x1ED,0` selects cr0, `OUT 0x1EF,0x02` sets its global-EMS bit. Auto-detected by `bd_probe_headland` (CRI enable → map window-0 slot → frame round-trip; disjoint 0x1EC–0x1EF ports so it never false-matches). RE'd from 86Box `headland.c` + HT12MM.SYS; the map primitive is **proven on emulated silicon** — the shipping emitter maps a page on `quadt286` ([`re/headland-ht12.md`](re/headland-ht12.md) §8). Full resident-driver e2e awaits a keyboard-injectable HT18 machine (the AMI Setup-menu wall blocks the HT18 profiles headless).
 
 ## RE campaign — COMPLETE
 
 _All planned boards landed; nothing is in flight or queued._ Phase 4 (BocaRAM/XT + AST RAMpage/XT)
 shipped and **both validated end-to-end on 86Box** — BocaRAM/XT resolved a consecutive-vs-high-offset
 doc discrepancy; AST RAMpage/XT closed the standing AST `86Box ⚠️` gap. Phase 3 (C&T 82C631 chipset
-EMS) shipped as a chipset-enable capability (RE overturned the `EMIT_INDEX_DATA`-map premise; that
-family stays unimplemented — it is a config protocol here, not a map primitive).
+EMS) shipped as a chipset-enable capability — RE overturned the *82C631*-`EMIT_INDEX_DATA` premise (it
+is a config protocol on the C&T part, not a map primitive). The **`EMIT_INDEX_DATA` family then found
+its true user**: the Headland HT12/HT18 chipset EMS (0x1EC–0x1EF MAR/map-register), RE'd from 86Box
+`headland.c` + HT12MM.SYS and with its **map primitive proven on emulated silicon** (`quadt286`) — a
+full emitter family + auto-detection (`bd_probe_headland`), byte-identical default build preserved.
 
-Coverage now: **11 boards across 5 emitter descriptors, 7 validated end-to-end on 86Box** (ems5150,
-ev165a, ev159, lotechems, iab, rampage, brxt). Remaining structural gap: a real LINEAR RAM board for
+Coverage now: **12 boards across 6 emitter descriptors, 7 validated end-to-end on 86Box** (ems5150,
+ev165a, ev159, lotechems, iab, rampage, brxt) + the Headland `INDEX_DATA` map primitive proven on
+`quadt286` (full driver e2e HT18-machine-gated). Remaining structural gap: a real LINEAR RAM board for
 #79 caching (no emulated linear board exists — real-iron only).
 
 ## Cross-cutting capabilities (apply across boards, not per-model)
