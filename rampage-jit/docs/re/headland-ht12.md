@@ -70,4 +70,24 @@ exactly what our future emitter would do. Either yields the positive page-map on
 1. Disassemble the 0x1ED/0x1EF sequence → **settle map-vs-config** (the `EMIT_INDEX_DATA` decision).
 2. Page encoding: width, enable bit, unmap value, per-window register numbering.
 3. Mirror the driver's Headland-detect for `bd_probe` (the 0x1ED/0x1EF signature read).
-4. ~~Confirm 86Box Headland EMS-mapper wiring~~ → **DONE (§5): validatable, PASS.** Positive page-map is the round's first validation (seed `ama932j` HT18 CMOS, or poke 0x1EC–0x1EF on `quadt286`).
+4. ~~Confirm 86Box Headland EMS-mapper wiring~~ → **DONE (§5/§8): validatable, PASS — positive page-map demonstrated.**
+
+## 8. Validation — POSITIVE MAP PROVEN (2026-07-02, `quadt286`/GC103 direct poke)
+
+The HT18 vendor-driver path (`ama932j`) is AMI-headless-blocked (§5), so I validated the emulated Headland
+EMS mapper **directly** on the bootable `quadt286` (GC103) with a freestanding poke
+([`../../tools/headland_emspoke.asm`](../../tools/headland_emspoke.asm)) that drives the exact register
+primitive `EMIT_INDEX_DATA` will emit. Sequence (grounded in 86Box `headland.c` decode — all `[CONFIRMED]`):
+
+- **Enable:** `OUT 0x1EF, 0x02` → `cr[0]=0x62` (bit1 EMS-enable; bit0=0 → bank 0). On GC103 the `0x1EF`
+  config-data write is **not** `has_cri`-gated and `dev->cri` defaults to 0, so it lands in `cr[0]`; on
+  HT18 the driver first does `OUT 0x1ED,0` to select `cr[0]` via the CRI. `cr[0]` inits to `0x04` (EMS off).
+- **Select slot:** `OUT 0x1EE, 28` → MAR = page-register 28 (bank 0) → UMA base `(28+16)<<14 + 0x20000` = **0xD0000**.
+- **Map page:** `OUT 0x1EC, 0x01` → `mr=0xFF01` (byte write ORs `0xFF00`, so bit9=`0x200` per-page-enable is set;
+  phys = `(mr&0x1F)<<14 + bank_base[2]` = `0x4000 + 0x100000` = `0x104000`).
+- **Result:** `B=FF  A5>A5  5A>5A  OFF>FF : PASS` — `0xD0000` reads open-bus (`FF`) with EMS off, faithfully
+  tracks byte writes (`A5` then `5A`) once mapped, and reverts to open-bus when EMS is disabled (`OUT 0x1EF,0x00`).
+
+**Conclusion:** 86Box decodes the Headland EMS map registers, so `EMIT_INDEX_DATA` (map = `OUT 0x1EE`,slot /
+`OUT 0x1EC`,page; enable = `OUT 0x1EF`,cfg) is a genuine, end-to-end-validatable map primitive. This settles
+the §3 map-vs-config question: **the map IS index/data (`0x1EE`/`0x1EC`); `0x1ED`/`0x1EF` is the config/enable CRI.**
