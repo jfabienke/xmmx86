@@ -1,0 +1,73 @@
+# Resident footprint matrix — conventional bytes by build × tier × placement
+
+_Last updated: 2026-07-02 12:40 CEST · baselines of the JIT-fragment builds
+(default 21400 B / sha a69c3c98d5f5b2b0; CACHE 33684; EMS 33652) · commit lineage
+`20ed892`. Measured cells via FreeDOS/MS-DOS `MEM /C` on 86Box; static cells from
+the build's `ENG_END` prints + each stub's `_TEXT` size (wlink map)._
+
+## How to read this
+
+Conventional resident = the stub's `_TEXT` (survives in ALL modes) + the tier
+engine's `ENG_END` extent (LOW only) + a kept blob's resident extent (LOW only).
+With load-high AUTO (#73), a machine offering claimable UMA — which any supported
+bank-switched board provides via the pin — keeps **only the stub** low.
+`MEM` figures exceed the label math by paragraph rounding + the 16-byte device
+block header; predictions below match measurements exactly under that accounting.
+
+Stub `_TEXT` per build: **default 158 B (0x9E) · CACHE 386 B (0x182) · EMS 410 B (0x19A)**.
+Engine `ENG_END`: t0 4,154 (0x103A) all builds; t1/t2 default+EMS 11,356/11,482
+(0x2C5C/0x2CDA); t1/t2 CACHE 15,424/15,550 (0x3C40/0x3CBE — the board/EMB plumbing).
+Blob extents: CACHE FULL 4,882 (0x1312·kept whole); EMS lean-3.2 8,964 (0x2304),
+full-4.0 10,731 (0x29EB).
+
+## The matrix (conventional resident bytes)
+
+| Build | Tier / rig | LOW (no claimable UMA) | HIGH (board-UMA / real UMA) |
+|---|---|---|---|
+| default | 8088 (t0) | 4,312 *(static)* | 158 *(static)* |
+| default | 286 (t1) | 11,514 → **MEM 11,536 ✓** | 158 |
+| default | 386+ (t2) | 11,640 *(static)* | 158 |
+| CACHE | 8088 (t0)¹ | 4,540 *(static)* | 386 |
+| CACHE | 286, no board | 15,810 → **MEM 15,840 ✓** | — (nothing to claim) |
+| CACHE | 286, board | 20,692 *(hypothetical: pin failed, blob kept low)* | 386 → **MEM 416 ✓** |
+| CACHE | 386+, board | 20,818 *(same hypothetical)* | 386 |
+| EMS | 8088, no board | 4,564 *(static; blob reclaimed)* | 410 |
+| EMS | 8088, board (4.0) | 15,295 → **MEM 15,312 ✓** | 410² |
+| EMS | 8088, board (lean 3.2) | 13,528 *(static; 4.0 tail reclaimed)* | 410² |
+| EMS | 286/386 (t1/t2) | 11,766 / 11,892 *(static; EMS blob is t0-only)* | 410 |
+
+¹ caching is tier-1/2; the CACHE build on an 8088 is the plain engine + bigger stub.
+² an 8088 EMS rig goes HIGH only with genuinely free UMA (the board-UMA pin is
+  CACHE-blob machinery, tier 1/2); no emulated rig provides it — static cells.
+
+**Measured cells** (86Box, 2026-07-02): FreeDOS `MEM /C` on ami286
+(`box_ems5150*.cfg` rigs) for default-LOW / CACHE-LOW / CACHE-HIGH; MS-DOS 6.22
+`MEM /C` on glabios+ems5150 for EMS-4.0 (from the tier-0 smoke run's screen dump —
+the 15,312 figure also *identifies* the mode: the stub keeps the full-4.0 extent
+when a board answers). All four match prediction to the byte under para+header
+accounting. `xmshigh` verdicts corroborate placement (engine `0290:009E`/`0290:0182`
+low; `D800:0000` high).
+
+## The headline row
+
+**CACHE build, 286-class machine with a bank-switched EMS board (the flagship
+config): 416 bytes of conventional memory** — measured — for a full XMS manager
+serving ~2 MB of board-backed XMS, with the engine + blob resident in the board's
+own RAM (windows 2+3) and 569 K conventional free on a 640 K machine. FreeDOS MEM
+counts the machine at 2,944 K total (the board pool reported as XMS).
+
+## Board-RAM budget in the HIGH rows (t1 CACHE)
+
+The 32 KB pinned claim (frame windows 2+3) carries: engine 964 paras + CACHE blob
+306 paras = 1,270 of 2,048 → **778 paras (12,448 B) left as DOS-UMB pool** (offered
+via XMS fn 10h/11h; `MEM` shows Upper Memory 0 unless `DOS=UMB` links it — FreeDOS
+FDCONFIG needs `DOS=UMB` + `DOSDATA=UMB` to consume them). The two pinned pages
+come out of the XMS pool: 128 → 126 pages (2,016 K).
+
+## Reproducing the sweep
+
+- Static: `./build_loadhigh.sh` (and `CACHE=1`/`EMS=1`) print `ENG_END*`; stub
+  `_TEXT` from `wlink op map` on `xmmx86.obj`.
+- Measured: FDAUTO = `XMSHIGH > RESULT.TXT` + `\FREEDOS\BIN\MEM /C >> RESULT.TXT`,
+  boot the target rig (CMOS nvr ext-field must match the cfg's mem_size), read
+  RESULT.TXT back via mtools. Full rig recipes: COMPACTION_HANDOFF §6.2/§6.2a.
