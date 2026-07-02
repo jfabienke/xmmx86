@@ -132,8 +132,13 @@ cache_kept     db 0                      ; 1 if the caching blob was placed (a b
 cache_seg      dw 0                      ; placed caching blob segment         (INIT scratch)
 cache_base_off dw 0                      ; placed caching blob base offset     (INIT scratch)
 cache_det_ptr  dd 0                      ; far ptr to the caching blob detect entry (INIT scratch)
+cache_cur_base dw 0                      ; current base of the in-image blob reloc words: the #73
+                                         ; UMA-pin pre-pass relocates the image for blob_cache and
+                                         ; runs it in place, so relocation must be delta-composable
+pin_pool_v     dw 0                      ; #73: pool page count when board UMA was pinned (0 = none)
 CACHE_OFF_SEED   equ 0                   ; caching blob entry offsets (cache_head.asm ABI)
 CACHE_OFF_DETECT equ 3
+CACHE_OFF_UMAPIN equ 11                  ; INIT: detect + pin board top pages as UMA (#73)
 ; The caching blob has no reclaimable tail (CODE/ITEXT/DATA/BSS only), so when a
 ; board is found the WHOLE blob stays resident: ENG_END_CACHE_FULL is the copy
 ; size, the UMB pre-reservation, AND the resident extent.
@@ -362,6 +367,8 @@ cache_present:
         mov     [es:bx+8], ax           ; boot_cache_seg
         mov     ax, [cs:cache_base_off]
         mov     [es:bx+10], ax          ; boot_cache_off
+        mov     ax, [cs:pin_pool_v]
+        mov     [es:bx+12], ax          ; boot_pin_pool (#73: 0 = no board-UMA pin)
         pop     es
         mov     byte [cs:cache_kept], 1
         ret
@@ -377,19 +384,9 @@ cache_present:
 ; placement paths, so the forward copy never overwrites a source byte first.
 ;----------------------------------------------------------------------------
 cache_reloc_copy:
+        call    cache_reloc_words
         push    ds
         push    es
-        mov     si, reloc_cache
-        mov     cx, (reloc_cache_end - reloc_cache) / 2
-        mov     bp, blob_cache
-        mov     ax, [cs:cache_base_off]
-        jcxz    .rdone
-.rl:    mov     di, [cs:si]             ; reloc[i] = word offset within the blob
-        add     di, bp
-        add     [cs:di], ax             ; 0-based ref -> cache_base_off-based
-        add     si, 2
-        loop    .rl
-.rdone:
         mov     ax, cs
         mov     ds, ax                  ; source segment = this stub (blob_cache)
         mov     si, blob_cache
@@ -399,6 +396,30 @@ cache_reloc_copy:
         cld
         rep     movsb
         pop     es
+        pop     ds
+        ret
+
+; cache_reloc_words: rebase the in-image blob's relocation words for
+; cache_base_off. DELTA-based (adds cache_base_off - cache_cur_base, then
+; records the new base) so the blob can be relocated MORE THAN ONCE -- the #73
+; UMA-pin pre-pass first bases it at blob_cache to run CACHE_OFF_UMAPIN in
+; place, and the final placement then re-bases the same image words.
+cache_reloc_words:
+        push    ds
+        mov     si, reloc_cache
+        mov     cx, (reloc_cache_end - reloc_cache) / 2
+        mov     bp, blob_cache
+        mov     ax, [cs:cache_base_off]
+        sub     ax, [cs:cache_cur_base] ; delta from the words' current base
+        jcxz    .rdone
+.rl:    mov     di, [cs:si]             ; reloc[i] = word offset within the blob
+        add     di, bp
+        add     [cs:di], ax             ; current-base ref -> cache_base_off-based
+        add     si, 2
+        loop    .rl
+.rdone:
+        mov     ax, [cs:cache_base_off]
+        mov     [cs:cache_cur_base], ax
         pop     ds
         ret
 %endif
@@ -483,6 +504,36 @@ do_init:
 %endif
 
 %ifdef LOADHIGH
+%ifdef CACHE
+        ; --- #73 board-backed UMA pre-pass: BEFORE uma_find, ask the caching blob
+        ;     to mint writable UMA out of a detected board -- pin its top two pages
+        ;     into frame windows 2+3 and leave them mapped. uma_find then finds a
+        ;     genuinely writable 32 KB run and the normal HIGH path does the rest.
+        ;     The blob runs IN PLACE in the load image: relocate its words for
+        ;     base = blob_cache (delta-tracked, so the final placement re-bases
+        ;     them) and far-call CACHE_OFF_UMAPIN. I/O + frame pokes only: INIT-
+        ;     safe. Returns DX:AX = (pool_pages << 16) | claim_seg, 0 = no pin.
+        cmp     byte [cs:cur_tier], 1
+        jb      .nopin                  ; caching (and pinning) is tier 1/2 only
+        mov     ax, blob_cache
+        mov     [cs:cache_base_off], ax
+        call    cache_reloc_words       ; rebase the in-image blob for blob_cache
+        mov     ax, blob_cache + CACHE_OFF_UMAPIN
+        mov     [cs:cache_det_ptr], ax
+        mov     ax, cs
+        mov     [cs:cache_det_ptr+2], ax
+        push    ds
+        push    es
+        mov     al, [cs:cur_tier]
+        cbw                             ; AL = tier (the blob thunk reads AL)
+        call    far [cs:cache_det_ptr]
+        pop     es
+        pop     ds
+        test    ax, ax
+        jz      .nopin                  ; no board / not pinnable: probe as before
+        mov     [cs:pin_pool_v], dx     ; pool pages (installed count minus the 2 pinned)
+.nopin:
+%endif
         mov     ax, [cs:sel_engpara]
 %ifdef EMS
         cmp     byte [cs:cur_tier], 0

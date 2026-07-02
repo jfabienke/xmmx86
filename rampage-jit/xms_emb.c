@@ -359,7 +359,7 @@ extern unsigned int (far *cseam_peek_fp)(unsigned long phys);
 extern void         (far *cseam_poke_fp)(unsigned long phys, unsigned int val);
 extern void         (far *cseam_copy_fp)(void);
 
-void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off)
+void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off, unsigned int pin_pool)
 {
     unsigned int        cfg_off;
     struct cache_cfg far *cfg;
@@ -389,6 +389,9 @@ void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off)
     cfg->max_kb       = CACHE_MAX_KB;    /* search bound                         */
     cfg->size_kb      = 0;
     cfg->board_pages  = 0;               /* Phase 4: 0 unless SEED finds a bank-switched board */
+    cfg->pin_pool     = pin_pool;        /* #73: nonzero = board UMA pinned at INIT; SEED must
+                                          * use this pool count and skip the count walk (the
+                                          * pinned top pages hold the live engine/UMBs). */
     cfg->speed_class  = SPEED_UNKNOWN;
 
     seed = (void (far *)(void)) MK_FP(cache_seg, cache_off + CACHE_OFF_SEED);

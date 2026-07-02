@@ -32,6 +32,10 @@
 #define CACHE_OFF_DETECT  3
 #define CACHE_OFF_CFGPTR  6
 #define CACHE_OFF_MOVE    8   /* far-call: windowed XMS Move over a bank-switched board */
+#define CACHE_OFF_UMAPIN  11  /* far-call (INIT, I/O+frame only): detect + pin the board's
+                               * top two pages into frame windows 2+3 as writable UMA for
+                               * the stub's load-high claim (#73). AL = tier in; returns
+                               * DX:AX = (pool_pages << 16) | claim_seg, 0 = no pin. */
 
 /* speed_class: the advisory tiering verdict from the SEED-time latency probe
  * (ISA_BOARD_MEMORY.md §12). Recorded only; Phase 1 takes no action on it
@@ -83,6 +87,13 @@ struct cache_cfg {
      * the CACHE_OFF_MOVE far-call and fails the Move loud if mv_rc is set after). */
     int           copy_rc;                                   /* engine writes: last copy() g_xfer rc (0 = ok) */
     int           mv_rc;                                     /* blob writes: nonzero = an ext-side chunk copy failed */
+    /* Board-backed UMA pinning (#73): when the INIT-time CACHE_OFF_UMAPIN call pinned
+     * the board's top pages into frame windows as the stub's load-high claim, the
+     * engine relays the INIT-counted POOL page count here (stub -> engine boot header
+     * offset 12 -> this field). Nonzero => SEED must use it verbatim and MUST NOT run
+     * the count walk: the walk writes signatures through window 0 to every page, and
+     * the pinned top pages now hold the live engine/UMBs (aliased at windows 2+3). */
+    unsigned int  pin_pool;                                  /* engine writes: pool pages when pinned (0 = not pinned) */
 };
 #endif
 

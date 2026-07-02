@@ -202,8 +202,10 @@ int  xms_emb_alloc_board(unsigned long size_kb, unsigned int *handle, unsigned c
 /* Driven once by xmmeng.asm on the first XMS call (g_xfer up) iff the stub placed
  * a caching blob (cache_seg:cache_off = its relocated base). Wires the mover seam
  * + window into the blob, far-calls its SEED to size the board's slow extent,
- * then registers it via xms_emb_add_slow. */
-void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off);
+ * then registers it via xms_emb_add_slow. pin_pool relays the stub's #73 board-UMA
+ * pin (boot header offset 12): nonzero = pool page count, SEED must not re-walk. */
+void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off,
+                      unsigned int pin_pool);
 #endif
 
 int xms_emb_query_free(unsigned long *largest_kb, unsigned long *total_kb);          /* 08h */
