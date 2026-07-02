@@ -196,10 +196,17 @@ export INCLUDE="$WATCOM/h"                             # REQUIRED — else wcc E
   the #73 auto-detect promotion — load-high is now compiled into EVERY build, runtime
   LOW fallback): 21400 B, sha256 prefix `a69c3c98d5f5b2b0`.** (Pre-promotion baseline
   was 20706 B / `ENG_END tier2=0x2cda`.)
-- `CACHE=1 ./build_loadhigh.sh` → CACHE target: `ENG_END_CACHE=0x100c`, blob 4754 B,
-  33462 B (auto-high pins board pages as UMA — `cache_uma_pin`, window law W2/W3).
-- `EMS=1 ./build_loadhigh.sh` → EMS target. The `LOADHIGH` arg is now a no-op
+- `CACHE=1 ./build_loadhigh.sh` → CACHE target: `ENG_END_CACHE=0x108c`, blob 4882 B,
+  33684 B (auto-high pins board pages as UMA — `cache_uma_pin`, window law W2/W3;
+  re-based 2026-07-02 at the JIT-fragment adoption + bd_page_repatch).
+- `EMS=1 ./build_loadhigh.sh` → EMS target: 33652 B (`EMS_32=0x21e6`, `EMS_40=0x28cd`,
+  FULL 11196; re-based at the fragment adoption). The `LOADHIGH` arg is a no-op
   (accepted for compatibility); `LHTRACE=1` env still gates the stub trace.
+- Builds regenerate `build/board_frags.h` first (nasm + python3 sentinel pipeline,
+  `docs/JIT_FRAGMENTS.md`). **Beware the overloaded output name:** every knob writes
+  `xmmx86.sys` — after building EMS=1, rebuild `CACHE=1` before staging a 286-profile
+  floppy, or you ship a tier-0-only driver to a 286 rig (cost one confused e2e run
+  on 2026-07-02).
 
 Compile/link only — 86Box (§6.2) is still needed for **runtime** board validation.
 
@@ -331,6 +338,13 @@ reduces to a handful of families:
   (`xb_out`/`ems_bank_out`) so a bank switch can't be torn by an interrupt.
 - **`commit_model_t`**: `COMMIT_NONE` (Lo-tech), `COMMIT_ENABLE_ONCE` (smbaker: `OUT
   base+4,1` at init), `COMMIT_PER_MAP` (AST: `OUT base|0x4001,1` after every map).
+- **Since 2026-07-02 the family encodings are NASM fragment templates, not hand-encoded
+  C** (`frag/` + `tools/mkfrag.py` sentinel pipeline → `build/board_frags.h` →
+  `frag_synthesize` in board.c; see `docs/JIT_FRAGMENTS.md`). **Adding a board is now:
+  descriptor + probe (+ if the register sequence is genuinely new: one template file,
+  one FRAGS/ROLES line in mkfrag.py, the VID_* value cases, goldens in
+  test_frag_parity.c).** `boardmap <board> frags` prints the emitted primitives
+  on-target during an RE.
 
 ## 7.3 Detection & probe methodology (`board_detect.c`)
 

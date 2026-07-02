@@ -104,6 +104,15 @@ size_t bd_synthesize_unmap(const board_descriptor_t *bd, unsigned char *buf,
 int bd_unmap_io(const board_descriptor_t *bd, unsigned char window,
                 unsigned int *port, unsigned int *val);
 
+/* Patch-in-place: re-apply only the PAGE-value slots of a buffer previously
+ * filled by bd_synthesize_map for the same (bd, window) -- the per-chunk
+ * re-bank of a windowed walk becomes a 1-3 byte repatch instead of a full
+ * re-synthesis on the families the direct-OUT fast path declines. The caller
+ * must invoke the buffer via an indirect call every time (that call is the
+ * SMC prefetch flush on 286-486). Returns 1, or 0 if page is out of range. */
+int bd_page_repatch(const board_descriptor_t *bd, unsigned char *buf,
+                    unsigned int page);
+
 /*--- run-time board recognition (board_detect.c) ---------------------------*
  * The probe + selector live here, called from INIT (reclaimed init code) to
  * decide whether to provision EMS at all. All hardware access is through the
