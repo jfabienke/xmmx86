@@ -1,9 +1,9 @@
 # Resident footprint matrix — conventional bytes by build × tier × placement
 
-_Last updated: 2026-07-02 13:01 CEST · baselines: default 21400 B / sha
+_Last updated: 2026-07-02 13:36 CEST · baselines: default 21400 B / sha
 a69c3c98d5f5b2b0; CACHE 50880 (five engines — see the board axis below); EMS
-33652. Measured cells via FreeDOS/MS-DOS `MEM /C` on 86Box; static cells from
-the build's `ENG_END` prints + each stub's `_TEXT` size (wlink map)._
+34148 (with the /EMS32 + /EMSHIGH options). Measured cells via FreeDOS/MS-DOS
+`MEM /C` on 86Box; static cells from `ENG_END` prints + stub `_TEXT` sizes._
 
 > **Board axis of tier-tailoring (2026-07-02, after review):** the CACHE build's
 > boardless row originally measured 15,840 B because the engine-side board seam
@@ -44,10 +44,22 @@ full-4.0 10,731 (0x29EB).
 | CACHE | 286, board | 20,692 *(hypothetical: pin failed, x-blob kept low)* | 386 → **MEM 416 ✓** *(re-verified post-axis)* |
 | CACHE | 386+, no board | 11,902 *(static: plain t2)* | — |
 | CACHE | 386+, board | 20,818 *(same hypothetical)* | 386 |
-| EMS | 8088, no board | 4,564 *(static; blob reclaimed)* | 410 |
-| EMS | 8088, board (4.0) | 15,295 → **MEM 15,312 ✓** | 410² |
-| EMS | 8088, board (lean 3.2) | 13,528 *(static; 4.0 tail reclaimed)* | 410² |
-| EMS | 286/386 (t1/t2) | 11,766 / 11,892 *(static; EMS blob is t0-only)* | 410 |
+| EMS | 8088, no board | ~4,590 *(static; blob reclaimed)* | ~436 |
+| EMS | 8088, board (4.0, default) | **MEM 15,440 ✓** | see /EMSHIGH |
+| EMS | 8088, board, **/EMS32** | **MEM 13,648 ✓** *(lean forced; 4.0 fns refused with 84h)* | — |
+| EMS | 8088, board, **/EMSHIGH** | — | **MEM 464 ✓** *(whole driver in pinned window 3)* |
+| EMS | 286/386 (t1/t2) | ~11,790 / ~11,915 *(static; EMS blob is t0-only)* | ~436 |
+
+> **The EMS options (2026-07-02, both measured on glabios + ems5150):**
+> `/EMS32` caps the API level — the 4.0 CODE40 tail is reclaimed at INIT and the
+> dispatcher refuses 4.0 functions (probe shows `E3 32`, `EE 84`); pool unchanged.
+> `/EMSHIGH` pins the board's TOP page into frame window 3 as writable UMA and the
+> stock HIGH path relocates the whole driver into it: **464 bytes conventional**,
+> the XT twin of the 286 flagship. Consequences, by design: the client-mappable
+> frame drops to 3 windows (fn 58h reports it; 44h/50h/restore refuse window 3),
+> the pinned page leaves the EMS pool (probe shows `E6 7F` = 127), and **strict
+> EMS 3.2 clients that assume the 4-page frame WILL break — opt-in only, never
+> automatic**. The two options compose (`/EMSHIGH /EMS32`).
 
 ¹ caching is tier-1/2; the CACHE build on an 8088 is the plain engine + bigger stub.
 ² an 8088 EMS rig goes HIGH only with genuinely free UMA (the board-UMA pin is

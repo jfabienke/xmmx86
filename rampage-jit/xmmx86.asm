@@ -107,8 +107,13 @@ ems_det_ptr  dd 0                        ; far ptr to the EMS blob detect entry 
 r_ems_end    dw 0                        ; chosen EMS blob resident extent (bytes): set by
                                          ; ems_present from the detected level (LTEMM-style):
                                          ; ENG_END_EMS_40 (full 4.0) or ENG_END_EMS_32 (lean 3.2)
+ems32_flag   db 0                        ; /EMS32: force lean 3.2 residency + level
+emshigh_flag db 0                        ; /EMSHIGH: one-page pin, driver goes high
+ems_cur_base dw 0                        ; current base of the in-image EMS blob reloc
+                                         ; words (the /EMSHIGH pre-pass runs it in place)
 EMS_OFF_INT67  equ 0                     ; EMS blob entry offsets (ems_head.asm ABI)
 EMS_OFF_DETECT equ 3
+EMS_OFF_UMAPIN equ 6                     ; /EMSHIGH: detect + pin window 3 as UMA
 ; Three EMS-blob extents (build_loadhigh passes the real ones; segments are
 ; ordered ...BSS CODE40 CODEINIT):
 ;   _32   = DGROUP end (lean 3.2; the 4.0 CODE40 tail AND CODEINIT reclaimed)
@@ -250,7 +255,11 @@ ems_present:
         mov     [cs:ems_det_ptr+2], ax
         push    ds
         push    es
-        xor     ax, ax                  ; tier 0
+        xor     ax, ax                  ; AL = tier 0, AH = level cap (0 = auto)
+        cmp     byte [cs:ems32_flag], 0
+        je      .nocap
+        mov     ah, 032h                ; /EMS32: cap the level -> lean residency
+.nocap:
         call    far [cs:ems_det_ptr]
         pop     es
         pop     ds
@@ -295,19 +304,9 @@ ems_present:
 ; engine copy-down, if any, is already done and never reaches blob_ems).
 ;----------------------------------------------------------------------------
 ems_reloc_copy:
+        call    ems_reloc_words
         push    ds
         push    es
-        mov     si, reloc_ems
-        mov     cx, (reloc_ems_end - reloc_ems) / 2
-        mov     bp, blob_ems
-        mov     ax, [cs:ems_base_off]
-        jcxz    .rdone
-.rl:    mov     di, [cs:si]             ; reloc[i] = word offset within the blob
-        add     di, bp
-        add     [cs:di], ax             ; 0-based ref -> ems_base_off-based
-        add     si, 2
-        loop    .rl
-.rdone:
         mov     ax, cs
         mov     ds, ax                  ; source segment = this stub (blob_ems)
         mov     si, blob_ems
@@ -317,6 +316,29 @@ ems_reloc_copy:
         cld
         rep     movsb
         pop     es
+        pop     ds
+        ret
+
+; ems_reloc_words: rebase the in-image EMS blob's relocation words for
+; ems_base_off. DELTA-based (mirrors cache_reloc_words): the /EMSHIGH pre-pass
+; first bases the image at blob_ems to run EMS_OFF_UMAPIN in place, and the
+; final placement then re-bases the same words.
+ems_reloc_words:
+        push    ds
+        mov     si, reloc_ems
+        mov     cx, (reloc_ems_end - reloc_ems) / 2
+        mov     bp, blob_ems
+        mov     ax, [cs:ems_base_off]
+        sub     ax, [cs:ems_cur_base]   ; delta from the words' current base
+        jcxz    .rdone
+.rl:    mov     di, [cs:si]             ; reloc[i] = word offset within the blob
+        add     di, bp
+        add     [cs:di], ax             ; current-base ref -> ems_base_off-based
+        add     si, 2
+        loop    .rl
+.rdone:
+        mov     ax, [cs:ems_base_off]
+        mov     [cs:ems_cur_base], ax
         pop     ds
         ret
 %endif
@@ -575,6 +597,40 @@ do_init:
         jz      .nopin                  ; no board / not pinnable: probe as before
         mov     [cs:pin_pool_v], dx     ; pool pages (installed count minus the 2 pinned)
 .nopin:
+%endif
+%ifdef EMS
+        ; --- /EMSHIGH pre-pass (opt-in): BEFORE uma_find, ask the EMS blob to
+        ;     pin its frame's TOP page into window 3 and leave it mapped -- one
+        ;     16 KB run of genuinely-writable UMA, exactly enough for the whole
+        ;     tier-0 driver (stub-adjacent engine + EMS blob ~15.3 KB). uma_find
+        ;     then claims it naturally and the stock HIGH path relocates. The
+        ;     provider drops to a 3-window client frame (fn 58h reports it) and
+        ;     the pinned page leaves the EMS pool -- STRICT 3.2 CLIENTS THAT
+        ;     ASSUME THE 4-PAGE FRAME BREAK, which is why this is opt-in only.
+        ;     In-image delta reloc, same technique as the board-axis pre-pass. ---
+        cmp     byte [cs:emshigh_flag], 0
+        je      .nemspin
+        cmp     byte [cs:cur_tier], 0
+        jne     .nemspin                ; the EMS blob is tier-0 only
+        mov     ax, blob_ems
+        mov     [cs:ems_base_off], ax
+        call    ems_reloc_words         ; rebase the in-image blob (delta-tracked)
+        mov     ax, blob_ems + EMS_OFF_UMAPIN
+        mov     [cs:ems_det_ptr], ax
+        mov     ax, cs
+        mov     [cs:ems_det_ptr+2], ax
+        push    ds
+        push    es
+        xor     ax, ax                  ; AL = tier 0, AH = level cap
+        cmp     byte [cs:ems32_flag], 0
+        je      .npcap
+        mov     ah, 032h                ; /EMSHIGH /EMS32 compose
+.npcap: call    far [cs:ems_det_ptr]
+        pop     es
+        pop     ds
+        ; AX = claim segment or 0 -- either way uma_find decides (a pinned
+        ; window is simply found as writable UMA; 0 falls back LOW).
+.nemspin:
 %endif
         mov     ax, [cs:sel_engpara]
 %ifdef EMS
@@ -963,6 +1019,16 @@ parse_opts:
         mov     di, kw_verify
         call    kw_try
         jc      .o_verify
+%ifdef EMS
+        ; NB: EMSHIGH before EMS32 before any future bare "EMS" keyword --
+        ; kw_try matches a prefix, so longer keywords must be tried first.
+        mov     di, kw_emshigh
+        call    kw_try
+        jc      .o_emshigh
+        mov     di, kw_ems32
+        call    kw_try
+        jc      .o_ems32
+%endif
         jmp     .scan
 .o_claim:
         call    parse_range
@@ -979,6 +1045,14 @@ parse_opts:
 .o_verify:
         mov     byte [cs:verify_flag], 1
         jmp     .scan
+%ifdef EMS
+.o_emshigh:
+        mov     byte [cs:emshigh_flag], 1   ; /EMSHIGH: one-page pin, driver high
+        jmp     .scan
+.o_ems32:
+        mov     byte [cs:ems32_flag], 1     ; /EMS32: force lean 3.2 residency
+        jmp     .scan
+%endif
 .done:
 %ifdef LHTRACE
         ; parse_opts postcard: 50h then uma_lo/hi, excl_lo/hi high bytes +
@@ -1112,6 +1186,10 @@ kw_exclude    db "EXCLUDE",0
 kw_adapterram db "ADAPTERRAM",0
 kw_adapterrom db "ADAPTERROM",0
 kw_verify     db "VERIFY",0
+%ifdef EMS
+kw_emshigh    db "EMSHIGH",0
+kw_ems32      db "EMS32",0
+%endif
 
 ;--- the per-tier base-0 engine blobs + reloc tables (init-only) ---
         align   2

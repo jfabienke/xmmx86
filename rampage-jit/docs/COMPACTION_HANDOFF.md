@@ -203,9 +203,14 @@ export INCLUDE="$WATCOM/h"                             # REQUIRED — else wcc E
   tier ENG_ENDs = the default build's (0x2c5c/0x2cda); board-flavored
   `tier1x=0x3c40 tier2x=0x3cbe`; blob `ENG_END_CACHE=0x108c`, FULL 4882 B. Auto-high
   pins board pages as UMA (`cache_uma_pin`, window law W2/W3).
-- `EMS=1 ./build_loadhigh.sh` → EMS target: 33652 B (`EMS_32=0x21e6`, `EMS_40=0x28cd`,
-  FULL 11196; re-based at the fragment adoption). The `LOADHIGH` arg is a no-op
-  (accepted for compatibility); `LHTRACE=1` env still gates the stub trace.
+- `EMS=1 ./build_loadhigh.sh` → EMS target: 34148 B (`EMS_32=0x2344`, `EMS_40=0x2a3b`,
+  FULL 11776; re-based 2026-07-02 with the EMS options). DEVICE= options:
+  **`/EMS32`** forces lean-3.2 residency + level on a 4.0 board (CODE40 reclaimed,
+  4.0 fns refused 84h; measured 13,648 B); **`/EMSHIGH`** pins the board's top page
+  into frame window 3 and relocates the whole driver into it (measured **464 B**
+  conventional; 3-window client frame via fn 58h, pool −1 page — BREAKS strict-3.2
+  clients, opt-in only). They compose. The `LOADHIGH` arg is a no-op; `LHTRACE=1`
+  env still gates the stub trace.
 - Builds regenerate `build/board_frags.h` first (nasm + python3 sentinel pipeline,
   `docs/JIT_FRAGMENTS.md`). **Beware the overloaded output name:** every knob writes
   `xmmx86.sys` — after building EMS=1, rebuild `CACHE=1` before staging a 286-profile
