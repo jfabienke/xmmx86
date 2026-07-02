@@ -4,6 +4,27 @@
 
 #include "board.h"
 
+/*--- JIT fragments (pktdrv-style sentinel pipeline; docs/JIT_FRAGMENTS.md) --*
+ * The map/unmap primitives are no longer hand-encoded EMIT_BYTE C: they are
+ * NASM templates (the frag/ directory) assembled + sentinel-scanned at build by
+ * tools/mkfrag.py into build/board_frags.h (byte templates + slot tables +
+ * role tables). frag_synthesize() memcpys a template and computes each slot's
+ * value from (descriptor, window, page). Unlike the pktdrv model this adapts,
+ * whose single slot (io_base) is patched once at compose time, our slot
+ * values change on EVERY call -- the fragment is a template, not an image.
+ * The VID_* enum is what the generated role tables reference; it MUST be
+ * defined before the include and kept in sync with mkfrag.py's ROLES. */
+enum {
+    VID_PAD = 0,
+    VID_PORT_CONSEC,  VID_PORT_HIGHOFF, VID_PORT_COMMIT,
+    VID_VAL_PAGEBIAS, VID_VAL_PAGEATTR, VID_VAL_UNMAP,
+    VID_PORT_KSEL, VID_KWIN, VID_KPAGE_LO, VID_KPAGE_HI,
+    VID_CONST_FF, VID_CONST_03,
+    VID_PORT_ASTMAP, VID_AST_WINSEL, VID_AST_ATTR,
+    VID_PORT_ASTBASE, VID_AST_PAGEREG, VID_PORT_ASTCOMMIT
+};
+#include "build/board_frags.h"
+
 /*--- Filled descriptors ----------------------------------------------------*/
 
 /* AST RAMpage 286: base 0x218, per-map commit at base|0x4001 (0x4219),
@@ -140,159 +161,83 @@ const board_descriptor_t board_kingston_ktm16at = {
     BUS16_ONLY         /* slot_compat: needs a 16-bit AT slot      */
 };
 
-/*--- Consecutive-family emitter --------------------------------------------*
- * OUT (base+window), page+bias  [+ optional per-map commit], IF-preserving.  */
-static size_t synth_consecutive(const board_descriptor_t *bd, unsigned char *buf,
-                                unsigned char window, unsigned int page)
+/*--- Fragment synthesizer ----------------------------------------------------*
+ * The one engine behind every family's map/unmap primitive: copy the role's
+ * byte template, then compute each slot's value from (descriptor, window,
+ * page) and poke it over the sentinel offset the build-time scanner recorded.
+ * The templates carry the exact legacy encodings (PUSHF/CLI ... POPF/RET,
+ * IF-preserving, near RET) -- test_ems_board.c's golden vectors are the
+ * anchors that this equivalence never drifts. Returns bytes written, or 0 for
+ * an unknown role/value-id (callers do the range checks). */
+static size_t frag_synthesize(int role, const board_descriptor_t *bd,
+                              unsigned char window, unsigned int page,
+                              unsigned char *buf)
 {
-    size_t       p = 0;
-    unsigned int port;
+    const frag_shape_t  *sh;
+    const unsigned char *vids;
+    unsigned int i, v;
 
-    if (window >= bd->window_count) return 0;
-    if (page > bd->max_page) return 0;
-    port = bd->io_base + window;
+    if (role < 0 || role >= FRAG_ROLE_COUNT) return 0;
+    sh   = &frag_shapes[frag_role_shape[role]];
+    vids = frag_role_vids[role];
 
-    buf[p++] = 0x9C;                                /* PUSHF              */
-    buf[p++] = 0xFA;                                /* CLI                */
-    buf[p++] = 0xBA;                                /* MOV DX, port       */
-    buf[p++] = (unsigned char)(port & 0xFF);
-    buf[p++] = (unsigned char)((port >> 8) & 0xFF);
-    buf[p++] = 0xB0;                                /* MOV AL, page+bias  */
-    buf[p++] = (unsigned char)(page + bd->page_bias);
-    buf[p++] = 0xEE;                                /* OUT DX, AL         */
+    for (i = 0; i < sh->len; i++) buf[i] = sh->bytes[i];
 
-    if (bd->commit == COMMIT_PER_MAP) {
-        buf[p++] = 0xBA;                            /* MOV DX, commit_port*/
-        buf[p++] = (unsigned char)(bd->commit_port & 0xFF);
-        buf[p++] = (unsigned char)((bd->commit_port >> 8) & 0xFF);
-        buf[p++] = 0xB0; buf[p++] = 0x01;           /* MOV AL, 1          */
-        buf[p++] = 0xEE;                            /* OUT DX, AL         */
+    for (i = 0; i < sh->nslots; i++) {
+        switch (vids[i]) {
+        case VID_PORT_CONSEC:    v = bd->io_base + window;                        break;
+        case VID_PORT_HIGHOFF:   v = bd->io_base | ((unsigned int)window << 14);  break;
+        case VID_PORT_COMMIT:    v = bd->commit_port;                             break;
+        case VID_VAL_PAGEBIAS:   v = (unsigned char)(page + bd->page_bias);       break;
+        case VID_VAL_PAGEATTR:   v = (page | bd->attr_byte) & 0xFFu;              break;
+        case VID_VAL_UNMAP:      v = bd->unmap_value;                             break;
+        case VID_PORT_KSEL:      v = bd->io_base + 2u;                            break;
+        case VID_KWIN:           v = window & 0x3Fu;                              break;
+        case VID_KPAGE_LO:       v = page & 0xFFu;                                break;
+        case VID_KPAGE_HI:       v = (page >> 8) & 0x83u;  /* KTCEMM @1773 */     break;
+        case VID_CONST_FF:       v = 0xFFu;   /* Kingston unmap page 3FFh lo */   break;
+        case VID_CONST_03:       v = 0x03u;   /* Kingston unmap page 3FFh hi */   break;
+        case VID_PORT_ASTMAP:    v = bd->io_base | RAMPAGE_BANK_MAP;              break;
+        case VID_AST_WINSEL:     v = RAMPAGE_WIN_SELECT(window);                  break;
+        case VID_AST_ATTR:       v = bd->attr_byte;                               break;
+        case VID_PORT_ASTBASE:   v = bd->io_base;                                 break;
+        case VID_AST_PAGEREG:    v = RAMPAGE_PAGE_REG(page);                      break;
+        case VID_PORT_ASTCOMMIT: v = bd->io_base | RAMPAGE_BANK_ENABLE
+                                                 | RAMPAGE_COMMIT_OFF;            break;
+        default:                 return 0;
+        }
+        buf[sh->slots[i].off] = (unsigned char)(v & 0xFFu);
+        if (sh->slots[i].kind == FRAG_KIND_IMM16)
+            buf[sh->slots[i].off + 1] = (unsigned char)((v >> 8) & 0xFFu);
     }
-
-    buf[p++] = 0x9D;                                /* POPF               */
-    buf[p++] = 0xC3;                                /* RET                */
-    return p;
+    return sh->len;
 }
 
-/*--- High-offset family emitter (Intel Above Board Plus / Plus 8) -----------*
- * port = base | (window << 14); OUT DX, (page | enable-bit). The value
- * encoding (page#|0x80) and the strided register port were both confirmed by
- * RE of EMM.SYS and against 86Box isamem.c. IF-preserving. Bus width does NOT
- * affect this path -- the mapping registers are 8-bit I/O on Plus and Plus 8
- * alike, so a single emitter serves both descriptors.                        */
-static size_t synth_high_offset(const board_descriptor_t *bd, unsigned char *buf,
-                                unsigned char window, unsigned int page)
-{
-    size_t       p = 0;
-    unsigned int port;
-
-    if (window >= bd->window_count) return 0;
-    if (page > bd->max_page) return 0;
-    port = bd->io_base | ((unsigned int)window << 14);   /* W selects high bits */
-
-    buf[p++] = 0x9C;                                /* PUSHF                  */
-    buf[p++] = 0xFA;                                /* CLI                    */
-    buf[p++] = 0xBA;                                /* MOV DX, port           */
-    buf[p++] = (unsigned char)(port & 0xFF);
-    buf[p++] = (unsigned char)((port >> 8) & 0xFF);
-    buf[p++] = 0xB0;                                /* MOV AL, page | enable  */
-    buf[p++] = (unsigned char)((page | bd->attr_byte) & 0xFF);
-    buf[p++] = 0xEE;                                /* OUT DX, AL             */
-    buf[p++] = 0x9D;                                /* POPF                   */
-    buf[p++] = 0xC3;                                /* RET                    */
-    return p;
-}
-
-/*--- Kingston/C&T 82C631 add-in family (KTM-16AT) --------------------------*
- * The map primitive disassembled from KTCEMM.SYS @1744h: a logical-map-register
- * SELECT then a two-byte physical page, on consecutive ports above io_base:
- *   OUT base+2, window & 3Fh        ; select the logical map register
- *   OUT base+3, page low            ; physical page bits 7..0
- *   OUT base+4, (page>>8) & 3       ; physical page bits 9..8 (10-bit -> 16 MB);
- *                                   ;   the other base+4 bits are control (TBD=0)
- * IF-preserving. NB: this reproduces the driver's primitive SEMANTICS, not its
- * exact opcode bytes (we have the disassembly, not a captured golden vector). The
- * window->logical-register identity (0..3) and the base+4 control bits are still
- * gated RE questions (EMS_BOARD_CATALOG.md §4.1), so this board is kept out of
- * bd_detect and nothing calls this at run time -- it is exercised only by tests. */
-static size_t synth_kingston(const board_descriptor_t *bd, unsigned char *buf,
-                             unsigned char window, unsigned int page)
-{
-    size_t       p = 0;
-    unsigned int base = bd->io_base;
-
-    if (window >= bd->window_count) return 0;
-    if (page > bd->max_page) return 0;
-
-    buf[p++] = 0x9C;                                /* PUSHF                        */
-    buf[p++] = 0xFA;                                /* CLI                          */
-    buf[p++] = 0xBA;                                /* MOV DX, base+2 (map-reg sel) */
-    buf[p++] = (unsigned char)((base + 2) & 0xFF);
-    buf[p++] = (unsigned char)(((base + 2) >> 8) & 0xFF);
-    buf[p++] = 0xB0;                                /* MOV AL, window & 3Fh         */
-    buf[p++] = (unsigned char)(window & 0x3Fu);
-    buf[p++] = 0xEE;                                /* OUT DX, AL                   */
-    buf[p++] = 0x42;                                /* INC DX  (-> base+3)          */
-    buf[p++] = 0xB0;                                /* MOV AL, page low             */
-    buf[p++] = (unsigned char)(page & 0xFF);
-    buf[p++] = 0xEE;                                /* OUT DX, AL                   */
-    buf[p++] = 0x42;                                /* INC DX  (-> base+4)          */
-    buf[p++] = 0xB0;                                /* MOV AL, page high/ctrl       */
-    buf[p++] = (unsigned char)((page >> 8) & 0x83u); /* KTCEMM @1773: AH & 0x83     */
-    buf[p++] = 0xEE;                                /* OUT DX, AL                   */
-    buf[p++] = 0x9D;                                /* POPF                         */
-    buf[p++] = 0xC3;                                /* RET                          */
-    return p;
-}
-
-/* Kingston/82C631 UNMAP: select the window's logical register, then write physical
- * page 0x3FF -- the disabled-window sentinel KTCEMM.SYS uses for the add-in board
- * (confirmed at KTCEMM @0x1759: a map of page 0x3FF is kept verbatim in board mode).
- * Same base+2/+3/+4 ports as the map; page 0x3FF = lo 0xFF, hi (0x3FF>>8)&0x83=0x03. */
-static size_t synth_kingston_unmap(const board_descriptor_t *bd, unsigned char *buf,
-                                   unsigned char window)
-{
-    size_t       p = 0;
-    unsigned int base = bd->io_base;
-
-    if (window >= bd->window_count) return 0;
-
-    buf[p++] = 0x9C;                                /* PUSHF                        */
-    buf[p++] = 0xFA;                                /* CLI                          */
-    buf[p++] = 0xBA;                                /* MOV DX, base+2 (map-reg sel) */
-    buf[p++] = (unsigned char)((base + 2) & 0xFF);
-    buf[p++] = (unsigned char)(((base + 2) >> 8) & 0xFF);
-    buf[p++] = 0xB0;                                /* MOV AL, window & 3Fh         */
-    buf[p++] = (unsigned char)(window & 0x3Fu);
-    buf[p++] = 0xEE;                                /* OUT DX, AL                   */
-    buf[p++] = 0x42;                                /* INC DX  (-> base+3)          */
-    buf[p++] = 0xB0; buf[p++] = 0xFF;               /* MOV AL, 0FFh (page 0x3FF lo) */
-    buf[p++] = 0xEE;                                /* OUT DX, AL                   */
-    buf[p++] = 0x42;                                /* INC DX  (-> base+4)          */
-    buf[p++] = 0xB0; buf[p++] = 0x03;               /* MOV AL, 03h  (page 0x3FF hi) */
-    buf[p++] = 0xEE;                                /* OUT DX, AL                   */
-    buf[p++] = 0x9D;                                /* POPF                         */
-    buf[p++] = 0xC3;                                /* RET                          */
-    return p;
-}
+/* (The high-offset, consecutive, Kingston, and AST encodings live in the
+ * frag/ templates; the per-family value math is frag_synthesize's VID_*
+ * switch above. The legacy hand-encoded EMIT_BYTE bodies were retired
+ * 2026-07-02 after a 204/204 byte-parity run -- test_frag_parity.c keeps the
+ * captured golden vectors as the permanent anchors.) */
 
 size_t bd_synthesize_map(const board_descriptor_t *bd, unsigned char *buf,
                          unsigned char window, unsigned int page)
 {
+    /* Range checks hoisted from the legacy per-family emitters; identical
+     * outcomes (the AST descriptor's 64/511 equals jit.c's RAMPAGE_MAX_*). */
+    if (window >= bd->window_count) return 0;
+    if (page > bd->max_page) return 0;
+
     switch (bd->emitter) {
-    case EMIT_AST_RAMPAGE: {
-        RampageConfig cfg;
-        cfg.base_port      = bd->io_base;
-        cfg.attribute_byte = bd->attr_byte;
-        /* reuse the byte-verified AST emitter from jit.c */
-        return synthesize_map_page(buf, &cfg, window, (uint16_t)page);
-    }
+    case EMIT_AST_RAMPAGE:
+        return frag_synthesize(R_MAP_AST, bd, window, page, buf);
     case EMIT_CONSECUTIVE:
-        return synth_consecutive(bd, buf, window, page);
+        return frag_synthesize(bd->commit == COMMIT_PER_MAP
+                                   ? R_MAP_CONSEC_COMMIT : R_MAP_CONSEC,
+                               bd, window, page, buf);
     case EMIT_HIGH_OFFSET:
-        return synth_high_offset(bd, buf, window, page);
+        return frag_synthesize(R_MAP_HIGHOFF, bd, window, page, buf);
     case EMIT_KINGSTON_C631:
-        return synth_kingston(bd, buf, window, page);
+        return frag_synthesize(R_MAP_KINGSTON, bd, window, page, buf);
     default:
         return 0;   /* EMIT_INDEX_DATA not yet implemented */
     }
@@ -340,43 +285,73 @@ int bd_map_io(const board_descriptor_t *bd, unsigned char window, unsigned int p
  * 0 for window-out-of-range / an unsupported family. AST/index-data unmap is
  * not emitted here -- AST is BUS16_ONLY (never a tier-0 backend) and disables
  * through its control bank, not a unmap_value write.                          */
+/* Patch-in-place (Workstream B of the pktdrv adoption): re-apply ONLY the
+ * page-value slots of a previously bd_synthesize_map'd buffer, so a per-page
+ * walk (the windowed Move's <=16 KB chunks) re-synthesizes 2-3 bytes instead
+ * of the whole primitive on families the direct-OUT fast path declines
+ * (AST, Kingston). Caller contract: `buf` holds a map primitive synthesized
+ * for the SAME (bd, window); only the page changes. Returns 1, or 0 when the
+ * page is out of range (buffer untouched).
+ *
+ * SMC invariant: re-patching an already-executed buffer is self-modifying
+ * code. The indirect CALL into the buffer is itself the prefetch-flushing
+ * jump on 286-486, and P6+ snoops SMC -- callers MUST keep the
+ * call-through-pointer-per-invocation contract and never fall through into
+ * the buffer. */
+int bd_page_repatch(const board_descriptor_t *bd, unsigned char *buf,
+                    unsigned int page)
+{
+    const frag_shape_t  *sh;
+    const unsigned char *vids;
+    unsigned int i, v, role;
+
+    if (page > bd->max_page) return 0;
+
+    switch (bd->emitter) {
+    case EMIT_AST_RAMPAGE:   role = R_MAP_AST;      break;
+    case EMIT_CONSECUTIVE:   role = (bd->commit == COMMIT_PER_MAP)
+                                        ? R_MAP_CONSEC_COMMIT : R_MAP_CONSEC; break;
+    case EMIT_HIGH_OFFSET:   role = R_MAP_HIGHOFF;  break;
+    case EMIT_KINGSTON_C631: role = R_MAP_KINGSTON; break;
+    default:                 return 0;
+    }
+
+    sh   = &frag_shapes[frag_role_shape[role]];
+    vids = frag_role_vids[role];
+    for (i = 0; i < sh->nslots; i++) {
+        switch (vids[i]) {
+        case VID_VAL_PAGEBIAS: v = (unsigned char)(page + bd->page_bias);  break;
+        case VID_VAL_PAGEATTR: v = (page | bd->attr_byte) & 0xFFu;         break;
+        case VID_KPAGE_LO:     v = page & 0xFFu;                           break;
+        case VID_KPAGE_HI:     v = (page >> 8) & 0x83u;                    break;
+        case VID_AST_PAGEREG:  v = RAMPAGE_PAGE_REG(page);                 break;
+        default:               continue;             /* not a page slot */
+        }
+        buf[sh->slots[i].off] = (unsigned char)(v & 0xFFu);
+        if (sh->slots[i].kind == FRAG_KIND_IMM16)
+            buf[sh->slots[i].off + 1] = (unsigned char)((v >> 8) & 0xFFu);
+    }
+    return 1;
+}
+
 size_t bd_synthesize_unmap(const board_descriptor_t *bd, unsigned char *buf,
                            unsigned char window)
 {
-    size_t       p = 0;
-    unsigned int port;
-
     if (window >= bd->window_count) return 0;
 
-    if (bd->emitter == EMIT_KINGSTON_C631)           /* 3-write base+2/+3/+4 unmap */
-        return synth_kingston_unmap(bd, buf, window);
-
     switch (bd->emitter) {
-    case EMIT_CONSECUTIVE: port = bd->io_base + window;                       break;
-    case EMIT_HIGH_OFFSET: port = bd->io_base | ((unsigned int)window << 14); break;
-    default:               return 0;   /* AST / index-data: not emitted here  */
+    case EMIT_KINGSTON_C631:                         /* 3-write base+2/+3/+4 unmap */
+        return frag_synthesize(R_UNMAP_KINGSTON, bd, window, 0, buf);
+    case EMIT_CONSECUTIVE:
+        return frag_synthesize(bd->commit == COMMIT_PER_MAP
+                                   ? R_UNMAP_CONSEC_COMMIT : R_UNMAP_CONSEC,
+                               bd, window, 0, buf);
+    case EMIT_HIGH_OFFSET:
+        return frag_synthesize(R_UNMAP_HIGHOFF, bd, window, 0, buf);
+    default:
+        return 0;   /* AST / index-data: not emitted here (AST disables via
+                     * its control bank, never a unmap_value write) */
     }
-
-    buf[p++] = 0x9C;                                /* PUSHF               */
-    buf[p++] = 0xFA;                                /* CLI                 */
-    buf[p++] = 0xBA;                                /* MOV DX, port        */
-    buf[p++] = (unsigned char)(port & 0xFF);
-    buf[p++] = (unsigned char)((port >> 8) & 0xFF);
-    buf[p++] = 0xB0;                                /* MOV AL, unmap_value */
-    buf[p++] = bd->unmap_value;
-    buf[p++] = 0xEE;                                /* OUT DX, AL          */
-
-    if (bd->emitter == EMIT_CONSECUTIVE && bd->commit == COMMIT_PER_MAP) {
-        buf[p++] = 0xBA;                            /* MOV DX, commit_port */
-        buf[p++] = (unsigned char)(bd->commit_port & 0xFF);
-        buf[p++] = (unsigned char)((bd->commit_port >> 8) & 0xFF);
-        buf[p++] = 0xB0; buf[p++] = 0x01;           /* MOV AL, 1           */
-        buf[p++] = 0xEE;                            /* OUT DX, AL          */
-    }
-
-    buf[p++] = 0x9D;                                /* POPF                */
-    buf[p++] = 0xC3;                                /* RET                 */
-    return p;
 }
 
 /* Direct-OUT fast path for unmap: the single-OUT families disable a window with
