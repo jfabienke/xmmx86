@@ -28,16 +28,19 @@ extern const board_descriptor_t *g_cache_bd;    /* cache_init.c - board at INIT 
 void xb_ext_copy(unsigned long frame_lin, unsigned long other_lin,
                  int to_board, unsigned int len)
 {
+    if (g_cache_cfg.mv_rc) return;               /* a prior chunk refused: abort the walk */
     if (to_board) { g_cache_cfg.bench_dst = frame_lin; g_cache_cfg.bench_src = other_lin; }
     else          { g_cache_cfg.bench_dst = other_lin; g_cache_cfg.bench_src = frame_lin; }
     g_cache_cfg.bench_len = len;
-    if (g_cache_cfg.copy) g_cache_cfg.copy();    /* g_xfer_copy_lin(bench_dst,bench_src,bench_len) */
+    if (g_cache_cfg.copy == 0) { g_cache_cfg.mv_rc = -1; return; }   /* seam unwired */
+    g_cache_cfg.copy();          /* engine: copy_rc = g_xfer_copy_lin(bench_dst,bench_src,bench_len) */
+    if (g_cache_cfg.copy_rc) g_cache_cfg.mv_rc = -1;   /* mover refused: fail the Move loud */
 }
 
 /* CACHE_OFF_MOVE target: run the Move the engine marshalled into g_cache_cfg. */
 void cache_board_move(void)
 {
-    if (g_cache_bd == 0) return;
+    if (g_cache_bd == 0) { g_cache_cfg.mv_rc = -1; return; }
     xms_board_move_walk(g_cache_bd, g_cache_bd->frame_seg,
                         g_cache_cfg.mv_page, g_cache_cfg.mv_boff,
                         g_cache_cfg.mv_other, (int) g_cache_cfg.mv_toboard,

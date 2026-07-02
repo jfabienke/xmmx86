@@ -312,13 +312,22 @@ static unsigned long cseam_lin(const void __far *p)
 }
 unsigned int cache_peek_c(unsigned long phys)
 {
-    g_xfer_copy_lin(cseam_lin(cseam_b2), phys, 2UL);
+    /* The mover can REFUSE (rc != 0: fast path unproven, or no >1 MB mover). A
+     * refused read MUST read as open bus, never as the scratch word's stale
+     * contents -- otherwise a failing mover echoes the last poke back and the
+     * extent probe sees a phantom "RAM block" at any address (the 2026-07-01
+     * phantom-64KB bug: g_fast was 0 on a 0-ext machine, every copy no-op'd,
+     * and the echo faked exactly one block). */
+    if (g_xfer_copy_lin(cseam_lin(cseam_b2), phys, 2UL) != 0)
+        return 0xFFFFu;                              /* refused -> open bus */
     return (unsigned int)(cseam_b2[0] | ((unsigned int) cseam_b2[1] << 8));
 }
 void cache_poke_c(unsigned long phys, unsigned int val)
 {
     cseam_b2[0] = (unsigned char)(val & 0xFF);
     cseam_b2[1] = (unsigned char)(val >> 8);
+    /* rc ignored deliberately: a refused write IS a dropped write (open-bus
+     * semantics); the paired peek above is what fails loud. */
     g_xfer_copy_lin(phys, cseam_lin(cseam_b2), 2UL);
 }
 
@@ -331,8 +340,12 @@ static unsigned int cseam_blob_seg = 0;   /* placed caching blob seg (Phase 4 mo
 static unsigned int cseam_blob_off = 0;   /* placed caching blob base offset                */
 void cache_copy_c(void)
 {
-    g_xfer_copy_lin(cseam_cfg->bench_dst, cseam_cfg->bench_src,
-                    (uint32_t) cseam_cfg->bench_len);
+    /* Carry the mover's verdict back through the cfg: the calibrate path only
+     * degrades to SPEED_UNKNOWN on failure, but the Phase 4 windowed Move moves
+     * REAL DATA through this seam (xb_ext_copy) -- a silent refusal there would
+     * be silent corruption. */
+    cseam_cfg->copy_rc = g_xfer_copy_lin(cseam_cfg->bench_dst, cseam_cfg->bench_src,
+                                         (uint32_t) cseam_cfg->bench_len);
 }
 
 /* g_board_speed_class (the advisory tiering verdict) is defined below in the
@@ -379,15 +392,37 @@ void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off)
     cfg->speed_class  = SPEED_UNKNOWN;
 
     seed = (void (far *)(void)) MK_FP(cache_seg, cache_off + CACHE_OFF_SEED);
-    /* cache_probe_extent / cache_calibrate touch LINEAR addresses >= 1 MB (base_kb
-     * = g_pool_end). A20 MUST be on for that, or 0x100000 wraps to conventional 0
-     * and the probe latches a PHANTOM 64 KB "extent" (the 1 MB->0 alias) -- which
-     * then pre-empts the bank-switched board registration and makes every board
-     * Move take the linear path and fail. The first XMS call can arrive with A20
-     * off (FreeDOS, no DOS=HIGH), so bracket the probe exactly like Move does. */
+    /* cache_probe_extent / cache_calibrate touch LINEAR addresses >= 1 MB. A20
+     * MUST be on for that: with A20 off, every probe address wraps into
+     * conventional RAM, round-trips its signature there, and the walk latches a
+     * large PHANTOM "extent" that pre-empts the bank-switched board registration.
+     * The first XMS call can arrive with A20 off (FreeDOS, no DOS=HIGH), so
+     * bracket the probe exactly like Move does. */
     {
         unsigned char a20err;
         xms_a20_local_enable(&a20err);
+        /* Prove the borrowed mover BEFORE the blob probes with it. g_fast is
+         * normally established lazily by the Move handler (fast_path_ensure,
+         * xms_core.c), but the seed runs on the FIRST XMS call -- before any
+         * Move -- so without this the probe always borrowed an UNPROVEN mover
+         * whose copies all refuse (backend_copy: !g_fast -> -1) and the probe
+         * read open bus everywhere. Same recipe as fast_path_ensure: a throwaway
+         * 1 KB EMB as the >1 MB scratch; A20 is already up (bracket above). On a
+         * machine with no extended pool the alloc fails and the mover stays
+         * unproven -- correctly: there is no linear >1 MB RAM to probe there,
+         * peek fails loud as open bus, and a bank-switched board still registers. */
+        {
+            unsigned int  sh;
+            unsigned char se   = 0;
+            unsigned long slin = 0;
+            if (xms_emb_alloc(1UL, &sh, &se)) {
+                if (xms_emb_lock(sh, &slin, &se)) {
+                    g_xfer_self_test((uint32_t) slin);
+                    xms_emb_unlock(sh, &se);
+                }
+                xms_emb_free(sh, &se);
+            }
+        }
         seed();                          /* blob probes + calibrates the board   */
         xms_a20_local_disable(&a20err);
     }
@@ -409,14 +444,19 @@ void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off)
  * directly (the walk + host sim are linked in). TARGET (CACHE blob placed): the
  * walk lives in the blob, so marshal the params into the blob cfg and far-call
  * CACHE_OFF_MOVE. The CALLER brackets A20 for an extended endpoint (so the Lock
- * migrate can fail-loud if A20 won't come up); this seam only moves bytes. */
-static void board_move_dispatch(unsigned int board_page, unsigned long boff,
-                                unsigned long other_lin, int to_board,
-                                int other_is_ext, unsigned long len)
+ * migrate can fail-loud if A20 won't come up); this seam only moves bytes.
+ * Returns 0 iff every chunk copied: the ext side rides the borrowed mover, which
+ * can REFUSE (g_xfer rc != 0), and a refused data move must fail the XMS call,
+ * never silently succeed with nothing moved. */
+static int board_move_dispatch(unsigned int board_page, unsigned long boff,
+                               unsigned long other_lin, int to_board,
+                               int other_is_ext, unsigned long len)
 {
 #if defined(__WATCOMC__)
     void (far *mv)(void);
-    if (cseam_cfg == 0 || cseam_blob_seg == 0) return;   /* blob not placed: no-op */
+    if (cseam_cfg == 0 || cseam_blob_seg == 0) return -1;   /* blob not placed */
+    cseam_cfg->copy_rc    = 0;
+    cseam_cfg->mv_rc      = 0;
     cseam_cfg->mv_page    = board_page;
     cseam_cfg->mv_boff    = boff;
     cseam_cfg->mv_other   = other_lin;
@@ -425,9 +465,11 @@ static void board_move_dispatch(unsigned int board_page, unsigned long boff,
     cseam_cfg->mv_ext     = (unsigned char) other_is_ext;
     mv = (void (far *)(void)) MK_FP(cseam_blob_seg, cseam_blob_off + CACHE_OFF_MOVE);
     mv();                                                /* blob banks + copies through the frame */
+    return cseam_cfg->mv_rc ? -1 : 0;
 #else
     xms_board_move_walk(g_board_bd, g_board_frame, board_page, boff,
                         other_lin, to_board, other_is_ext, len);
+    return 0;                            /* host sim copies never refuse */
 #endif
 }
 #endif
@@ -561,9 +603,19 @@ int xms_emb_lock(unsigned int handle, unsigned long *linear, unsigned char *err)
             extent_free(nb, h->size_kb);
             if (err) *err = XMS_ERR_LOCK_FAIL; return 0;                         /* 0xAD */
         }
-        board_move_dispatch(h->board_page, 0UL, nb * 1024UL,
-                            0 /*board->ext*/, 1 /*ext*/, bytes);
-        xms_a20_local_disable(&a20err);
+        {
+            int mrc = board_move_dispatch(h->board_page, 0UL, nb * 1024UL,
+                                          0 /*board->ext*/, 1 /*ext*/, bytes);
+            xms_a20_local_disable(&a20err);
+            if (mrc != 0) {
+                /* Copy refused (borrowed mover unproven/failed): roll back. The
+                 * migration only READS the board pages, so the block's data is
+                 * intact on the board; give the fast destination back and fail
+                 * the Lock loud rather than hand out an address full of garbage. */
+                extent_free(nb, h->size_kb);
+                if (err) *err = XMS_ERR_LOCK_FAIL; return 0;                     /* 0xAD */
+            }
+        }
         board_free(h->board_page, (unsigned int)(h->size_kb >> 4));  /* pages back to pool */
         h->on_board = 0; h->board_page = 0; h->base_kb = nb;   /* now a linear FAST handle */
         /* fall through to the normal lock on the migrated block */
@@ -752,13 +804,17 @@ int xms_emb_move(const xms_move_t *m, unsigned char *err)
                 other_lin = ho->base_kb * 1024UL + other_off;
                 other_is_ext = 1;
             }
-            if (other_is_ext) {                                        /* >1 MB endpoint: A20 up */
-                unsigned char a20err;
-                xms_a20_local_enable(&a20err);
-                board_move_dispatch(hb->board_page, boff, other_lin, to_board, 1, m->length);
-                xms_a20_local_disable(&a20err);
-            } else {
-                board_move_dispatch(hb->board_page, boff, other_lin, to_board, 0, m->length);
+            {
+                int mrc;
+                if (other_is_ext) {                                    /* >1 MB endpoint: A20 up */
+                    unsigned char a20err;
+                    xms_a20_local_enable(&a20err);
+                    mrc = board_move_dispatch(hb->board_page, boff, other_lin, to_board, 1, m->length);
+                    xms_a20_local_disable(&a20err);
+                } else {
+                    mrc = board_move_dispatch(hb->board_page, boff, other_lin, to_board, 0, m->length);
+                }
+                if (mrc != 0) { if (err) *err = XMS_ERR_GENERAL; return 0; }
             }
             if (err) *err = 0;
             return 1;
