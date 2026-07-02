@@ -41,6 +41,14 @@ static unsigned int g_window[EMS_PHYS_PAGES]; /* board page in each window/NIL *
  * LTEMM setting its device break address to func16 vs emminit. ------------*/
 unsigned char g_ems_level = EMS_VERSION_BCD;
 
+/*--- client-mappable window count (/EMSHIGH one-page pin): normally all four
+ * frame windows; when the INIT pin parks the driver in window 3, the manager
+ * must NEVER touch it again -- not map, not restore, not report (WINDOW LAW:
+ * the driver executes from behind that register). ems_uma_pin (provider,
+ * CODEINIT) drops this to 3 at INIT. In INITIALISED data (nonzero) so it
+ * survives both the blob copy and the lazy BSS-zero. ----------------------*/
+unsigned char g_ems_win_avail = EMS_PHYS_PAGES;
+
 /* the six functions beyond EMS 3.2 -- gated off (and code-reclaimed) in lean mode */
 static int ems_is_40_fn(unsigned char fn)
 {
@@ -201,7 +209,7 @@ unsigned char ems_map_page(unsigned int handle, unsigned int logical, unsigned c
     unsigned int board;
 
     if (!handle_ok(handle))            return EMS_ERR_INVALID_HANDLE;
-    if (window >= EMS_PHYS_PAGES)      return EMS_ERR_PHYS_RANGE;
+    if (window >= g_ems_win_avail)     return EMS_ERR_PHYS_RANGE;  /* incl. a pinned window */
     if (logical >= g_handle[handle].count) return EMS_ERR_LOG_RANGE;
     if (g_backend == 0)                return EMS_ERR_HARDWARE;
 
@@ -272,7 +280,7 @@ unsigned char ems_restore_map(unsigned int handle)
     if (!handle_ok(handle))      return EMS_ERR_INVALID_HANDLE;
     if (!g_handle[handle].saved) return EMS_ERR_RESTORE_NONE;
 
-    for (w = 0; w < EMS_PHYS_PAGES; w++) {
+    for (w = 0; w < g_ems_win_avail; w++) {   /* never touch a pinned window */
         rc = window_set(g_handle[handle].save[w], (unsigned char) w);  /* EMS_NIL => unmap */
         if (rc != EMS_OK) return rc;
     }
@@ -439,7 +447,7 @@ unsigned char ems_phys_restore(const unsigned int pages[EMS_PHYS_PAGES])
 {
     unsigned int w;
     unsigned char rc;
-    for (w = 0; w < EMS_PHYS_PAGES; w++) {
+    for (w = 0; w < g_ems_win_avail; w++) {   /* never touch a pinned window */
         rc = window_set(pages[w], (unsigned char) w);   /* EMS_NIL => unmap */
         if (rc != EMS_OK) return rc;
     }
@@ -450,10 +458,11 @@ unsigned char ems_phys_restore(const unsigned int pages[EMS_PHYS_PAGES])
  * 4.0 map-anywhere subset (58h mappable array + 50h map-multiple)
  *============================================================================*/
 
-/* fn 58h - number of mappable physical pages (our four page-frame windows) */
+/* fn 58h - number of mappable physical pages: the frame windows the manager may
+ * hand to clients (3 when /EMSHIGH pinned the driver into window 3, else 4). */
 unsigned char ems_mappable_count(unsigned int *count)
 {
-    if (count) *count = EMS_PHYS_PAGES;
+    if (count) *count = g_ems_win_avail;
     return EMS_OK;
 }
 
@@ -481,7 +490,7 @@ unsigned char ems_map_multi(unsigned int handle, unsigned int count,
         } else {
             window = phys;
         }
-        if (window >= EMS_PHYS_PAGES) return EMS_ERR_PHYS_RANGE;
+        if (window >= g_ems_win_avail) return EMS_ERR_PHYS_RANGE; /* incl. pinned */
 
         /* 50h is the 4.0 unmap API: logical==EMS_PAGE_UNMAP physically disables
          * the window via the internal helper (drives the backend to write

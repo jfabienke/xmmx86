@@ -127,6 +127,55 @@ int main(void)
                                                && total == 32u);
     g_ems_level = EMS_VERSION_BCD;             /* restore default for any later use */
 
+    /* --- /EMS32 (level cap via arg AH) + /EMSHIGH (ems_uma_pin) ------------
+     * Pin state (g_ems_unpinned, g_ems_win_avail) is sticky by design, so
+     * these run LAST. */
+    cksim_reset();
+    cksim_board_install(0x0208, 1, 4, 127);
+    cksim_board_set_installed(128u);
+    check("/EMS32 cap: AH=32h forces lean on a 4.0 board",
+          ems_detect_level(0 | (0x32 << 8)) == EMS_VERSION_32);
+    check("  AH=0 stays automatic 4.0",
+          ems_detect_level(0) == EMS_VERSION_BCD);
+
+    {
+        unsigned int claim, cnt;
+
+        claim = ems_uma_pin(0);
+        check("/EMSHIGH pin: claim = frame + 0C00h (window 3)",
+              claim == 0xD000u + 0x0C00u);
+        check("  mappable count drops to 3 (fn 58h)",
+              ems_mappable_count(&cnt) == EMS_OK && cnt == 3u);
+        check("  autostart pool excludes the pinned page",
+              ems_autostart(0) == 1
+              && ems_page_count(&total, &avail) == EMS_OK && total == 127u);
+        check("  re-detect keeps the exclusion (stub re-runs DETECT after placement)",
+              ems_detect_level(0) != 0
+              && ems_autostart(0) == 1
+              && ems_page_count(&total, &avail) == EMS_OK && total == 127u);
+
+        check("  alloc still works on the reduced pool", ems_alloc(2u, &h) == EMS_OK);
+        check("  map to window 2 still allowed", ems_map_page(h, 0u, 2u) == EMS_OK);
+        check("  map to window 3 REFUSED (pinned)",
+              ems_map_page(h, 1u, 3u) == EMS_ERR_PHYS_RANGE);
+        {
+            unsigned int snap[EMS_PHYS_PAGES];
+            ems_phys_snapshot(snap);
+            check("  phys restore never touches the pinned window",
+                  ems_phys_restore(snap) == EMS_OK);
+        }
+    }
+
+    /* a board too small to give up a page must refuse the pin */
+    g_ems_win_avail = EMS_PHYS_PAGES;          /* reset for the refusal case  */
+    cksim_reset();
+    cksim_board_install(0x0208, 1, 4, 127);
+    cksim_board_set_installed(1u);
+    check("/EMSHIGH pin refused on a 1-page board", ems_uma_pin(0) == 0u);
+
+    g_ems_level     = EMS_VERSION_BCD;         /* restore defaults            */
+    g_ems_win_avail = EMS_PHYS_PAGES;
+
     printf("\n--------------------------------------------\n");
     printf("EMS provider tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

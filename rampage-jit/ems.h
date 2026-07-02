@@ -146,6 +146,11 @@
  * capacity by ems_detect_level(); read by the dispatcher (version + 4.0 gate). */
 extern unsigned char g_ems_level;
 
+/* Client-mappable frame windows: EMS_PHYS_PAGES normally; 3 when the /EMSHIGH
+ * one-page pin parked the driver in window 3 (ems_uma_pin drops it at INIT --
+ * the manager never maps/restores/reports the pinned window again). */
+extern unsigned char g_ems_win_avail;
+
 /*============================================================================
  * Backend seam
  *

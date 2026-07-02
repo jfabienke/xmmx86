@@ -31,8 +31,14 @@ int          ems_provider_init(const board_descriptor_t *bd, unsigned int frame_
  * the provider over it. Returns 1 if EMS came up, 0 if no board / seed failed. */
 int          ems_autostart(int tier);
 /* INIT detect-probe: recognize a board and auto-pick the EMS API level from its
- * capacity (sets g_ems_level). Returns 0x40 (full 4.0) / 0x32 (lean 3.2) / 0 (none). */
-int          ems_detect_level(int tier);
+ * capacity (sets g_ems_level). arg packs AL = tier, AH = level cap (0x32 =
+ * the /EMS32 lean force, 0 = automatic). Returns 0x40 / 0x32 / 0 (none). */
+int          ems_detect_level(int arg);
+/* /EMSHIGH one-page pin: detect, pin the board's top page into frame window 3
+ * as writable UMA for the stub's load-high claim, exclude it from the EMS pool,
+ * drop the client-mappable window count to 3. arg as ems_detect_level. Returns
+ * the claim segment (frame+0C00h) or 0 (no board / JIT-only family / too small). */
+unsigned int ems_uma_pin(int arg);
 int          ems_provider_active(void);
 unsigned int ems_provider_frame(void);
 

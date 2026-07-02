@@ -27,6 +27,7 @@
 #include "ems.h"
 #include "ems_board.h"
 #include "board.h"
+#include "ck_hal.h"     /* io_write_byte / bd_mem_write (the /EMSHIGH pin) */
 
 static int          g_active;    /* 1 once EMS is provisioned                 */
 static unsigned int g_frame;     /* the active page-frame segment (0 if off)  */
@@ -42,6 +43,14 @@ static struct {
     unsigned int              frame;
     unsigned int              pages;
 } g_det = { 0, 0, 1u };
+
+/* /EMSHIGH pin state: 1 = NOT pinned (the inverted sense keeps the nonzero
+ * initializer, forcing _DATA -- a zero-init would land in _BSS, which neither
+ * survives the blob placement copy nor the lazy BSS-zero; same trick as
+ * g_det's pages=1 above). ems_uma_pin clears it at INIT; ems_detect_level
+ * re-applies the pinned-page pool exclusion on every (re-)detect, because the
+ * stub re-runs DETECT on the placed blob after the in-image pin ran. */
+static unsigned char g_ems_unpinned = 1u;
 
 /* A valid 64 KB EMS page frame sits in the UMA, is 16 KB-aligned, and its four
  * windows fit below 1 MB. (Whether the window is actually free is the UMA
@@ -138,9 +147,16 @@ static unsigned int installed_pages(const board_descriptor_t *bd)
  * 3.2 and its 4.0 handler tail is reclaimed at INIT. Caches the board + frame +
  * page count for the lazy ems_autostart, sets g_ems_level (which drives 46h's
  * version + the dispatcher's 4.0 gate), and returns it (EMS_VERSION_BCD=0x40
- * full / EMS_VERSION_32=0x32 lean), or 0 if no board (EMS not presented). */
-int ems_detect_level(int tier)
+ * full / EMS_VERSION_32=0x32 lean), or 0 if no board (EMS not presented).
+ *
+ * arg packs AL = tier, AH = level cap (watcall: the stub's thunk passes AX
+ * through): AH == EMS_VERSION_32 is the /EMS32 option -- force the lean level
+ * on a 4.0-class board, so the CODE40 tail is reclaimed and the dispatcher
+ * refuses 4.0 functions. AH == 0 leaves the automatic choice. */
+int ems_detect_level(int arg)
 {
+    int tier          = arg & 0xFF;
+    unsigned char cap = (unsigned char)((arg >> 8) & 0xFF);
     const board_descriptor_t *bd = bd_detect(tier);
 
     g_det.bd = bd;
@@ -151,9 +167,64 @@ int ems_detect_level(int tier)
     }
     g_det.frame = bd->frame_seg;
     g_det.pages = installed_pages(bd);
+    if (!g_ems_unpinned && g_det.pages)             /* /EMSHIGH: the pinned page  */
+        g_det.pages -= 1u;                          /* never enters the EMS pool  */
     g_ems_level = (g_det.pages >= EMS_AUTO_40_MIN_PAGES)
                 ? EMS_VERSION_BCD : EMS_VERSION_32;
+    if (cap == EMS_VERSION_32)                      /* /EMS32: force lean         */
+        g_ems_level = EMS_VERSION_32;
     return (int)g_ems_level;
+}
+
+/* /EMSHIGH one-page pin (the XT twin of the 286 board-UMA pin): park the
+ * driver's residency page in frame window 3 so the stub's load-high claim
+ * finds 16 KB of writable UMA and the WHOLE driver (stub-adjacent engine +
+ * this blob, ~15.3 KB) leaves conventional memory. Consequences, all handled:
+ * the manager's client-mappable window count drops to 3 (g_ems_win_avail --
+ * fn 58h reports it; 44h/50h/restore refuse window 3), the pinned top page
+ * leaves the EMS pool (g_det.pages, re-applied on every re-detect via
+ * g_ems_unpinned), and STRICT EMS 3.2 CLIENTS THAT ASSUME THE 4-PAGE FRAME
+ * BREAK -- which is why this is an explicit option, never automatic.
+ *
+ * I/O + frame pokes only (INIT-safe). arg = AL tier / AH cap, forwarded to
+ * ems_detect_level so /EMSHIGH /EMS32 compose. Returns the claim segment
+ * (frame + 0xC00, one 16 KB window) or 0 (no board, JIT-only map family,
+ * or a board too small to give up a page). */
+unsigned int ems_uma_pin(int arg)
+{
+    const board_descriptor_t *bd;
+    unsigned int cnt, port, val;
+    int base;
+
+    if (ems_detect_level(arg) == 0) return 0;
+    bd  = g_det.bd;
+    cnt = g_det.pages;                     /* installed count (pre-exclusion)  */
+    if (cnt < 2u) return 0;                /* >= 1 pool page + the pinned one  */
+
+    base = bd_window_for_seg(bd, g_det.frame);
+    if (base < 0) return 0;
+    if (!bd_map_io(bd, (unsigned char)(base + EMS_PHYS_PAGES - 1u),
+                   cnt - 1u, &port, &val))
+        return 0;                          /* JIT-only family (AST/Kingston):
+                                            * no direct map -> no pin, by design */
+    io_write_byte(port, (unsigned char) val);
+
+    /* Scrub probe residue at the claim's first bytes (uma_find's 55AA
+     * option-ROM pre-check must not misread the fresh page). */
+    bd_mem_write(g_det.frame + 0x0C00u, 0u, 0u);
+    bd_mem_write(g_det.frame + 0x0C00u, 1u, 0u);
+
+    g_ems_unpinned  = 0u;
+    g_det.pages     = cnt - 1u;            /* pool excludes the pinned page    */
+    g_ems_win_avail = (unsigned char)(EMS_PHYS_PAGES - 1u);
+    /* level may legitimately cross the 4.0 threshold at cnt-1: recompute
+     * exactly as detect does (incl. the /EMS32 cap). */
+    g_ems_level = (g_det.pages >= EMS_AUTO_40_MIN_PAGES)
+                ? EMS_VERSION_BCD : EMS_VERSION_32;
+    if ((unsigned char)((arg >> 8) & 0xFF) == EMS_VERSION_32)
+        g_ems_level = EMS_VERSION_32;
+
+    return g_det.frame + 0x0C00u;          /* claim = window 3 (16 KB)         */
 }
 
 #if defined(__WATCOMC__)
