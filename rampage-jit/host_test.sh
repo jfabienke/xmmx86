@@ -49,6 +49,14 @@ echo "### chipset-adapter seam test ###"
 "$T4"
 
 echo
+echo "### INIT arbitration (mm_arbitrate) test ###"
+TPLAN="$(mktemp -t rampage_mmplan_test.XXXXXX)"
+"$CC" -Wall -Wextra -std=c89 -o "$TPLAN" \
+    mm_provider.c mm_plan.c mm_adapt_chipset.c mm_adapt_board.c board.c jit.c ck286.c ck_io.c test_mm_plan.c
+"$TPLAN"
+rm -f "$TPLAN"
+
+echo
 echo "### UMA scanner test ###"
 T5="$(mktemp -t rampage_umamap_test.XXXXXX)"
 trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5"' EXIT
