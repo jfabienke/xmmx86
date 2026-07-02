@@ -33,7 +33,7 @@ To add a board to the *driver*, follow [`../ADD_A_BOARD.md`](../ADD_A_BOARD.md).
 | AST RAMpage/XT (86Box model) | `EMIT_HIGH_OFFSET` | [`ast-rampagext.md`](ast-rampagext.md) | 86Box `rampage` ✅ (closes the AST gap) |
 | BocaRAM/XT (86Box model) | `EMIT_HIGH_OFFSET` | [`boca-ramxt.md`](boca-ramxt.md) | 86Box `brxt` ✅ (was mis-doc'd consecutive) |
 | C&T SCAT 82C235 / SCATsx (SCATEMM.SYS) | `chipset_enable` + map (prelim) | [`ct-scat-82c235.md`](ct-scat-82c235.md) | **ACQUIRED — RE pending** (86Box emulates SCAT; EMS-mapper wiring TBD) |
-| Headland HT12 / HT18 (HT12MM.SYS) | `EMIT_INDEX_DATA`? (prelim) | [`headland-ht12.md`](headland-ht12.md) | **ACQUIRED — RE pending** (86Box emulates Headland; EMS-mapper wiring TBD) |
+| Headland HT12 / HT18 (HT12MM.SYS) | `EMIT_INDEX_DATA`? (prelim) | [`headland-ht12.md`](headland-ht12.md) | **RE pending; VALIDATABLE** — gating PASS: 86Box `headland.c` wires the EMS mapper (0x1EC–0x1EF); `quadt286` boots headless |
 
 New records land here as `docs/re/<vendor>-<board>.md`. Older per-driver working
 dirs (`remm-analysis/`, `aboveboard-analysis/`, `lotech-analysis/`) keep their

@@ -1,6 +1,6 @@
 # Headland HT12 / HT18 chipset EMS — RE record
 
-_Last updated: 2026-07-02 19:56 CEST · Status: **ACQUIRED — RE pending** (provenance + first-look only; register map not yet disassembled)_
+_Last updated: 2026-07-02 20:34 CEST · Status: **ACQUIRED — RE pending; VALIDATABLE (gating PASS, §5)** — register map not yet disassembled, but 86Box confirmed to wire the EMS mapper_
 
 Motherboard-chipset EMS for the **Headland Technologies HT12/A** (and register-compatible
 **HT18**) 286 chipsets. Acquired as the strongest remaining candidate to finally justify the
@@ -36,17 +36,38 @@ distinct from the C&T 0x22/0x23 chipsets ([`ct-neat-82c631.md`](ct-neat-82c631.m
 - **If index/data map:** first real `EMIT_INDEX_DATA` implementation — new `frag/idx2.asm` sentinel (`OUT idx,reg / OUT data,val`, IF-preserving), `mkfrag` FRAGS+ROLES, `VID_*`, the six-switch dispatch (full new-family touch list, ADD_A_BOARD.md §"New family").
 - **If config + window:** a `chipset_enable`-style Headland variant reusing an existing map emitter — much cheaper, like SCAT/NEAT.
 
-## 5. Validation outlook
+## 5. Validation outlook — **GATING EXPERIMENT: PASS** (2026-07-02)
 
-Our 86Box binary **emulates Headland chipsets** ("Headland GC100A", "GC101/102/103") — and the
-PCem/86Box projects have a history of Headland chipset work. **Open gate:** confirm whether the emulated
-Headland machine wires the **HT12 EMS page-mapping registers** at 0x1ED/0x1EF (partial source tree lacks
-`src/chipset/`; needs full source or an empirical boot: Headland 286 machine + EMS CMOS + load HT12MM →
-live page frame). If yes → validatable; else host-golden + real-iron-gated (recorded honestly, like NEAT).
+**Verdict: a Headland RE round is validatable end-to-end on 86Box** (unlike the host-golden-only NEAT).
+Evidence, strongest first:
+
+1. **Emulator source is definitive [CONFIRMED].** 86Box `src/chipset/headland.c` (GitHub master) *does*
+   implement the EMS page mapper: `io_sethandler(0x01ec, 4, …)` → **0x1EC** = EMS page-reg data
+   (`ems_mr[ems_mar&0x3f].mr`), **0x1EE** = MAR (page selector), **0x1ED/0x1EF** = config-register
+   index/data (CRI). 64 page registers across two banks; `hl_ems_update()` / `set_global_EMS_state()`
+   map 16 KB pages into 0x40000–0xFFFFF. EMS present on **GC103/GC113/HT18/HT21**; the CRI (driver-driven
+   EMS enable) is **HT18+** (`HEADLAND_HAS_CRI`). The driver's 0x1ED/0x1EF (§3) hits exactly these ports.
+2. **Headless Headland harness proven.** Profile `/tmp/xmm286ht`, machine **`quadt286`** ([GC103] Quadtel
+   286 clone) **boots headless to DOS** (`A:\>`) under our harness — the Quadtel BIOS 3.04.02 *resumes on
+   CMOS-checksum-bad after a timeout*, so no keyboard injection is needed. This removes the "can we run a
+   test on a Headland machine at all" risk. ROM: 86Box/roms `machines/quadt286` (QUADT89H/L.ROM).
+3. **HT12MM executes + live-probes on emulated silicon.** Loaded via CONFIG.SYS on `quadt286`, HT12MM
+   prints its banner ("Quadtel EMM v4.00 (HT12 05.04)") and then **"Invalid hardware for memory manager"**
+   — i.e. it *ran on the emulated machine and read real chipset register state*, correctly rejecting the
+   GC103 because HT12MM targets the **HT12/HT18 (CRI)** class, not the earlier GC103.
+
+**The one remaining gap for a POSITIVE vendor-driver map** is a driver↔machine pairing artifact, not a
+Headland-validatability issue: HT12MM's native target is **HT18** (`ama932j`, Arche AMA-932J), but that
+board's **AMI BIOS blocks headless boot** — fresh/invalid CMOS force-enters "Standard CMOS Setup" and the
+AMI BIOS (unlike Quadtel) does **not** resume on timeout, so it loops without the keyboard-injection patch
+our 86Box build lacks. Two RE-round paths to close it: (a) seed a valid `ama932j.nvr` (valid CMOS ⇒ AMI
+skips setup ⇒ HT12MM installs on its native HT18 ⇒ EMS appears), or (b) a direct **0x1EC–0x1EF register
+poke** COM on the already-bootable `quadt286` (GC103, non-CRI enable path from `headland.c`) — which is
+exactly what our future emitter would do. Either yields the positive page-map on emulated Headland silicon.
 
 ## 6. Open gates (for the RE round, if pursued)
 
 1. Disassemble the 0x1ED/0x1EF sequence → **settle map-vs-config** (the `EMIT_INDEX_DATA` decision).
 2. Page encoding: width, enable bit, unmap value, per-window register numbering.
 3. Mirror the driver's Headland-detect for `bd_probe` (the 0x1ED/0x1EF signature read).
-4. Confirm 86Box Headland EMS-mapper wiring → validatable vs host-golden (§5).
+4. ~~Confirm 86Box Headland EMS-mapper wiring~~ → **DONE (§5): validatable, PASS.** Positive page-map is the round's first validation (seed `ama932j` HT18 CMOS, or poke 0x1EC–0x1EF on `quadt286`).
