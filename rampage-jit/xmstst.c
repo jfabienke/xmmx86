@@ -97,77 +97,137 @@ static unsigned long farlin(void *p)        /* seg<<16 | off of a DGROUP buffer 
     return ((unsigned long) FP_SEG(fp) << 16) | FP_OFF(fp);
 }
 
+/* Seed the 20 KB ramp, Move conv->handle@0, wipe, Move handle@0->conv, compare.
+ * Returns 0 on a clean round-trip, else the failing XMS error / mismatch marker. */
+static unsigned int roundtrip(unsigned int h)
+{
+    struct xmove mv;
+    unsigned int i;
+    unsigned char err;
+
+    for (i = 0; i < MOVE_LEN; i++) src[i] = (unsigned char)((i * 7u + 3u) & 0xFF);
+    memset(dst, 0, MOVE_LEN);
+
+    mv.length = MOVE_LEN; mv.src_handle = 0; mv.src_offset = farlin(src);
+    mv.dst_handle = h;    mv.dst_offset = 0;
+    if (!xms_move(&mv, &err)) return err ? err : 0xFFu;
+
+    mv.length = MOVE_LEN; mv.src_handle = h; mv.src_offset = 0;
+    mv.dst_handle = 0;    mv.dst_offset = farlin(dst);
+    if (!xms_move(&mv, &err)) return err ? err : 0xFFu;
+
+    for (i = 0; i < MOVE_LEN; i++) if (dst[i] != src[i]) return 0x100u + (i & 0xFFu);
+    return 0;
+}
+
+/* Read the handle's first 20 KB back and compare against the ramp (no re-seed):
+ * proves data survived whatever happened in between (a Lock migration). */
+static unsigned int readback(unsigned int h)
+{
+    struct xmove mv;
+    unsigned int i;
+    unsigned char err;
+
+    memset(dst, 0, MOVE_LEN);
+    mv.length = MOVE_LEN; mv.src_handle = h; mv.src_offset = 0;
+    mv.dst_handle = 0;    mv.dst_offset = farlin(dst);
+    if (!xms_move(&mv, &err)) return err ? err : 0xFFu;
+    for (i = 0; i < MOVE_LEN; i++) if (dst[i] != src[i]) return 0x100u + (i & 0xFFu);
+    return 0;
+}
+
+#define CHUNK_KB   256u                 /* greedy-alloc unit for pool exhaustion */
+#define MAX_GREEDY 24                   /* 24 x 256 KB = 6 MB cap > any test pool */
+
 int main(void)
 {
     union REGS r;
     struct SREGS sr;
-    unsigned int total, largest, h, i, rc, bad;
+    unsigned int total, largest, h1, rc, rt, n, i, fails = 0;
+    unsigned int gh[MAX_GREEDY];
     unsigned char err;
     unsigned long lin;
-    struct xmove mv;
+    int have_fast;
 
-    printf("XMMX86 Phase 4 e2e (XMS-from-EMS-board)\n");
+    printf("XMMX86 Phase 4 e2e v2 (XMS-from-EMS-board + Lock-migrate)\n");
 
-    /* XMS installed? INT 2Fh AX=4300h -> AL=80h. */
+    /* XMS installed? INT 2Fh AX=4300h -> AL=80h; entry via AX=4310h -> ES:BX. */
     r.x.ax = 0x4300; int86(0x2F, &r, &r);
     if (r.h.al != 0x80) { printf("FAIL: no XMS driver (AL=%02X)\n", r.h.al); return 1; }
-
-    /* Entry point: INT 2Fh AX=4310h -> ES:BX. */
     r.x.ax = 0x4310; int86x(0x2F, &r, &r, &sr);
     xmsentry = ((unsigned long) sr.es << 16) | r.x.bx;
     printf("XMS entry %04X:%04X\n", sr.es, r.x.bx);
 
-    /* QueryFree: on a 640 KB machine the only source is the board -> ~2 MB proves
-     * the bank-switched board was registered as the XMS pool. */
     {
         unsigned long q = xms_query();      /* DX:AX -> total:largest */
         largest = (unsigned int) (q & 0xFFFFUL);
         total   = (unsigned int) (q >> 16);
     }
     printf("QueryFree total=%u KB largest=%u KB\n", total, largest);
-    if (total == 0u)          { printf("FAIL: no XMS pool -- board not registered\n"); return 1; }
-    if (largest < MOVE_KB*2u) { printf("FAIL: largest board run %u KB < %u KB needed\n", largest, MOVE_KB*2u); return 1; }
+    if (total == 0u) { printf("FAIL: no XMS pool -- nothing registered\n"); return 1; }
 
-    /* Board-backed alloc (no motherboard extended RAM to fall back on). */
-    if (!xms_alloc(MOVE_KB * 2u, &h, &err)) {         /* 40 KB EMB (>= our move) */
-        printf("FAIL: AllocEMB err=%02X\n", err); return 1;
+    /* Stage 1: first alloc goes fast-first. Lock discriminates the machine:
+     * a linear (fast) EMB locks to its address; a board EMB on a 0-ext machine
+     * refuses migration with 0xAD. */
+    if (!xms_alloc(MOVE_KB * 2u, &h1, &err)) { printf("FAIL: AllocEMB err=%02X\n", err); return 1; }
+    rc = xms_lock(h1, &lin, &err);
+    if (rc) {
+        have_fast = 1;
+        xms_unlock(h1);
+        printf("fast pool present (h1 lin=%08lX)\n", lin);
+        /* conv->fast->conv through the CPU-native mover: the LOADALL/unreal
+         * path itself, end-to-end. */
+        rt = roundtrip(h1);
+        if (rt) { printf("FAIL: fast Move round-trip rc=%03X\n", rt); fails++; }
+        else      printf("PASS: %u KB conv->fast->conv round-trip (mover live)\n", MOVE_KB);
+    } else if (err == 0xAD) {
+        have_fast = 0;
+        printf("no fast RAM (Lock -> AD): board-only machine\n");
+        /* h1 is board-backed: the windowed frame walk is the whole story here. */
+        rt = roundtrip(h1);
+        if (rt) { printf("FAIL: board round-trip rc=%03X\n", rt); fails++; }
+        else      printf("PASS: %u KB conv->board->conv round-trip (crosses a page)\n", MOVE_KB);
+    } else {
+        printf("FAIL: Lock-probe rc=%u err=%02X\n", rc, err); return 1;
     }
-    printf("AllocEMB %u KB -> handle %u\n", MOVE_KB * 2u, h);
 
-    /* DIAGNOSTIC: what kind of handle is this? A LINEAR EMB Locks to a linear
-     * address (revealing where the pool sits); a bank-switched BOARD EMB declines
-     * migration with 0xAD (this 640 KB machine has no fast RAM). This distinguishes
-     * "board registered" from "phantom linear extent". */
-    {
-        unsigned long dlin = 0; unsigned char derr = 0;
-        unsigned int drc = xms_lock(h, &dlin, &derr);
-        printf("Lock-probe rc=%u err=%02X lin=%08lX\n", drc, derr, dlin);
-        if (drc) xms_unlock(h);
+    /* Stage 2 (machines with a fast pool): exhaust it so allocation spills to
+     * the board, then prove the spilled handle end-to-end INCLUDING a migrate. */
+    if (have_fast) {
+        for (n = 0; n < MAX_GREEDY; n++)
+            if (!xms_alloc(CHUNK_KB, &gh[n], &err)) break;
+        printf("greedy: %u x %u KB allocated\n", n, CHUNK_KB);
+        if (n < 2u) {
+            printf("FAIL: pool too small to force a spill\n"); fails++;
+        } else {
+            xms_free(gh[0]);            /* fast-first => gh[0] is fast: open a
+                                         * 256 KB fast hole for the migrate */
+            /* deepest alloc: past the fast pool => board-backed (spill) */
+            rt = roundtrip(gh[n - 1u]);
+            if (rt) { printf("FAIL: spilled-handle round-trip rc=%03X\n", rt); fails++; }
+            else      printf("PASS: spilled-handle conv<->board round-trip\n");
+
+            /* Lock migrates board->fast through the borrowed mover (real data,
+             * rc-checked); the ramp must survive the copy byte-for-byte. */
+            rc = xms_lock(gh[n - 1u], &lin, &err);
+            if (!rc) { printf("FAIL: Lock-migrate rc=0 err=%02X\n", err); fails++; }
+            else {
+                printf("Lock-migrate -> lin=%08lX\n", lin);
+                rt = readback(gh[n - 1u]);
+                if (rt) { printf("FAIL: data lost in migrate rc=%03X\n", rt); fails++; }
+                else      printf("PASS: Lock-migrate preserved %u KB board->fast\n", MOVE_KB);
+                xms_unlock(gh[n - 1u]);
+            }
+            for (i = 1; i < n; i++) xms_free(gh[i]);
+        }
+    } else {
+        /* 0-ext machine: migration is impossible by design; assert it stays loud. */
+        rc = xms_lock(h1, &lin, &err);
+        if (!rc && err == 0xAD) printf("PASS: Lock -> 0xAD (no fast RAM to migrate into)\n");
+        else { printf("FAIL: Lock rc=%u err=%02X (expected 0xAD)\n", rc, err); fails++; }
     }
 
-    /* Seed a ramp, Move conv->board, wipe dst, Move board->conv, compare. */
-    for (i = 0; i < MOVE_LEN; i++) src[i] = (unsigned char)((i * 7u + 3u) & 0xFF);
-    memset(dst, 0, MOVE_LEN);
-
-    mv.length = MOVE_LEN; mv.src_handle = 0; mv.src_offset = farlin(src);
-    mv.dst_handle = h;    mv.dst_offset = 0;
-    if (!xms_move(&mv, &err)) { printf("FAIL: Move conv->board err=%02X\n", err); return 1; }
-
-    mv.length = MOVE_LEN; mv.src_handle = h; mv.src_offset = 0;
-    mv.dst_handle = 0;    mv.dst_offset = farlin(dst);
-    if (!xms_move(&mv, &err)) { printf("FAIL: Move board->conv err=%02X\n", err); return 1; }
-
-    for (bad = 0, i = 0; i < MOVE_LEN; i++) if (dst[i] != src[i]) { bad = i + 1; break; }
-    if (bad) printf("FAIL: round-trip mismatch at byte %u\n", bad - 1);
-    else     printf("PASS: %u KB conv->board->conv round-trip (crosses a page)\n", MOVE_KB);
-
-    /* Lock must fail 0xAD here: migration needs fast motherboard RAM, of which a
-     * 640 KB machine has none. A success or any other error is wrong. */
-    rc = xms_lock(h, &lin, &err);
-    if (!rc && err == 0xAD) printf("PASS: Lock -> 0xAD (no fast RAM to migrate into)\n");
-    else printf("FAIL: Lock rc=%u err=%02X lin=%08lX (expected 0xAD)\n", rc, err, lin);
-
-    xms_free(h);
-    printf("DONE\n");
-    return 0;
+    xms_free(h1);
+    printf(fails ? "DONE: %u FAILED\n" : "DONE: all passed\n", fails);
+    return fails ? 1 : 0;
 }

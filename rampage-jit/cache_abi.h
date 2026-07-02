@@ -75,6 +75,14 @@ struct cache_cfg {
      * and reports them here for the engine to register as an XMS page pool. */
     unsigned int  board_pages;                               /* SEED writes: installed board pages (0 = linear/none) */
     unsigned int  board_frame;                               /* SEED writes: the board's UMA page-frame segment */
+    /* Borrowed-mover result plumbing. The mover can legitimately REFUSE a copy
+     * (g_xfer returns nonzero: unproven fast path, >1 MB without a >1 MB mover) --
+     * and a refused copy that goes unnoticed is how the 2026-07-01 phantom-extent
+     * bug happened. copy_rc carries each cfg->copy() verdict back from the engine;
+     * mv_rc accumulates it across a windowed-Move walk (engine zeroes both before
+     * the CACHE_OFF_MOVE far-call and fails the Move loud if mv_rc is set after). */
+    int           copy_rc;                                   /* engine writes: last copy() g_xfer rc (0 = ok) */
+    int           mv_rc;                                     /* blob writes: nonzero = an ext-side chunk copy failed */
 };
 #endif
 
