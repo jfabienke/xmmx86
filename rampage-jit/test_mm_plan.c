@@ -20,7 +20,7 @@ static void chk(const char *what, int cond)
     if (cond) g_pass++; else g_fail++;
 }
 
-static void fake_scat(void) { cksim_reset(); cksim_set_reg(0x17, 0x11); } /* SCAT ID */
+static void fake_scat(void) { cksim_reset(); cksim_set_reg(0x40, 0x01); cksim_set_reg(0x48, 0xC0); } /* SCAT version @0x40 */
 
 static int excl_has(const mm_plan_t *p, unsigned int seg)
 {

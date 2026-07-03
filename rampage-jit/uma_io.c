@@ -24,8 +24,14 @@ unsigned char uma_read(unsigned int seg, unsigned int off)
  * touched by ISRs. Harden with CLI on the bench if needed. */
 int uma_probe_writable(unsigned int seg)
 {
-    unsigned char far *p = (unsigned char far *)MK_FP(seg, 0);
-    volatile unsigned char far *guard = (unsigned char far *)MK_FP(0x0040, 0);
+    /* `p` MUST be volatile: without it, an optimizing build (-os) folds the
+     * read-back `rd = *p` into the just-stored `probe` (it can't see the
+     * separate `guard` pointer aliasing `p`), so the read is elided and every
+     * block -- even open bus -- reports "writable". That silently misclassified
+     * all empty UMA as UMA_RAM, so the chipset UMB provisioner found 0 candidates
+     * on a real SCAT (confirmed on 86Box: 0x49=FF read but probe=writable). */
+    volatile unsigned char far *p = (volatile unsigned char far *)MK_FP(seg, 0);
+    volatile unsigned char far *guard = (volatile unsigned char far *)MK_FP(0x0040, 0);
     unsigned char orig  = *p;
     unsigned char probe = (unsigned char)(orig ^ 0xFF);
     unsigned char rd;
