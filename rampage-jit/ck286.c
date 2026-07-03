@@ -195,8 +195,8 @@ const chipset_ops_t ops_ct_neat = {
 };
 
 /*============================================================================
- * C&T 82C235 (SCAT) / 82C836 (SCATsx) - 286/386SX.  ID 0x11 at reg 0x17;
- * cache enable reg 0x14 bit0.
+ * C&T 82C235 (SCAT) / 82C836 (SCATsx) - 286/386SX.  Version/ID at reg 0x40
+ * (82C235 = 01/04, SCATsx = 13; verified on live 86Box); cache enable reg 0x14 bit0.
  *
  * Shadow/ROM control (verified: 82C836 datasheet + 86Box scat.c) - the SCAT
  * family splits what NEAT packs into RB1 across three ICR registers, all via
@@ -225,10 +225,12 @@ const chipset_ops_t ops_ct_neat = {
 #define CT_CACHE_REG        0x14
 #define CT_CACHE_ENABLE     0x01
 
+#define SCAT_VERSION        0x40    /* chip version/ID: plain 82C235 = 01/04, SX = 13 */
 #define SCAT_ROM_ENABLE     0x48    /* per-32K ROMCS enable, C0000-FFFFF (1=ROM on) */
 #define SCAT_RAM_WP         0x49    /* per-32K write-protect [INFERRED] (1=RO)      */
 #define SCAT_SHEN_CD        0x4B    /* per-16K shadow enable, C0000-DFFFF           */
 #define SCAT_SHEN_EF        0x4C    /* per-16K shadow enable, E0000-FFFFF           */
+#define SCAT_DRAM_CFG       0x4D    /* DRAM config; low nibble >= 4 gates shadow RAM */
 #define SCAT_SHADOW_REGIONS 16      /* 16K blocks across C0000-FFFFF (region 0=C0000) */
 
 static int ct_cache_get(void)
@@ -245,10 +247,30 @@ static int ct_cache_set(int enable)
     return HAL_OK;
 }
 
+/*
+ * SCAT detection, corrected against the LIVE 86Box 82C235 (deskmaster286 dump:
+ * 40=01 48=C0 4D=02) and scat.c. The old "0x17 == 0x11" was WRONG on real
+ * silicon: SCAT has no chip-ID at 0x17, and unlike NEAT its port 0x22 is NOT a
+ * readable index latch (scat_in has no `case 0x22` -> reads float 0xFF), so the
+ * neat_probe latch round-trip cannot be reused. SCAT is identified by its
+ * VERSION register (index 0x40, read via 0x22/0x23): plain 82C235 = 0x01 or
+ * 0x04, SCATsx 82C236 = 0x13. On a non-C&T machine 0x23 floats to 0xFF; on NEAT
+ * index 0x40 is outside its 0x60-0x6E data window and also floats -> both
+ * rejected. Corroborate with the BIOS-programmed ROM-enable (0x48) being a real
+ * (non-float) value so a stray 0x01 on a floating bus can't false-match.
+ * (The earlier probe only "passed" against the cksim register file, which
+ * answered index 0x17 -- the same host-sim trap neat_probe already documents.)
+ */
 static int ct_scat_probe(void)
 {
-    if (!legacy_port_valid(LEGACY_INDEX_PORT, LEGACY_DATA_PORT)) return 0;
-    return (legacy_read_default(0x17) == 0x11) ? 1 : 0;
+    unsigned char ver;
+    /* NB: do NOT gate on legacy_port_valid() here -- it probes index 0x00, which
+     * is not a readable data register on SCAT (floats 0xFF), so it wrongly
+     * rejected every real SCAT (confirmed on live 86Box: detection never ran).
+     * The version+ROM-enable pair below is a sufficient, self-contained signature. */
+    ver = legacy_read_default(SCAT_VERSION);            /* OUT 22h,40h ; IN 23h */
+    if (ver != 0x01 && ver != 0x04 && ver != 0x13) return 0;
+    return (legacy_read_default(SCAT_ROM_ENABLE) != 0xFF) ? 1 : 0;
 }
 
 /* Map a 16K region (0 = C0000, 4 = D0000, 8 = E0000, 12 = F0000) to its 0x48

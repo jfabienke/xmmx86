@@ -79,10 +79,11 @@ int main(void)
     chk("port-92 A20 set (bit1 on, reset bit off)",
         (cksim_get_p92() & 0x02) != 0 && (cksim_get_p92() & 0x01) == 0);
 
-    /* ---- C&T 82C235 (SCAT): ID 0x11 @0x17, cache reg 0x14 ---- */
+    /* ---- C&T 82C235 (SCAT): version 0x01 @0x40 + ROM-enable @0x48, cache reg 0x14 ---- */
     printf("\n[SCAT 82C235]\n");
     cksim_reset();
-    cksim_set_reg(0x17, 0x11);
+    cksim_set_reg(0x40, 0x01);      /* version = plain 82C235 (live 86Box value) */
+    cksim_set_reg(0x48, 0xC0);      /* ROM-enable programmed (corroborates != 0xFF) */
     cs = ck286_detect();
     chk("detected as SCAT", cs == &ops_ct_scat);
     cs->cache_set(1);

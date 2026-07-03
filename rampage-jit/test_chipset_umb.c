@@ -33,7 +33,8 @@ int main(void)
     umasim_set_rom(0xC000, 16);            /* option ROM C0000-C3FFF (region 0) */
     umasim_set_rom(0xF000, 64);            /* system BIOS F0000-FFFFF */
     cksim_reset();
-    cksim_set_reg(0x17, 0x11);             /* SCAT ID @0x17 */
+    cksim_set_reg(0x40, 0x01);             /* SCAT version @0x40 (live 86Box value) */
+    cksim_set_reg(0x48, 0xC0);             /* ROM-enable programmed (corroborates detect) */
     n = chipset_umb_provision(0, 0);       /* no board frame reserved */
     chk("provisioned > 0 blocks", n > 0);
     chk("D000 shadow-enabled (region 4 -> 0x4B bit4)", (cksim_get_reg(0x4B) & 0x10) != 0);
@@ -43,7 +44,8 @@ int main(void)
     printf("\n[board frame D000-DFFF excluded]\n");
     umasim_reset();
     cksim_reset();
-    cksim_set_reg(0x17, 0x11);
+    cksim_set_reg(0x40, 0x01);
+    cksim_set_reg(0x48, 0xC0);
     chipset_umb_provision(0xD000, 0x1000); /* reserve D000..DFFF (4 * 0x400 paras) */
     chk("D000 EXCLUDED (0x4B bit4 clear)",     (cksim_get_reg(0x4B) & 0x10) == 0);
     chk("DC00 EXCLUDED (0x4B bit7 clear)",     (cksim_get_reg(0x4B) & 0x80) == 0);
