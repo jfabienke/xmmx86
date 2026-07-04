@@ -138,7 +138,17 @@ uint16_t xpkt_get_u16(const xpkt_t *p, uint16_t off);
 void     xpkt_read(void __far *dst, const xpkt_t *p, uint16_t off, uint16_t len);
 void     xpkt_write(xpkt_t *p, uint16_t off, const void __far *src, uint16_t len);
 
-/*--- fast-path gate: prove A20 / LOADALL / NIC-DMA before trusting any of it */
+/*--- fast-path gate: prove A20 / LOADALL / NIC-DMA before trusting any of it -
+ * dma_selftest() proves the MM/CPU side (pool reserved, A20 held, LOADALL round-
+ * trip to extended DMA memory, constraint placement); it returns DMA_ST_OK or the
+ * first failing DMA_ST_* code. Gate #4 (a specific NIC's bus master can reach the
+ * pool) is NOT covered -- that needs the device and is the NIC driver's own probe
+ * (analogous to the 8237 dma_probe for UMBs); both are real-hardware-gated. */
+#define DMA_ST_OK           0
+#define DMA_ST_NO_POOL    (-1)   /* no XDMABUF reserved (dma_pool_init not run)    */
+#define DMA_ST_A20        (-2)   /* A20 not held -> LOADALL to >1 MB would wrap    */
+#define DMA_ST_ROUNDTRIP  (-3)   /* LOADALL write/read-back to the pool failed     */
+#define DMA_ST_CONSTRAINT (-4)   /* alignment / boundary placement not honored     */
 int      dma_selftest(void);                               /* 0 = fast path safe */
 
 #endif /* DMA_H */
