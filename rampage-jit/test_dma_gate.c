@@ -32,6 +32,7 @@ static void scat_machine(void)
     cksim_reset();
     cksim_set_reg(0x40, 0x01);
     cksim_set_reg(0x48, 0xC0);
+    cksim_set_reg(0x4D, 0x06);             /* DRAM cfg nibble >= 4: shadow R/W-capable */
 }
 
 int main(void)
