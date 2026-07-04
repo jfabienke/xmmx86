@@ -33,11 +33,15 @@ DMA objects into tiers 1/2 (≈26 KB `.SYS`). `dma_selftest` is **not** auto-run
 INIT (LOADALL during CONFIG.SYS hangs the boot context — same reason the Move
 self-test is deferred to first use); the NIC fast path calls it at runtime.
 
-**Still open:** (a) the co-designed **NIC driver** (3C515 / PCnet-ISA) — the other
-end — is unwritten; (b) **device-side validation** (a real bus master writing the
-pool) is the hard gate — 86Box has no true ISA bus-master NIC model and models DMA
-device-driven, so it needs real hardware or a synthetic bus-master device. `dma_selftest`
-deliberately does **not** claim to cover this (gate #4); it proves only the MM/CPU side.
+**Device-side memory contract PROVEN on 86Box** (2026-07-04, `flopdma.c`): a real device
+(floppy, 8237 ch2, page register) DMAs a sector to physical `0x100000` and the CPU reads it
+back, full `memcmp` MATCH — so DMA lands at ≥1 MB and the "device writes extended, CPU reads
+it" contract holds (details in the Validation section). `dma_selftest` still deliberately does
+not claim gate #4 in-driver; this is the standalone e2e proof of the concern it defers.
+
+**Still open:** (a) the co-designed **NIC driver** (3C515 / PCnet-ISA) is unwritten; (b) a
+**true card-arbitrated bus master** (not the 8237 path) — with constraint #3's CLI-can't-stop-it
+hazard — still needs real hardware, since 86Box has no ISA bus-master NIC (NE2000 = PIO).
 
 ---
 
@@ -227,10 +231,22 @@ correctly and not the other:
 - **CPU-side (LOADALL):** can be validated on 86Box (assuming its 286 core
   implements `0F 05` — to be confirmed). Test: synthesize a DS base into the
   XDMABUF pool, write a pattern, read it back; confirm no aliasing below 1 MB.
-- **Device-side (NIC bus-master → extended memory):** **likely a gap on 86Box** —
-  its NIC models appear to be NE2000-family (PIO) plus PCI cards, with no true
-  ISA bus-master NIC (3C515 / PCnet-ISA). To be verified; if confirmed, the
-  device half needs real hardware or a synthetic bus-master test device.
+- **Device-side (DMA → extended memory): the memory contract is now PROVEN on 86Box**
+  (2026-07-04, `flopdma.c`). A real device — the **floppy, 8237 ch2, 24-bit via the
+  page register** — DMAs a sector to physical `0x100000` and the CPU reads it back
+  (sentinel `C3` → sector data; full 512-byte `memcmp` vs an INT 13h golden MATCHes;
+  `0x55AA` present). So 86Box **honors the page register and lands device DMA at ≥1 MB**,
+  and the "device writes extended memory, CPU reads it via a bounded window" contract
+  holds. This is the crack the software-requested 8237 probe could not open (86Box models
+  DMA device-driven — a device must pull the cycle). **Caveat:** this proves the
+  *8237-driven* path (page register), not a *true card-arbitrated bus master* (constraint
+  #3's CLI-can't-stop-it hazard) — 86Box still has no ISA bus-master NIC (NE2000 = PIO), so
+  the true-bus-master half remains real-hardware-gated. The mechanism generalizes to any
+  `<16 MB` page (the 8237 doesn't care about the address); only the CPU-side read-back is
+  address-dependent — `flopdma` used a real-mode `FFFF:` window for the HMA, higher buffers
+  need LOADALL/unreal. (Aside: standalone 286 LOADALL and this BIOS's INT 15h AH=87h both
+  failed as read-back paths on the deskmaster — worth a separate look, but orthogonal to the
+  DMA result, which the HMA read-back settled.)
 
 **Mandatory self-test gate** (`dma_selftest`, fast path enabled only if all
 pass). Implementation status (`dma_selftest.c`, host-tested):
