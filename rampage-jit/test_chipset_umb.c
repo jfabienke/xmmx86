@@ -35,6 +35,7 @@ int main(void)
     cksim_reset();
     cksim_set_reg(0x40, 0x01);             /* SCAT version @0x40 (live 86Box value) */
     cksim_set_reg(0x48, 0xC0);             /* ROM-enable programmed (corroborates detect) */
+    cksim_set_reg(0x4D, 0x06);             /* DRAM cfg nibble >= 4: shadow can be R/W */
     n = chipset_umb_provision(0, 0);       /* no board frame reserved */
     chk("provisioned > 0 blocks", n > 0);
     chk("D000 shadow-enabled (region 4 -> 0x4B bit4)", (cksim_get_reg(0x4B) & 0x10) != 0);
@@ -46,6 +47,7 @@ int main(void)
     cksim_reset();
     cksim_set_reg(0x40, 0x01);
     cksim_set_reg(0x48, 0xC0);
+    cksim_set_reg(0x4D, 0x06);             /* DRAM cfg nibble >= 4 */
     chipset_umb_provision(0xD000, 0x1000); /* reserve D000..DFFF (4 * 0x400 paras) */
     chk("D000 EXCLUDED (0x4B bit4 clear)",     (cksim_get_reg(0x4B) & 0x10) == 0);
     chk("DC00 EXCLUDED (0x4B bit7 clear)",     (cksim_get_reg(0x4B) & 0x80) == 0);
@@ -76,6 +78,17 @@ int main(void)
     chk("SCAMP provisioned > 0 blocks", n > 0);
     chk("D000 enabled (region4 -> field8 -> 0x10 map bit)", (cksim_get_reg(0x10) & 0x01) != 0);
     chk("C000 ROM NOT shadowed (field4 -> 0x0F bit0 clear)", (cksim_get_reg(0x0F) & 0x01) == 0);
+
+    /* --- SCAT with too little DRAM (0x4D nibble < 4): shadow can't be R/W, so
+     * scat_shadow_set refuses and NO blocks are provisioned (matches scat.c: the
+     * chipset force-disables shadow val when 0x4D low nibble < 4). --- */
+    printf("\n[SCAT low DRAM 0x4D=0x02: shadow not backable -> 0 blocks]\n");
+    umasim_reset();
+    cksim_reset();
+    cksim_set_reg(0x40, 0x01);
+    cksim_set_reg(0x48, 0xC0);
+    cksim_set_reg(0x4D, 0x02);             /* nibble 2 < 4 -> no writable shadow */
+    chk("low-DRAM SCAT -> 0 blocks", chipset_umb_provision(0, 0) == 0);
 
     /* --- no chipset -> no-op --- */
     printf("\n[no chipset]\n");

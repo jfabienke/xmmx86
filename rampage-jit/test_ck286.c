@@ -84,6 +84,7 @@ int main(void)
     cksim_reset();
     cksim_set_reg(0x40, 0x01);      /* version = plain 82C235 (live 86Box value) */
     cksim_set_reg(0x48, 0xC0);      /* ROM-enable programmed (corroborates != 0xFF) */
+    cksim_set_reg(0x4D, 0x06);      /* DRAM cfg nibble >= 4: shadow is R/W-backable */
     cs = ck286_detect();
     chk("detected as SCAT", cs == &ops_ct_scat);
     cs->cache_set(1);
@@ -109,6 +110,13 @@ int main(void)
     chk("shadow_get(8) == SHADOW_RW", cs->shadow_get(8) == SHADOW_RW);
     chk("shadow_set(16) out of range -> PARAM", cs->shadow_set(16, SHADOW_RW) == HAL_ERR_PARAM);
     chk("SCAT reports 16 shadow regions", cs->shadow_regions == 16);
+    /* DRAM gate: 0x4D low nibble < 4 -> shadow not R/W-backable -> refuse enable
+     * (but DISABLED/revert still allowed). PROVEN on deskmaster286 (0x4D=0x06 @4MB
+     * gave R/W; a low-DRAM 0x4D=0x02 gives no writable shadow). */
+    cksim_set_reg(0x4D, 0x02);
+    chk("low DRAM (0x4D nibble 2) -> RW refused (UNSUP)", cs->shadow_set(4, SHADOW_RW) == HAL_ERR_UNSUP);
+    chk("low DRAM -> DISABLED still allowed", cs->shadow_set(4, SHADOW_DISABLED) == HAL_OK);
+    cksim_set_reg(0x4D, 0x06);      /* restore R/W-backable for any later checks */
 
     /* ---- VLSI VL82C311 (0xBx) vs VL82C100 (0xAx) via reg 0xFF ---- */
     printf("\n[VLSI]\n");

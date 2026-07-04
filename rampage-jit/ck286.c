@@ -291,6 +291,17 @@ static int scat_shadow_set(int region, int mode)
     unsigned char en_reg, rom, wp, en;
 
     if (region < 0 || region >= SCAT_SHADOW_REGIONS) return HAL_ERR_PARAM;
+
+    /* Shadow RAM is only writable when the DRAM configuration can back it: the
+     * SCAT force-disables shadow (val=0) unless SCAT_DRAM_CFG (0x4D) low nibble
+     * >= 4 -- confirmed vs 86Box scat.c shadow_state_update and PROVEN on live
+     * deskmaster286 (0x4D=0x06 @4MB -> C0000-EFFFF all R/W; a low-DRAM 0x4D=0x02
+     * gives read-only/absent shadow). Refuse to enable shadow the DRAM can't
+     * back so we never hand out a non-writable "UMB"; DISABLED (revert) is always
+     * allowed. The write/read-back VERIFY downstream is the backstop. */
+    if (mode != SHADOW_DISABLED && (legacy_read_default(SCAT_DRAM_CFG) & 0x0F) < 4)
+        return HAL_ERR_UNSUP;
+
     scat_shadow_bits(region, &rom_bit, &wp_bit, &en_reg, &en_bit);
 
     rom = legacy_read_default(SCAT_ROM_ENABLE);   /* read-modify-write: keep    */
