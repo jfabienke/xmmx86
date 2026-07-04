@@ -532,3 +532,89 @@ const chipset_ops_t ops_suntac_st62c24x = {
     32, 0x00, reg_read_ecED, reg_write_ecED,
     0, 0xEC, 0xED
 };
+
+/*============================================================================
+ * Class A stragglers: Forex (mixed granularity + global open) and Zymos
+ * (2-bit packed + config-lock), both on 0x22/0x23.
+ *============================================================================*/
+
+/*--- /C=03  Forex FRX36C300 (386DX) ----------------------------------------
+ * Detect: reg 0x09 {b7=1,b6=1,b5=0} i.e. (reg09 & 0xE0) == 0xC0 (rejects 0xFF).
+ * Enable reg 0x0B: six 32K segments C0000-EFFFF (region>>1 -> bit0..5) + one 64K
+ * F0000 (bit6). Protection is GLOBAL R/W (no per-region WP). ROM decode is freed
+ * by a global open (reg 0x09 |= 0x30) done in the thunk before enabling. 16
+ * regions. Relocation/ext-mem loss is a whole-chip effect, not modelled.        */
+static void c03_bits(int region, unsigned char *rr, int *rb,
+                     unsigned char *wr, int *wb, unsigned char *er, int *eb)
+{
+    *rr = 0xFF; *rb = 0; *wr = 0xFF; *wb = 0;
+    *er = 0x0B;
+    *eb = (region < 12) ? (region >> 1) : 6;    /* 32K C-E, 64K F -> bit6 */
+}
+static const shadow_desc_t d_c03 = { 0x22, 0x23, 0, 0, 0, 0, 0, c03_bits };
+static int c03_probe(void)
+{
+    unsigned char r9 = legacy_read_reg(0x22, 0x23, 0x09);
+    if (r9 == 0xFF) return 0;
+    return ((r9 & 0xE0) == 0xC0) ? 1 : 0;
+}
+static int c03_shadow_set(int r, int m)
+{
+    if (m != SHADOW_DISABLED) {                 /* global ROM-shadow open (reg09 bits4,5) */
+        unsigned char r9 = legacy_read_reg(0x22, 0x23, 0x09);
+        legacy_write_reg(0x22, 0x23, 0x09, (unsigned char)(r9 | 0x30));
+    }
+    return generic_shadow_set(&d_c03, r, m);
+}
+static int c03_shadow_get(int r) { return generic_shadow_get(&d_c03, r); }
+
+const chipset_ops_t ops_forex_frx36c300 = {
+    "Forex FRX36C300", "Forex", "B", 50,
+    c03_probe,
+    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
+    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
+    16, c03_shadow_get, c03_shadow_set,
+    generic_port92_a20_get, generic_port92_a20_set,
+    32, 0x00, reg_read_2223, reg_write_2223,
+    0, 0x22, 0x23
+};
+
+/*--- /C=11  Zymos/ELT e88C311/411 (386DX/486) ------------------------------
+ * 0x22/0x23 transport, but shadow+WP are packed 2-bit-per-16K in regs 0x42-0x45
+ * (same shape as SCAMP, base 0x42), bracketed by a config-lock: reg 0x10 = 0x00
+ * unlocks, 0x01 locks. Detect: reg 0x46 low nibble is a remap-config field whose
+ * valid values exclude {1,2,3,5}; reject 0xFF (weak signature -> ordered last).
+ * A0000-BFFFF is always remapped away (unusable). 16 regions C0000-FFFFF.        */
+static const packed2_desc_t d_zymos = { 0x22, 0x23, 0x42 };
+static int c11_probe(void)
+{
+    /* The driver trusts the user's /C=11; reg46 nibble 0 is a "valid" value for
+     * it but also matches an empty 0x22/0x23 bus, so for AUTO-detect we also
+     * reject reg46 == 0x00 [INFERRED strengthening]. Ordered LAST on 0x22/0x23. */
+    unsigned char r46 = legacy_read_reg(0x22, 0x23, 0x46);
+    unsigned char n;
+    if (r46 == 0xFF || r46 == 0x00) return 0;
+    n = (unsigned char)(r46 & 0x0F);
+    if (n == 1 || n == 2 || n == 3 || n == 5) return 0;
+    return 1;
+}
+static int c11_shadow_set(int r, int m)
+{
+    int rc;
+    legacy_write_reg(0x22, 0x23, 0x10, 0x00);   /* unlock config */
+    rc = packed2_set(&d_zymos, r, m);
+    legacy_write_reg(0x22, 0x23, 0x10, 0x01);   /* re-lock */
+    return rc;
+}
+static int c11_shadow_get(int r) { return packed2_get(&d_zymos, r); }
+
+const chipset_ops_t ops_zymos_e88c311 = {
+    "Zymos e88C311/411", "Zymos", "I", 44,
+    c11_probe,
+    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
+    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
+    16, c11_shadow_get, c11_shadow_set,
+    generic_port92_a20_get, generic_port92_a20_set,
+    32, 0x00, reg_read_2223, reg_write_2223,
+    0, 0x22, 0x23
+};
