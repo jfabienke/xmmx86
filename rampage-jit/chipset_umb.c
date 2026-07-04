@@ -28,6 +28,31 @@
 #define UMA_C0000_SEG   0xC000u    /* shadow region 0 == C0000 (ck286 convention) */
 #define UMA_BLK_PARA    0x400u     /* 16 KB in paragraphs                          */
 
+#ifdef DMA_GATE
+/* Opt-in (DMAGATE=1): before offering a shadowed block as a UMB, prove an 8237
+ * DMA cycle can reach it -- a block the CPU can write but DMA cannot is unsafe
+ * for disk/floppy/NIC buffers. Self-calibrating + fail-open: if the DMA test is
+ * untrusted on this machine (e.g. an emulator without an autonomous 8237, or a
+ * chipset without mem-to-mem) the gate disables itself and nothing is excluded.
+ * See dma_probe.c. */
+#include "dma_probe.h"
+#if defined(__WATCOMC__)
+#include <i86.h>
+static unsigned char dma_scratch[64];   /* [0..15]=DMA source, [32..47]=control */
+#endif
+static void umb_dma_gate_init(void)
+{
+#if defined(__WATCOMC__)
+    unsigned char far *p = (unsigned char far *)dma_scratch;
+    unsigned long base = ((unsigned long)FP_SEG(p) << 4) + FP_OFF(p);
+    dma_probe_init(base, base + 32);
+#else
+    dma_probe_init(0x8000UL, 0x8100UL);    /* host sim: fixed conventional scratch */
+#endif
+    dma_probe_calibrate();
+}
+#endif
+
 /* excl_seg/excl_para reserve a live board frame (0/0 = none). Returns the number
  * of 16 KB blocks shadow-enabled (0 => no UMB-capable chipset, nothing changed). */
 unsigned int chipset_umb_provision(unsigned int excl_seg, unsigned int excl_para)
@@ -52,13 +77,24 @@ unsigned int chipset_umb_provision(unsigned int excl_seg, unsigned int excl_para
     uma_scan(&map, excl, nexcl);                        /* classify: skip ROM/video/excl */
     ncand = uma_umb_candidates(&map, cand, UMA_BLOCKS);
 
+#ifdef DMA_GATE
+    umb_dma_gate_init();                                 /* positive control on conv. RAM */
+#endif
+
     for (i = 0; i < ncand; i++) {
         unsigned int seg = cand[i];
         int region;
         if (seg < UMA_C0000_SEG) continue;              /* A/B video: not a shadow region */
         region = (int)((seg - UMA_C0000_SEG) / UMA_BLK_PARA);
         if (region >= (int)cs->shadow_regions) continue;
-        if (cs->shadow_set(region, SHADOW_RW) == HAL_OK) done++;
+        if (cs->shadow_set(region, SHADOW_RW) != HAL_OK) continue;
+#ifdef DMA_GATE
+        if (!dma_block_reachable(seg)) {                 /* CPU-writable but DMA-dark */
+            cs->shadow_set(region, SHADOW_DISABLED);     /* revert so uma_find drops it */
+            continue;
+        }
+#endif
+        done++;
     }
     return done;
 }

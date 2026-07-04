@@ -221,11 +221,21 @@ fi
 CHIP_STUB=""
 if [ -n "$CHIP" ]; then
   echo "== CHIP: building the chipset shadow-RAM UMB blob =="
+  # DMAGATE=1 (composable with CHIP): compile the DMA-reachability gate into the
+  # blob so a shadowed block is offered as a UMB only if an 8237 DMA cycle reaches
+  # it (fail-open if untrusted). Off by default -> blob byte-identical.
+  DMAD=""; DMAOBJ=""
+  if [ -n "$DMAGATE" ]; then
+    echo "== DMAGATE: adding the 8237 DMA-reachability gate to the CHIP blob =="
+    DMAD="-dDMA_GATE"
+    wcc $CFLAGS -dXMM_TIER=1 -dDMA_GATE -fo=dma_probe.chip.obj dma_probe.c
+    DMAOBJ=",dma_probe.chip.obj"
+  fi
   for c in chipset_umb ck286 ck_shadow ck_io umamap uma_io; do
-    wcc $CFLAGS -dXMM_TIER=1 -fo=$c.chip.obj $c.c
+    wcc $CFLAGS -dXMM_TIER=1 $DMAD -fo=$c.chip.obj $c.c
   done
   nasm -f obj chip_head.asm -o chip_head.obj
-  CHIPOBJS="chip_head.obj,chipset_umb.chip.obj,ck286.chip.obj,ck_shadow.chip.obj,ck_io.chip.obj,umamap.chip.obj,uma_io.chip.obj"
+  CHIPOBJS="chip_head.obj,chipset_umb.chip.obj,ck286.chip.obj,ck_shadow.chip.obj,ck_io.chip.obj,umamap.chip.obj,uma_io.chip.obj${DMAOBJ}"
   link_eng eng_chip.bin  ""             "op map=eng_chip.map" "$CHIPOBJS"
   link_eng eng_chipa.bin "OFFSET=0x800"  ""                   "$CHIPOBJS"
   link_eng eng_chipb.bin "OFFSET=0x1000" ""                   "$CHIPOBJS"

@@ -50,6 +50,14 @@ trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$TDMA"' EXIT
 "$TDMA"
 
 echo
+echo "### DMA-reachability gate in chipset_umb_provision (DMAGATE) test ###"
+TDMAG="$(mktemp -t rampage_dmagate_test.XXXXXX)"
+trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$TDMA" "$TDMAG"' EXIT
+"$CC" -Wall -Wextra -std=c89 -DDMA_GATE -o "$TDMAG" \
+    chipset_umb.c ck286.c ck_shadow.c ck_io.c umamap.c uma_io.c dma_probe.c test_dma_gate.c
+"$TDMAG"
+
+echo
 echo "### chipset-adapter seam test ###"
 "$CC" -Wall -Wextra -std=c89 -o "$T4" \
     mm_provider.c mm_adapt_chipset.c mm_adapt_board.c board.c jit.c ck286.c ck_shadow.c ck_io.c test_chipset.c
