@@ -23,6 +23,14 @@ void          io_write_byte(unsigned int port, unsigned char val) { outp(port, v
 static unsigned char sim_regs[256];   /* 0x22/0x23 index/data register file */
 static unsigned char sim_idx;         /* last index written to 0x22         */
 static unsigned char sim_p92;         /* port 0x92                          */
+/* Configurable index/data port pair so the non-C&T families are host-testable
+ * through the same register file: default 0x22/0x23 (leaves every existing test
+ * unchanged); cksim_set_ports() retargets to 0x22/0x24 (OPTi/SiS/ETEQ Class B) or
+ * 0xEC/0xED (VLSI SCAMP/TOPCAT + SUNTAC Class C). The index port keeps latch
+ * read-back (real NEAT/VLSI behavior). Only the register-file path is retargeted;
+ * the board/Kingston/Headland sims and 0x92/0x64/0x60 keep their fixed ports. */
+static unsigned int  sim_idx_port = 0x22;
+static unsigned int  sim_data_port = 0x23;
 static int           sim_win_lo = 0x00; /* readable data-port window low     */
 static int           sim_win_hi = 0xFF; /* readable data-port window high    */
 static unsigned char sim_kbc_out = 0x01; /* 8042 output port: bit1=A20, bit0=!reset */
@@ -129,8 +137,8 @@ unsigned char io_read_byte(unsigned int port)
         if (off == 0u) return (unsigned char)(sim_hl_mr[sim_hl_mar & 0x3Fu] & 0xFFu); /* mr low */
         return 0xFF;
     }
-    if (port == 0x22) return sim_idx;   /* index latch reads back (real NEAT) */
-    if (port == 0x23) {
+    if (port == sim_idx_port) return sim_idx;   /* index latch reads back (real NEAT/VLSI) */
+    if (port == sim_data_port) {
         if (sim_idx == 0x6Du && !sim_ctn_active)
             return 0xFF;                /* EMS-config reg 0x6D decodes only on a C&T EMS chipset */
         if ((int) sim_idx >= sim_win_lo && (int) sim_idx <= sim_win_hi)
@@ -172,8 +180,8 @@ void io_write_byte(unsigned int port, unsigned char val)
         else if (off == 0u) sim_hl_mr[sim_hl_mar & 0x3Fu] = 0xFF00u | val; /* mr byte (0x1EC) */
         return;
     }
-    if (port == 0x22)      sim_idx = val;
-    else if (port == 0x23) {
+    if (port == sim_idx_port)      sim_idx = val;
+    else if (port == sim_data_port) {
         sim_regs[sim_idx] = val;
         /* C&T 82C631: writing the enable pattern (0xC0) to master-control reg 0xB0 brings
          * up the Kingston-compatible I/O window at the base programmed in reg 0x6D low
@@ -214,7 +222,11 @@ void io_write_byte(unsigned int port, unsigned char val)
     }
 }
 
-void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; sim_bd_active=0; sim_kbd_active=0; sim_ctn_active=0; sim_hl_active=0; }
+void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; sim_bd_active=0; sim_kbd_active=0; sim_ctn_active=0; sim_hl_active=0; sim_idx_port=0x22; sim_data_port=0x23; }
+/* Retarget the simulated index/data register file to a chipset's port pair
+ * (0x22/0x23 default, 0x22/0x24 Class B, 0xEC/0xED Class C). cksim_reset restores
+ * the 0x22/0x23 default. */
+void          cksim_set_ports(unsigned int idx_port, unsigned int data_port) { sim_idx_port = idx_port; sim_data_port = data_port; }
 void          cksim_set_reg(unsigned char reg, unsigned char val) { sim_regs[reg] = val; }
 unsigned char cksim_get_reg(unsigned char reg)              { return sim_regs[reg]; }
 void          cksim_set_p92(unsigned char val)              { sim_p92 = val; }

@@ -119,6 +119,94 @@ int main(void)
     cs = ck286_detect();
     chk("0xAx -> VL82C100", cs == &ops_vlsi_vl82c100);
 
+    /* ===== lifted UMB_DRVR chipsets (ck_shadow.c) ===================== *
+     * Detection + a RW/DISABLED shadow round-trip through the generic engine.
+     * These carry wp_present=0 (WP INFERRED, left untouched), so shadow_get
+     * reports RW whenever a region is enabled - RO is not distinguished. */
+
+    /* ---- Class A (0x22/0x23) ---- */
+    printf("\n[C&T 82C30x /C=04]\n");
+    cksim_reset();
+    cksim_set_reg(0x09, 0x00);          /* bits2,3 clear */
+    cksim_set_reg(0x0D, 0xFF);          /* all C-shadow off at boot (presence gate) */
+    cs = ck286_detect();
+    chk("detected as 82C30x", cs == &ops_ct_82c30x);
+    chk("shadow_set(0,RW)==OK", cs && cs->shadow_set(0, SHADOW_RW) == HAL_OK);
+    chk("region0 enable = 0x0D bit0 cleared (active-low)", (cksim_get_reg(0x0D) & 0x01) == 0);
+    chk("shadow_get(0)==RW", cs->shadow_get(0) == SHADOW_RW);
+    cs->shadow_set(4, SHADOW_RW);
+    chk("region4 -> 0x0E bit0", (cksim_get_reg(0x0E) & 0x01) == 0);
+    cs->shadow_set(0, SHADOW_DISABLED);
+    chk("shadow_get(0)==DISABLED", cs->shadow_get(0) == SHADOW_DISABLED);
+
+    printf("\n[ETEQ 82C491 /C=06]\n");
+    cksim_reset();
+    cksim_set_reg(0x12, 0x0A);          /* bits1,3 set */
+    cs = ck286_detect();
+    chk("detected as ETEQ 82C491", cs == &ops_eteq_82c491);
+    cs->shadow_set(0, SHADOW_RW);
+    chk("region0 -> 0x13 bit0 (active-high)", (cksim_get_reg(0x13) & 0x01) != 0);
+    cs->shadow_set(8, SHADOW_RW);
+    chk("region8 -> 0x14 bit0 (E)", (cksim_get_reg(0x14) & 0x01) != 0);
+    chk("shadow_get(8)==RW", cs->shadow_get(8) == SHADOW_RW);
+
+    printf("\n[SiS 85C401 /C=18]\n");
+    cksim_reset();
+    cksim_set_reg(0x00, 0x01);          /* bits7,6 clear, non-zero */
+    cs = ck286_detect();
+    chk("detected as SiS 85C401", cs == &ops_sis_85c401);
+    cs->shadow_set(2, SHADOW_RW);       /* region2 -> 32K seg 1 -> 0x63 bit1 */
+    chk("region2 -> 0x63 bit1 (per-32K)", (cksim_get_reg(0x63) & 0x02) != 0);
+
+    /* ---- Class B (0x22/0x24) ---- */
+    printf("\n[C&T 82C28x /C=07]\n");
+    cksim_reset(); cksim_set_ports(0x22, 0x24);
+    cksim_set_reg(0x11, 0x00);          /* bit3 clear */
+    cs = ck286_detect();
+    chk("detected as C&T 82C28x", cs == &ops_ct_82c28x);
+    chk("uses data port 0x24", cs && cs->data_port == 0x24);
+    cs->shadow_set(0, SHADOW_RW);
+    chk("region0 -> 0x12 bit0", (cksim_get_reg(0x12) & 0x01) != 0);
+    cs->shadow_set(8, SHADOW_RW);
+    chk("region8 -> 0x13 bit4 (E high nibble)", (cksim_get_reg(0x13) & 0x10) != 0);
+
+    printf("\n[OPTi 82C496 /C=08]\n");
+    cksim_reset(); cksim_set_ports(0x22, 0x24);
+    cksim_set_reg(0x11, 0x08);          /* c07 fails (bit3 set) */
+    cksim_set_reg(0x32, 0x00);          /* c08: bit3 clear */
+    cs = ck286_detect();
+    chk("detected as OPTi 82C496", cs == &ops_opti_82c496);
+    cs->shadow_set(0, SHADOW_RW);
+    chk("region0 -> 0x33 bit0", (cksim_get_reg(0x33) & 0x01) != 0);
+
+    printf("\n[OPTi 82C391 /C=09]\n");
+    cksim_reset(); cksim_set_ports(0x22, 0x24);
+    cksim_set_reg(0x11, 0x08);          /* c07 fail */
+    cksim_set_reg(0x32, 0x08);          /* c08 fail (bit3 set) */
+    cksim_set_reg(0x26, 0x00);          /* c09: bit6 clear */
+    cs = ck286_detect();
+    chk("detected as OPTi 82C391", cs == &ops_opti_82c391);
+    chk("models 8 C/D regions", cs && cs->shadow_regions == 8);
+    cs->shadow_set(3, SHADOW_RW);
+    chk("region3 -> 0x23 bit3", (cksim_get_reg(0x23) & 0x08) != 0);
+
+    printf("\n[SiS 82C382 /C=14]\n");
+    cksim_reset(); cksim_set_ports(0x22, 0x24);
+    cksim_set_reg(0x11, 0x08);          /* c07 fail */
+    cksim_set_reg(0x32, 0x08);          /* c08 fail */
+    cksim_set_reg(0x26, 0x40);          /* c09 fail (bit6 set) */
+    cksim_set_reg(0x15, 0x00);          /* c14: bit6 clear */
+    cs = ck286_detect();
+    chk("detected as SiS 82C382", cs == &ops_sis_82c382);
+    cs->shadow_set(0, SHADOW_RW);
+    chk("region0 -> 0x12 bit0", (cksim_get_reg(0x12) & 0x01) != 0);
+
+    /* empty 0x24 bus -> none of the Class B parts false-match */
+    cksim_reset(); cksim_set_ports(0x22, 0x24);
+    cksim_set_reg(0x11, 0xFF); cksim_set_reg(0x32, 0xFF);
+    cksim_set_reg(0x26, 0xFF); cksim_set_reg(0x15, 0xFF);
+    chk("floating 0x24 bus -> no Class B match", ck286_detect() == 0);
+
     printf("\n-------------------------------\n");
     printf("result: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
