@@ -43,6 +43,13 @@ trap 'rm -f "$T1" "$T2" "$T3" "$T4"' EXIT
 "$T3"
 
 echo
+echo "### DMA-reachability probe (dma_probe) test ###"
+TDMA="$(mktemp -t rampage_dma_test.XXXXXX)"
+trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$TDMA"' EXIT
+"$CC" -Wall -Wextra -std=c89 -o "$TDMA" dma_probe.c test_dma_probe.c
+"$TDMA"
+
+echo
 echo "### chipset-adapter seam test ###"
 "$CC" -Wall -Wextra -std=c89 -o "$T4" \
     mm_provider.c mm_adapt_chipset.c mm_adapt_board.c board.c jit.c ck286.c ck_shadow.c ck_io.c test_chipset.c
