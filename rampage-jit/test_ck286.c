@@ -247,6 +247,35 @@ int main(void)
     cksim_set_reg(0x00, 0x20); cksim_set_reg(0x06, 0x04);  /* EMS mode set */
     chk("SUNTAC in EMS mode -> refused", ck286_detect() == 0);
 
+    /* ---- Class A stragglers: Forex + Zymos (0x22/0x23) ---- */
+    printf("\n[Forex FRX36C300 /C=03]\n");
+    cksim_reset();
+    cksim_set_reg(0x09, 0xC0);          /* b7,b6=1 b5=0 -> &0xE0==0xC0 */
+    cs = ck286_detect();
+    chk("detected as Forex", cs == &ops_forex_frx36c300);
+    cs->shadow_set(0, SHADOW_RW);
+    chk("region0 -> 0x0B bit0 (32K seg0)", (cksim_get_reg(0x0B) & 0x01) != 0);
+    chk("global ROM open reg09 |= 0x30", (cksim_get_reg(0x09) & 0x30) == 0x30);
+    cs->shadow_set(2, SHADOW_RW);
+    chk("region2 -> 0x0B bit1 (32K seg1)", (cksim_get_reg(0x0B) & 0x02) != 0);
+    cs->shadow_set(12, SHADOW_RW);
+    chk("region12 (F) -> 0x0B bit6 (64K)", (cksim_get_reg(0x0B) & 0x40) != 0);
+    chk("shadow_get(0)==RW", cs->shadow_get(0) == SHADOW_RW);
+
+    printf("\n[Zymos e88C311 /C=11]\n");
+    cksim_reset();
+    cksim_set_reg(0x46, 0x04);          /* nibble 4 (valid), non-zero */
+    cs = ck286_detect();
+    chk("detected as Zymos", cs == &ops_zymos_e88c311);
+    cs->shadow_set(0, SHADOW_RW);
+    chk("region0 -> 0x42 field0 map", (cksim_get_reg(0x42) & 0x03) == 0x01);
+    chk("config re-locked (reg 0x10 == 1)", cksim_get_reg(0x10) == 0x01);
+    chk("shadow_get(0)==RW", cs->shadow_get(0) == SHADOW_RW);
+
+    /* full empty-bus sweep: nothing (Forex/Zymos included) false-matches */
+    cksim_reset();
+    chk("empty 0x22/0x23 bus -> no chipset (incl Forex/Zymos)", ck286_detect() == 0);
+
     printf("\n-------------------------------\n");
     printf("result: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

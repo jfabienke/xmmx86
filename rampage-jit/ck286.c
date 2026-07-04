@@ -512,6 +512,7 @@ static const chipset_ops_t *ck286_table[] = {
      * structural-only detectors (OPTi/SiS) last so they can't pre-empt a specific
      * match. All VERIFY-gated + CHIP-opt-in. */
     &ops_ct_82c30x,      /* /C=04 reg09 bits2,3=0 && reg0D=0xFF (strong) */
+    &ops_forex_frx36c300,/* /C=03 reg09 & 0xE0 == 0xC0                   */
     &ops_eteq_82c491,    /* /C=06 reg12 & 0x0A == 0x0A                   */
     &ops_ct_82c28x,      /* /C=07 reg11 bit3=0 (0x22/0x24)              */
     &ops_sis_85c401,     /* /C=18 reg00 bits7,6=0                        */
@@ -523,6 +524,9 @@ static const chipset_ops_t *ck286_table[] = {
     &ops_vlsi_scamp,     /* /C=12 reg0 & 0xF8 == 0xD0                   */
     &ops_vlsi_topcat,    /* /C=13 reg0 & 0xEC == 0xE0                   */
     &ops_suntac_st62c24x,/* /C=15 reg0 == 0x12|0x20 && reg6 bits1,2=0   */
+    /* Zymos last on 0x22/0x23: weakest signature (reg46 nibble), so it can't
+     * pre-empt any of the specific detectors above. */
+    &ops_zymos_e88c311,  /* /C=11 reg46 nibble not in {0,1,2,3,5,0xF}   */
     0
 };
 

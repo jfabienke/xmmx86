@@ -101,6 +101,8 @@ extern const chipset_ops_t ops_sis_82c382;     /* /C=14 SiS 82C382  (B) */
 extern const chipset_ops_t ops_vlsi_scamp;     /* /C=12 VLSI SCAMP  (C) */
 extern const chipset_ops_t ops_vlsi_topcat;    /* /C=13 VLSI TOPCAT (C) */
 extern const chipset_ops_t ops_suntac_st62c24x;/* /C=15 SUNTAC      (C) */
+extern const chipset_ops_t ops_forex_frx36c300;/* /C=03 Forex       (A) */
+extern const chipset_ops_t ops_zymos_e88c311;  /* /C=11 Zymos/ELT   (A) */
 
 /* Walk the 286 chipset table; return the first whose probe() matches, or NULL. */
 const chipset_ops_t *ck286_detect(void);
