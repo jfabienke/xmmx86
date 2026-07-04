@@ -69,6 +69,16 @@ int main(void)
     chk("fail-open: D000 kept (0x4B bit4 set)", (cksim_get_reg(0x4B) & 0x10) != 0);
     chk("fail-open: full count restored", n == base_n);
 
+    /* --- D000 shadow is aliased / partial-decode: full-16K verify rejects it --- */
+    printf("\n[D000 aliased shadow: full-fill verify rejects it]\n");
+    scat_machine();
+    dma_sim_reset();                              /* DMA is fine here */
+    umasim_set_verify_fail(0xD000);               /* but the 16K verify fails */
+    n = chipset_umb_provision(0, 0);
+    chk("D000 verify-failed -> shadow REVERTED (bit4 clear)", (cksim_get_reg(0x4B) & 0x10) == 0);
+    chk("C400 neighbour kept (bit1 set)",         (cksim_get_reg(0x4B) & 0x02) != 0);
+    chk("count one less (aliased block dropped)", n == base_n - 1);
+
     printf("----------------------------------------------------------\n");
     printf("result: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

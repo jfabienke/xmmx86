@@ -89,8 +89,9 @@ unsigned int chipset_umb_provision(unsigned int excl_seg, unsigned int excl_para
         if (region >= (int)cs->shadow_regions) continue;
         if (cs->shadow_set(region, SHADOW_RW) != HAL_OK) continue;
 #ifdef DMA_GATE
-        if (!dma_block_reachable(seg)) {                 /* CPU-writable but DMA-dark */
-            cs->shadow_set(region, SHADOW_DISABLED);     /* revert so uma_find drops it */
+        if (!uma_verify_block(seg) ||                    /* aliased/partial-decode shadow */
+            !dma_block_reachable(seg)) {                 /* or CPU-writable but DMA-dark  */
+            cs->shadow_set(region, SHADOW_DISABLED);     /* revert so uma_find drops it   */
             continue;
         }
 #endif

@@ -438,7 +438,16 @@ static int packed2_get(const packed2_desc_t *p, int region)
 
 /* C0000 = field 4 on SCAMP (A/B occupy the first 4 32K fields), field 8 on TOPCAT
  * (16K-uniform, A/B = 8 fields). Both restricted to the CONFIRMED 16K C/D window
- * (8 regions C0000-DFFFF); E/F is 32K and excluded [INFERRED base, VERIFY-gated]. */
+ * (8 regions C0000-DFFFF); E/F is 32K and excluded [INFERRED base, VERIFY-gated].
+ *
+ * TOPCAT 'A'-revision DMA restriction (UMB_DRVR /C=13, disasm ~0x281b/0x2a19):
+ * the reference lets ONLY 'A'-revision VL82C32x parts (reg 0x00 high nibble >= 0xF0
+ * or bit1 set) additionally shadow A0000-BFFFF and the F0000-F7FFF boot page; the
+ * non-'A' silicon is barred from those regions to avoid a DMA limitation there.
+ * Our C/D-only window is STRICTER than that gate on every revision -- we never
+ * offer A/B/F to any TOPCAT part -- so the non-'A' DMA restriction is enforced by
+ * construction, and the eventual DMA-reachability gate (dma_probe.c) is a second
+ * net for the C/D window itself. No revision check is needed while we stay C/D. */
 static const packed2_desc_t d_scamp  = { 0xEC, 0xED, 0x0E, 4 };
 static const packed2_desc_t d_topcat = { 0xEC, 0xED, 0x0F, 8 };
 

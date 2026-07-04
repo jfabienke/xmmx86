@@ -43,10 +43,36 @@ int uma_probe_writable(unsigned int seg)
     return (rd == probe) ? 1 : 0;
 }
 
+#ifdef DMA_GATE
+/* Thorough destructive verify (see umamap.h): write i^0x5A5A to every word of the
+ * 16K block, then read all 8192 back. An alias (two offsets -> one cell) makes a
+ * later write clobber an earlier word, so its read-back mismatches; partial
+ * address decode aliases the same way; ROM / open bus never reads back the
+ * pattern. Reading all 8192 distinct values also defeats any single-word float
+ * echo. Empty candidate blocks only -- it destroys the contents. */
+int uma_verify_block(unsigned int seg)
+{
+    volatile unsigned int  far *w     = (volatile unsigned int  far *)MK_FP(seg, 0);
+    volatile unsigned char far *guard = (volatile unsigned char far *)MK_FP(0x0040, 0);
+    unsigned int i;
+    for (i = 0; i < 0x2000u; i++) w[i] = (unsigned int)(i ^ 0x5A5Au);
+    (void)*guard;
+    for (i = 0; i < 0x2000u; i++)
+        if (w[i] != (unsigned int)(i ^ 0x5A5Au)) return 0;
+    return 1;
+}
+#endif
+
 #else /* ---- host simulation ---- */
 
 static unsigned char sim[0x60000];          /* 0xA0000 .. 0xFFFFF */
 static unsigned char sim_wr[UMA_BLOCKS];    /* per-16K writable flag */
+#ifdef DMA_GATE
+/* Models the POST-shadow thorough verify independently of sim_wr (which the
+ * scan classifier reads pre-shadow): a shadowed candidate verifies OK by default;
+ * a test marks a block failing to model aliased / partial-decode / RO shadow. */
+static unsigned char sim_vfail[UMA_BLOCKS];
+#endif
 
 static unsigned long lin(unsigned int seg, unsigned int off)
 {
@@ -70,7 +96,25 @@ void umasim_reset(void)
     unsigned long i;
     for (i = 0; i < 0x60000UL; i++) sim[i] = 0xFF;   /* empty = open bus */
     for (i = 0; i < UMA_BLOCKS; i++) sim_wr[i] = 0;
+#ifdef DMA_GATE
+    for (i = 0; i < UMA_BLOCKS; i++) sim_vfail[i] = 0;
+#endif
 }
+
+#ifdef DMA_GATE
+/* host model of the thorough verify: a shadowed block passes unless flagged */
+int uma_verify_block(unsigned int seg)
+{
+    int idx = (int)((seg - UMA_FIRST_SEG) / UMA_BLOCK_PARA);
+    if (idx < 0 || idx >= UMA_BLOCKS) return 0;
+    return sim_vfail[idx] ? 0 : 1;
+}
+void umasim_set_verify_fail(unsigned int seg)   /* aliased / partial-decode / RO shadow */
+{
+    int idx = (int)((seg - UMA_FIRST_SEG) / UMA_BLOCK_PARA);
+    if (idx >= 0 && idx < UMA_BLOCKS) sim_vfail[idx] = 1;
+}
+#endif
 
 void umasim_set_ram(unsigned int seg, int blocks)
 {
