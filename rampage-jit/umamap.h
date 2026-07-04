@@ -52,11 +52,21 @@ const char  *uma_class_name(uma_class_t c); /* short label for reports      */
 unsigned char uma_read(unsigned int seg, unsigned int off);
 int           uma_probe_writable(unsigned int seg);   /* 1 = writable RAM block */
 
+#ifdef DMA_GATE
+/* Thorough DESTRUCTIVE 16K test (UMB_DRVR 0x1036): address-pattern fill + full
+ * read-back -> rejects aliased / partially-decoded shadow a single-word probe
+ * accepts. Empty candidate blocks only. 1 = fully writable + uniquely decoded. */
+int uma_verify_block(unsigned int seg);
+#endif
+
 #if !defined(__WATCOMC__)
 /*--- host UMA simulation hooks ---*/
 void umasim_reset(void);                                   /* all blocks empty (0xFF) */
 void umasim_set_ram(unsigned int seg, int blocks);         /* writable RAM            */
 void umasim_set_rom(unsigned int seg, unsigned int kb);    /* valid 55AA ROM image    */
+#ifdef DMA_GATE
+void umasim_set_verify_fail(unsigned int seg);             /* aliased/partial/RO shadow */
+#endif
 #endif
 
 #endif /* UMAMAP_H */
