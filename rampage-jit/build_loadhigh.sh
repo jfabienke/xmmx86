@@ -221,11 +221,11 @@ fi
 CHIP_STUB=""
 if [ -n "$CHIP" ]; then
   echo "== CHIP: building the chipset shadow-RAM UMB blob =="
-  for c in chipset_umb ck286 ck_io umamap uma_io; do
+  for c in chipset_umb ck286 ck_shadow ck_io umamap uma_io; do
     wcc $CFLAGS -dXMM_TIER=1 -fo=$c.chip.obj $c.c
   done
   nasm -f obj chip_head.asm -o chip_head.obj
-  CHIPOBJS="chip_head.obj,chipset_umb.chip.obj,ck286.chip.obj,ck_io.chip.obj,umamap.chip.obj,uma_io.chip.obj"
+  CHIPOBJS="chip_head.obj,chipset_umb.chip.obj,ck286.chip.obj,ck_shadow.chip.obj,ck_io.chip.obj,umamap.chip.obj,uma_io.chip.obj"
   link_eng eng_chip.bin  ""             "op map=eng_chip.map" "$CHIPOBJS"
   link_eng eng_chipa.bin "OFFSET=0x800"  ""                   "$CHIPOBJS"
   link_eng eng_chipb.bin "OFFSET=0x1000" ""                   "$CHIPOBJS"

@@ -500,6 +500,7 @@ const chipset_ops_t ops_vlsi_vl82c311 = {
  *============================================================================*/
 
 static const chipset_ops_t *ck286_table[] = {
+    /* strong, specific signatures first (existing 286 chipsets) */
     &ops_ct_neat,
     &ops_ct_scat,
     &ops_headland_ht12,
@@ -507,6 +508,16 @@ static const chipset_ops_t *ck286_table[] = {
     &ops_vlsi_vl82c100,
     &ops_headland_ht102,
     &ops_headland_ht101,
+    /* lifted UMB_DRVR chipsets (ck_shadow.c); strongest signatures earliest, the
+     * structural-only detectors (OPTi/SiS) last so they can't pre-empt a specific
+     * match. All VERIFY-gated + CHIP-opt-in. */
+    &ops_ct_82c30x,      /* /C=04 reg09 bits2,3=0 && reg0D=0xFF (strong) */
+    &ops_eteq_82c491,    /* /C=06 reg12 & 0x0A == 0x0A                   */
+    &ops_ct_82c28x,      /* /C=07 reg11 bit3=0 (0x22/0x24)              */
+    &ops_sis_85c401,     /* /C=18 reg00 bits7,6=0                        */
+    &ops_opti_82c496,    /* /C=08 reg32 bit3=0 (structural)             */
+    &ops_opti_82c391,    /* /C=09 reg26 bit6=0 (structural)             */
+    &ops_sis_82c382,     /* /C=14 reg15 bit6=0 (structural, weakest)    */
     0
 };
 

@@ -39,20 +39,20 @@ echo "### lifted 286 chipset test ###"
 T3="$(mktemp -t rampage_ck286_test.XXXXXX)"
 T4="$(mktemp -t rampage_chipset_test.XXXXXX)"
 trap 'rm -f "$T1" "$T2" "$T3" "$T4"' EXIT
-"$CC" -Wall -Wextra -std=c89 -o "$T3" ck_io.c ck286.c test_ck286.c
+"$CC" -Wall -Wextra -std=c89 -o "$T3" ck_io.c ck286.c ck_shadow.c test_ck286.c
 "$T3"
 
 echo
 echo "### chipset-adapter seam test ###"
 "$CC" -Wall -Wextra -std=c89 -o "$T4" \
-    mm_provider.c mm_adapt_chipset.c mm_adapt_board.c board.c jit.c ck286.c ck_io.c test_chipset.c
+    mm_provider.c mm_adapt_chipset.c mm_adapt_board.c board.c jit.c ck286.c ck_shadow.c ck_io.c test_chipset.c
 "$T4"
 
 echo
 echo "### INIT arbitration (mm_arbitrate) test ###"
 TPLAN="$(mktemp -t rampage_mmplan_test.XXXXXX)"
 "$CC" -Wall -Wextra -std=c89 -o "$TPLAN" \
-    mm_provider.c mm_plan.c mm_adapt_chipset.c mm_adapt_board.c board.c jit.c ck286.c ck_io.c test_mm_plan.c
+    mm_provider.c mm_plan.c mm_adapt_chipset.c mm_adapt_board.c board.c jit.c ck286.c ck_shadow.c ck_io.c test_mm_plan.c
 "$TPLAN"
 rm -f "$TPLAN"
 
@@ -61,14 +61,14 @@ echo "### UMA scanner test ###"
 T5="$(mktemp -t rampage_umamap_test.XXXXXX)"
 trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5"' EXIT
 "$CC" -Wall -Wextra -std=c89 -o "$T5" \
-    umamap.c uma_io.c mm_provider.c mm_adapt_chipset.c ck286.c ck_io.c test_umamap.c
+    umamap.c uma_io.c mm_provider.c mm_adapt_chipset.c ck286.c ck_shadow.c ck_io.c test_umamap.c
 "$T5"
 
 echo
 echo "### chipset UMB provisioner (chipset_umb_provision) test ###"
 TCUMB="$(mktemp -t rampage_chipumb_test.XXXXXX)"
 "$CC" -Wall -Wextra -std=c89 -o "$TCUMB" \
-    chipset_umb.c umamap.c uma_io.c ck286.c ck_io.c test_chipset_umb.c
+    chipset_umb.c umamap.c uma_io.c ck286.c ck_shadow.c ck_io.c test_chipset_umb.c
 "$TCUMB"
 rm -f "$TCUMB"
 
