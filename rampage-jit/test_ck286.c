@@ -207,6 +207,46 @@ int main(void)
     cksim_set_reg(0x26, 0xFF); cksim_set_reg(0x15, 0xFF);
     chk("floating 0x24 bus -> no Class B match", ck286_detect() == 0);
 
+    /* ---- Class C (0xEC/0xED): VLSI SCAMP/TOPCAT + SUNTAC ---- */
+    printf("\n[VLSI SCAMP /C=12]\n");
+    cksim_reset(); cksim_set_ports(0xEC, 0xED);
+    cksim_set_reg(0x00, 0xD0);          /* reg0 & 0xF8 == 0xD0 */
+    cs = ck286_detect();
+    chk("detected as VLSI SCAMP", cs == &ops_vlsi_scamp);
+    chk("uses ports 0xEC/0xED", cs && cs->index_port == 0xEC && cs->data_port == 0xED);
+    cs->shadow_set(0, SHADOW_RW);
+    chk("region0 -> 0x0E field0 = map (0x01)", (cksim_get_reg(0x0E) & 0x03) == 0x01);
+    chk("shadow_get(0)==RW", cs->shadow_get(0) == SHADOW_RW);
+    cs->shadow_set(0, SHADOW_RO);
+    chk("RO -> 0x0E field0 = map+WP (0x03)", (cksim_get_reg(0x0E) & 0x03) == 0x03);
+    chk("shadow_get(0)==RO", cs->shadow_get(0) == SHADOW_RO);
+    cs->shadow_set(4, SHADOW_RW);
+    chk("region4 -> reg 0x0F field0", (cksim_get_reg(0x0F) & 0x03) == 0x01);
+    cs->shadow_set(0, SHADOW_DISABLED);
+    chk("shadow_get(0)==DISABLED", cs->shadow_get(0) == SHADOW_DISABLED);
+
+    printf("\n[VLSI TOPCAT /C=13]\n");
+    cksim_reset(); cksim_set_ports(0xEC, 0xED);
+    cksim_set_reg(0x00, 0xE0);          /* reg0 & 0xEC == 0xE0 (not SCAMP) */
+    cs = ck286_detect();
+    chk("detected as VLSI TOPCAT", cs == &ops_vlsi_topcat);
+    cs->shadow_set(0, SHADOW_RW);
+    chk("region0 -> base reg 0x0F", (cksim_get_reg(0x0F) & 0x03) == 0x01);
+
+    printf("\n[SUNTAC ST62C24x /C=15]\n");
+    cksim_reset(); cksim_set_ports(0xEC, 0xED);
+    cksim_set_reg(0x00, 0x12);          /* ST62C241 ID */
+    cksim_set_reg(0x06, 0x00);          /* not EMS mode */
+    cs = ck286_detect();
+    chk("detected as SUNTAC", cs == &ops_suntac_st62c24x);
+    cs->shadow_set(0, SHADOW_RW);
+    chk("master enable reg 0x06 bit0", (cksim_get_reg(0x06) & 0x01) != 0);
+    chk("RW -> 0x0A bit0 clear (writable)", (cksim_get_reg(0x0A) & 0x01) == 0);
+    chk("shadow_get(0)==RW", cs->shadow_get(0) == SHADOW_RW);
+    cksim_reset(); cksim_set_ports(0xEC, 0xED);
+    cksim_set_reg(0x00, 0x20); cksim_set_reg(0x06, 0x04);  /* EMS mode set */
+    chk("SUNTAC in EMS mode -> refused", ck286_detect() == 0);
+
     printf("\n-------------------------------\n");
     printf("result: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
