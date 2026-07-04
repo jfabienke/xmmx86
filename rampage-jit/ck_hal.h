@@ -98,6 +98,9 @@ extern const chipset_ops_t ops_ct_82c28x;      /* /C=07 C&T 82C28x  (B) */
 extern const chipset_ops_t ops_opti_82c496;    /* /C=08 OPTi 82C496 (B) */
 extern const chipset_ops_t ops_opti_82c391;    /* /C=09 OPTi 82C391 (B) */
 extern const chipset_ops_t ops_sis_82c382;     /* /C=14 SiS 82C382  (B) */
+extern const chipset_ops_t ops_vlsi_scamp;     /* /C=12 VLSI SCAMP  (C) */
+extern const chipset_ops_t ops_vlsi_topcat;    /* /C=13 VLSI TOPCAT (C) */
+extern const chipset_ops_t ops_suntac_st62c24x;/* /C=15 SUNTAC      (C) */
 
 /* Walk the 286 chipset table; return the first whose probe() matches, or NULL. */
 const chipset_ops_t *ck286_detect(void);

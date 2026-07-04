@@ -518,6 +518,11 @@ static const chipset_ops_t *ck286_table[] = {
     &ops_opti_82c496,    /* /C=08 reg32 bit3=0 (structural)             */
     &ops_opti_82c391,    /* /C=09 reg26 bit6=0 (structural)             */
     &ops_sis_82c382,     /* /C=14 reg15 bit6=0 (structural, weakest)    */
+    /* Class C: 0xEC/0xED (VLSI SCAMP/TOPCAT + SUNTAC) - own port, strong reg0
+     * signatures; can't collide with the 0x22/0x2x probes above. */
+    &ops_vlsi_scamp,     /* /C=12 reg0 & 0xF8 == 0xD0                   */
+    &ops_vlsi_topcat,    /* /C=13 reg0 & 0xEC == 0xE0                   */
+    &ops_suntac_st62c24x,/* /C=15 reg0 == 0x12|0x20 && reg6 bits1,2=0   */
     0
 };
 

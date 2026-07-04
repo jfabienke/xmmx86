@@ -378,3 +378,157 @@ const chipset_ops_t ops_sis_82c382 = {
     32, 0x00, reg_read_2224, reg_write_2224,
     0, 0x22, 0x24
 };
+
+/*============================================================================
+ * Class C: 0xEC index / 0xED data  (VLSI SCAMP/TOPCAT + SUNTAC)
+ *
+ * The highest-value new family - three 286/386SX-class chipsets behind one new
+ * port pair, split by a reg-0 signature. Detection is CONFIRMED and strong. The
+ * shadow ENCODINGS are heavily INFERRED (SCAMP/TOPCAT pack 2 bits/segment; the
+ * real driver also drives an out-of-band global-WP toggle via out 0xFB/0xF9 that
+ * we do NOT touch), so provisioning here is best-effort and VERIFY-gated: if the
+ * guessed map is wrong it yields 0 UMBs, never corruption. reg_read/write via a
+ * dedicated 0xEC/0xED helper.
+ *============================================================================*/
+
+static int reg_read_ecED(int reg)
+{
+    if (reg < 0 || reg > 0xFF) return -1;
+    return legacy_read_reg(0xEC, 0xED, (unsigned char)reg);
+}
+static int reg_write_ecED(int reg, int val)
+{
+    if (reg < 0 || reg > 0xFF || val < 0 || val > 0xFF) return HAL_ERR_PARAM;
+    legacy_write_reg(0xEC, 0xED, (unsigned char)reg, (unsigned char)val);
+    return HAL_OK;
+}
+
+/*--- VLSI SCAMP (/C=12) + TOPCAT (/C=13): 2-bit-per-16K packed shadow map -----
+ * regions 0-3 live in base_reg (2 bits each: bit(2k)=map, bit(2k+1)=WP INFERRED),
+ * regions 4-7 in base_reg+1, ... A shadowed R/W region = map set, WP clear; RO =
+ * both set; disabled = both clear. SCAMP base 0x0E, TOPCAT base 0x0F. The global
+ * 0xFB/0xF9 WP arm/release burst gesture is skipped (VERIFY-gated best-effort).  */
+typedef struct { unsigned int idx, data; unsigned char base_reg; } packed2_desc_t;
+
+static int packed2_set(const packed2_desc_t *p, int region, int mode)
+{
+    unsigned char reg = (unsigned char)(p->base_reg + (region >> 2));
+    int sh = (region & 3) * 2;                 /* field: bit sh=map, sh+1=WP */
+    unsigned char v = legacy_read_reg(p->idx, p->data, reg);
+    v &= (unsigned char)~(3u << sh);
+    if (mode == SHADOW_RW)      v |= (unsigned char)(1u << sh);          /* map, no WP */
+    else if (mode == SHADOW_RO) v |= (unsigned char)(3u << sh);          /* map + WP  */
+    else if (mode != SHADOW_DISABLED) return HAL_ERR_PARAM;
+    legacy_write_reg(p->idx, p->data, reg, v);
+    return HAL_OK;
+}
+static int packed2_get(const packed2_desc_t *p, int region)
+{
+    unsigned char reg = (unsigned char)(p->base_reg + (region >> 2));
+    int sh = (region & 3) * 2;
+    unsigned char v = legacy_read_reg(p->idx, p->data, reg);
+    if (!((v >> sh) & 1)) return SHADOW_DISABLED;          /* map bit clear */
+    return ((v >> (sh + 1)) & 1) ? SHADOW_RO : SHADOW_RW;  /* WP bit */
+}
+
+static const packed2_desc_t d_scamp  = { 0xEC, 0xED, 0x0E };
+static const packed2_desc_t d_topcat = { 0xEC, 0xED, 0x0F };
+
+static int c12_probe(void)
+{
+    unsigned char r0 = legacy_read_reg(0xEC, 0xED, 0x00);
+    if (r0 == 0xFF) return 0;
+    return ((r0 & 0xF8) == 0xD0) ? 1 : 0;      /* SCAMP signature */
+}
+static int c12_shadow_set(int r, int m) { return packed2_set(&d_scamp, r, m); }
+static int c12_shadow_get(int r)        { return packed2_get(&d_scamp, r); }
+
+const chipset_ops_t ops_vlsi_scamp = {
+    "VLSI SCAMP (VL82C31x)", "VLSI", "B", 64,
+    c12_probe,
+    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
+    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
+    16, c12_shadow_get, c12_shadow_set,       /* 16 x 16K A0000-FFFFF */
+    generic_port92_a20_get, generic_port92_a20_set,
+    32, 0x00, reg_read_ecED, reg_write_ecED,
+    0, 0xEC, 0xED
+};
+
+static int c13_probe(void)
+{
+    unsigned char r0 = legacy_read_reg(0xEC, 0xED, 0x00);
+    if (r0 == 0xFF) return 0;
+    return ((r0 & 0xEC) == 0xE0) ? 1 : 0;      /* TOPCAT signature (distinct from SCAMP) */
+}
+static int c13_shadow_set(int r, int m) { return packed2_set(&d_topcat, r, m); }
+static int c13_shadow_get(int r)        { return packed2_get(&d_topcat, r); }
+
+const chipset_ops_t ops_vlsi_topcat = {
+    "VLSI TOPCAT (VL82C32x)", "VLSI", "B", 62,
+    c13_probe,
+    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
+    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
+    16, c13_shadow_get, c13_shadow_set,
+    generic_port92_a20_get, generic_port92_a20_set,
+    32, 0x00, reg_read_ecED, reg_write_ecED,
+    0, 0xEC, 0xED
+};
+
+/*--- SUNTAC ST62C241/251 (/C=15) -------------------------------------------
+ * Detect: reg0 == 0x12 (241) or 0x20 (251), AND reg 0x06 bits1,2 clear (chip in
+ * extended-memory mode, not EMS - the handler refuses EMS mode). Master shadow
+ * enable = reg 0x06 bit0. Per-16K write-protect map: reg 0x0a (C0000-CFFFF,
+ * r0-3) / 0x0b (D0000-DFFFF, r4-7); a CLEAR protect bit = R/W. The full page-map
+ * (regs 0x10-0x17, 0x30/0x38 seed) is NOT reprogrammed here - INFERRED and
+ * VERIFY-gated; we set the master bit + clear/set the protect bit. 8 regions
+ * C0000-DFFFF (E/F need the remap-teardown path we don't model).               */
+static int c15_probe(void)
+{
+    unsigned char r0 = legacy_read_reg(0xEC, 0xED, 0x00);
+    unsigned char r6;
+    if (r0 != 0x12 && r0 != 0x20) return 0;
+    r6 = legacy_read_reg(0xEC, 0xED, 0x06);
+    return (r6 & 0x06) ? 0 : 1;                /* refuse EMS/expanded mode */
+}
+static int c15_shadow_set(int region, int mode)
+{
+    unsigned char wp_reg, v;
+    int wp_bit;
+    if (region < 0 || region >= 8) return HAL_ERR_PARAM;
+    if (mode != SHADOW_DISABLED && mode != SHADOW_RO && mode != SHADOW_RW)
+        return HAL_ERR_PARAM;
+    wp_reg = (region < 4) ? 0x0A : 0x0B;
+    wp_bit = region & 3;
+    /* master enable (reg 0x06 bit0) */
+    v = legacy_read_reg(0xEC, 0xED, 0x06);
+    if (mode == SHADOW_DISABLED) { /* leave master as-is (other regions) */ }
+    else v |= 0x01;
+    legacy_write_reg(0xEC, 0xED, 0x06, v);
+    /* write-protect map: SET protect bit for RO/disabled, CLEAR for RW */
+    v = legacy_read_reg(0xEC, 0xED, wp_reg);
+    if (mode == SHADOW_RW) v &= (unsigned char)~(1u << wp_bit);
+    else                   v |= (unsigned char)(1u << wp_bit);
+    legacy_write_reg(0xEC, 0xED, wp_reg, v);
+    return HAL_OK;
+}
+static int c15_shadow_get(int region)
+{
+    unsigned char v;
+    int wp_bit;
+    if (region < 0 || region >= 8) return HAL_ERR_PARAM;
+    if (!(legacy_read_reg(0xEC, 0xED, 0x06) & 0x01)) return SHADOW_DISABLED;
+    v = legacy_read_reg(0xEC, 0xED, (region < 4) ? 0x0A : 0x0B);
+    wp_bit = region & 3;
+    return ((v >> wp_bit) & 1) ? SHADOW_RO : SHADOW_RW;
+}
+
+const chipset_ops_t ops_suntac_st62c24x = {
+    "SUNTAC ST62C24x", "SUNTAC", "B", 60,
+    c15_probe,
+    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
+    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
+    8, c15_shadow_get, c15_shadow_set,
+    generic_port92_a20_get, generic_port92_a20_set,
+    32, 0x00, reg_read_ecED, reg_write_ecED,
+    0, 0xEC, 0xED
+};
