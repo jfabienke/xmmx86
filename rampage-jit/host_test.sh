@@ -58,6 +58,14 @@ trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$TDMA" "$TDMAG"' EXIT
 "$TDMAG"
 
 echo
+echo "### DMA fast-path gate (dma_selftest) test ###"
+TDMAS="$(mktemp -t rampage_dmaselftest.XXXXXX)"
+trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$TDMA" "$TDMAG" "$TDMAS"' EXIT
+"$CC" -Wall -Wextra -std=c89 -o "$TDMAS" \
+    gxfer.c xmem.c dma_alloc.c dma_selftest.c test_dma_selftest.c
+"$TDMAS"
+
+echo
 echo "### chipset-adapter seam test ###"
 "$CC" -Wall -Wextra -std=c89 -o "$T4" \
     mm_provider.c mm_adapt_chipset.c mm_adapt_board.c board.c jit.c ck286.c ck_shadow.c ck_io.c test_chipset.c

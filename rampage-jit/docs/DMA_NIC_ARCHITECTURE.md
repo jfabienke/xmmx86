@@ -1,6 +1,6 @@
 # DMA-safe extended memory for ISA bus-master NICs on the 286
 
-_Last updated: 2026-06-20 00:01 CEST_
+_Last updated: 2026-07-04 16:10 CEST_
 
 The contract between the **XMMx86 memory manager** and a co-designed **ISA
 bus-master NIC driver** for a zero-copy-ish 286 network fast path: the NIC DMAs
@@ -10,9 +10,34 @@ addresses < 16 MB), and the CPU reaches those buffers from real mode through
 bounce buffers on the fast path.
 
 The frozen ABI is in [`../dma.h`](../dma.h). This document is the rationale,
-the hardware constraints, and the validation plan. **Status: contract frozen;
-implementation deferred** until the extended-memory pool (sizing → EMB
-allocator) exists to carve from.
+the hardware constraints, and the validation plan.
+
+## Status (2026-07-04): manager side implemented + host-green; NIC side + device-validation pending
+
+The extended-memory pool the earlier "deferred" note waited on now exists (Phase 4),
+so the **memory-manager half of the contract is built and host-tested**:
+
+| Piece | State |
+|---|---|
+| `dma.h` frozen ABI + `DMA_ST_*` selftest codes | ✅ |
+| `dma_alloc.c` — `dma_pool_init` / `dma_alloc` / `dma_free` / constraint enforcement / `dma_sync_*` | ✅ **19 host checks** |
+| `xmem.c` — `xmem_*` / `xpkt_*` LOADALL primitives over the shared Phase-4 `g_xfer` mover | ✅ **5 host checks** |
+| `dma_selftest.c` — MM/CPU-side fast-path gate (pool / A20 / LOADALL round-trip / constraints) | ✅ **4 host checks** |
+| **XDMABUF out-of-band reservation wired into INIT** (`xms_core.c`, before `xms_emb_init`) | ✅ **opt-in `DMANIC=1`** |
+
+The reservation carves `DMA_NIC_RESERVE_KB` (default 128) off the **top** of the
+extended pool before publishing XMS free, then hands the remainder to the EMB pool
+— exactly the keystone below. It is **build-gated (`DMANIC=1`, off by default)** so
+the shipping resident stays byte-identical (21400 B); a `DMANIC=1` build links the
+DMA objects into tiers 1/2 (≈26 KB `.SYS`). `dma_selftest` is **not** auto-run at
+INIT (LOADALL during CONFIG.SYS hangs the boot context — same reason the Move
+self-test is deferred to first use); the NIC fast path calls it at runtime.
+
+**Still open:** (a) the co-designed **NIC driver** (3C515 / PCnet-ISA) — the other
+end — is unwritten; (b) **device-side validation** (a real bus master writing the
+pool) is the hard gate — 86Box has no true ISA bus-master NIC model and models DMA
+device-driven, so it needs real hardware or a synthetic bus-master device. `dma_selftest`
+deliberately does **not** claim to cover this (gate #4); it proves only the MM/CPU side.
 
 ---
 
@@ -208,15 +233,18 @@ correctly and not the other:
   device half needs real hardware or a synthetic bus-master test device.
 
 **Mandatory self-test gate** (`dma_selftest`, fast path enabled only if all
-pass):
+pass). Implementation status (`dma_selftest.c`, host-tested):
 
-1. A20 enabled and non-wrapping.
-2. LOADALL works on this CPU/emulator (and CPU is a 286, not 386+).
-3. Synthetic DS/ES bases can access the XDMABUF pool.
-4. NIC bus mastering can write/read the XDMABUF pool.
-5. No aliasing below 1 MB.
-6. Boundary/alignment constraints honored.
-7. Interrupt-disabled LOADALL copy windows are bounded.
+1. A20 enabled and non-wrapping. — ✅ `DMA_ST_A20` (via `xms_a20_query`).
+2. LOADALL works on this CPU/emulator (and CPU is a 286, not 386+). — ✅ covered by the
+   pool round-trip (rides `g_xfer`, which selects LOADALL vs unreal by CPU).
+3. Synthetic DS/ES bases can access the XDMABUF pool. — ✅ `DMA_ST_ROUNDTRIP`.
+4. NIC bus mastering can write/read the XDMABUF pool. — ⛔ **not covered by `dma_selftest`**
+   (needs the device; the NIC driver's own probe, real-hardware-gated).
+5. No aliasing below 1 MB. — ✅ folded into gate 1 (A20 held) + the distinct-signature round-trip.
+6. Boundary/alignment constraints honored. — ✅ `DMA_ST_CONSTRAINT`.
+7. Interrupt-disabled LOADALL copy windows are bounded. — ✅ structural: the `xmem_*`
+   primitives are CLI'd and ≤ 64 KB by construction, not a runtime variable.
 
 End-to-end check: allocate one RX test buffer → fill with pattern A via LOADALL
 → have the NIC (or loopback) overwrite with pattern B → read back via LOADALL →

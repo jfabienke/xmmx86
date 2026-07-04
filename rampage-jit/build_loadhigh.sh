@@ -90,7 +90,7 @@ build_tier() {  # $1=tier  $2=C source list (space)  $3=link objs (comma)  $4=xm
   XC=""
   [ "$V" = "x" ] && XC="-dXMM_CACHE"
   OBJ3=$(echo "$3" | sed "s/\.t$T\.obj/.t$T$V.obj/g")
-  for c in $2; do wcc $CFLAGS -dXMM_TIER=$T $XC -fo=$c.t$T$V.obj $c.c; done
+  for c in $2; do wcc $CFLAGS -dXMM_TIER=$T $XC $DNDEF -fo=$c.t$T$V.obj $c.c; done
   nasm -f obj -dXMM_TIER=$T $XC $4 xmmeng.asm -o xmmeng.t$T$V.obj
   link_eng eng_t$T$V.bin    ""              "op map=eng_t$T$V.map" "$OBJ3"
   link_eng eng_t$T${V}a.bin "OFFSET=0x800"  ""                     "$OBJ3"
@@ -106,6 +106,22 @@ build_tier() {  # $1=tier  $2=C source list (space)  $3=link objs (comma)  $4=xm
 # The blob build itself is below (after the tier engines).
 EMS_STUB=""
 
+# DMANIC=1 (opt-in, composable with tiers 1/2; NOT with CACHE in one build): wire
+# the XDMABUF out-of-band reservation + dma_selftest into the resident XMS engine.
+# xms_core reserves DMA-safe packet memory from the top of the extended pool before
+# publishing XMS free. OFF by default -> tier engines byte-identical. tier 0 (8086)
+# has no extended memory, so the reservation compiles out (XMM_TIER<1) and links no
+# DMA objects. DMA_NIC_RESERVE_KB overridable: `DMANIC=1 RESVKB=256 ./build...`.
+DNDEF=""; DNSRC=""; DNOBJ1=""; DNOBJ2=""
+if [ -n "$DMANIC" ]; then
+  [ -n "$CACHE" ] && { echo "ERROR: DMANIC=1 and CACHE=1 are not composable in one build"; exit 1; }
+  echo "== DMANIC: XDMABUF reservation + dma_selftest into the resident =="
+  DNDEF="-dDMA_NIC${RESVKB:+ -dDMA_NIC_RESERVE_KB=$RESVKB}"
+  DNSRC=" dma_alloc xmem dma_selftest"
+  DNOBJ1=",dma_alloc.t1.obj,xmem.t1.obj,dma_selftest.t1.obj"
+  DNOBJ2=",dma_alloc.t2.obj,xmem.t2.obj,dma_selftest.t2.obj"
+fi
+
 echo "== tier 0 (8086): UMB-only =="
 build_tier 0 \
   "xms_core xms_a20 xms_umb mm_provider ck_io" \
@@ -114,14 +130,14 @@ build_tier 0 \
 
 echo "== tier 1 (286): +EMB/HMA/LOADALL =="
 build_tier 1 \
-  "xms_core xms_a20 xms_hma xms_emb xms_umb ext_mem gxfer xms_loadall mm_provider ck_io" \
-  "xmmeng.t1.obj,xms_core.t1.obj,xms_a20.t1.obj,xms_hma.t1.obj,xms_emb.t1.obj,xms_umb.t1.obj,ext_mem.t1.obj,gxfer.t1.obj,xms_loadall.t1.obj,loadall.obj,ckcpu.obj,ckhigh.obj,mm_provider.t1.obj,ck_io.t1.obj" \
+  "xms_core xms_a20 xms_hma xms_emb xms_umb ext_mem gxfer xms_loadall mm_provider ck_io$DNSRC" \
+  "xmmeng.t1.obj,xms_core.t1.obj,xms_a20.t1.obj,xms_hma.t1.obj,xms_emb.t1.obj,xms_umb.t1.obj,ext_mem.t1.obj,gxfer.t1.obj,xms_loadall.t1.obj,loadall.obj,ckcpu.obj,ckhigh.obj,mm_provider.t1.obj,ck_io.t1.obj$DNOBJ1" \
   ""
 
 echo "== tier 2 (386): +super-fns/unreal, -LOADALL =="
 build_tier 2 \
-  "xms_core xms_a20 xms_hma xms_emb xms_umb ext_mem gxfer mm_provider ck_io" \
-  "xmmeng.t2.obj,xms_core.t2.obj,xms_a20.t2.obj,xms_hma.t2.obj,xms_emb.t2.obj,xms_umb.t2.obj,ext_mem.t2.obj,gxfer.t2.obj,unreal.obj,ckcpu.obj,ckhigh.obj,mm_provider.t2.obj,ck_io.t2.obj" \
+  "xms_core xms_a20 xms_hma xms_emb xms_umb ext_mem gxfer mm_provider ck_io$DNSRC" \
+  "xmmeng.t2.obj,xms_core.t2.obj,xms_a20.t2.obj,xms_hma.t2.obj,xms_emb.t2.obj,xms_umb.t2.obj,ext_mem.t2.obj,gxfer.t2.obj,unreal.obj,ckcpu.obj,ckhigh.obj,mm_provider.t2.obj,ck_io.t2.obj$DNOBJ2" \
   ""
 
 # CACHE=1: ALSO build the board-flavored tier-1/2 engines (the x-variants).

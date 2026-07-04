@@ -17,6 +17,13 @@
 #include "gxfer.h"
 #include <string.h>
 
+#ifdef DMA_NIC
+#include "dma.h"           /* XDMABUF out-of-band reservation (opt-in DMANIC=1) */
+#ifndef DMA_NIC_RESERVE_KB
+#define DMA_NIC_RESERVE_KB 128       /* default: 128 KB of DMA-safe packet buffers */
+#endif
+#endif
+
 #if defined(__WATCOMC__)
 #include <dos.h>          /* MK_FP */
 #endif
@@ -367,6 +374,24 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
 
     hma_exists = (can_reach_ext && kb >= 64UL) ? 1 : 0;   /* >=64 KB above 1 MB */
     xms_hma_init(hmamin_kb, hma_exists);
+
+#ifdef DMA_NIC
+    /* Reserve XDMABUF out-of-band from the TOP of the extended pool BEFORE
+     * publishing XMS free, so XMS clients never see it (the keystone of the
+     * DMA-NIC contract). A 286 addresses at most 16 MB, so the pool top is always
+     * <= the ISA ceiling; guard it anyway and only carve when the whole reserved
+     * span stays < 16 MB (a 386+ with >16 MB extended keeps its full XMS pool and
+     * gets no XDMABUF -- the LOADALL fast path is 286-only regardless). Only the
+     * remainder goes to the EMB pool. */
+    if (kb > (unsigned long) DMA_NIC_RESERVE_KB) {
+        unsigned long top_phys = (ext_mem_base_kb() + kb) * 1024UL;
+        if (top_phys <= DMA_ISA_MAX_PHYS) {
+            unsigned long size = (unsigned long) DMA_NIC_RESERVE_KB * 1024UL;
+            dma_pool_init(top_phys - size, size);
+            kb -= (unsigned long) DMA_NIC_RESERVE_KB;   /* EMB pool gets the rest */
+        }
+    }
+#endif
 
     if (kb > 0UL) xms_emb_init(ext_mem_base_kb(), kb, num_handles);
     else          xms_emb_init(1024UL, 0UL, num_handles);
