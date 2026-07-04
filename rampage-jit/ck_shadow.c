@@ -408,12 +408,16 @@ static int reg_write_ecED(int reg, int val)
  * regions 4-7 in base_reg+1, ... A shadowed R/W region = map set, WP clear; RO =
  * both set; disabled = both clear. SCAMP base 0x0E, TOPCAT base 0x0F. The global
  * 0xFB/0xF9 WP arm/release burst gesture is skipped (VERIFY-gated best-effort).  */
-typedef struct { unsigned int idx, data; unsigned char base_reg; } packed2_desc_t;
+/* field_base = the chip's segment index of C0000, so the provisioner's C0000-based
+ * region (region 0 = C0000, matching chipset_umb.c / mm_adapt_chipset) maps to the
+ * right packed field. SCAMP/TOPCAT number A/B first, so C0000 is not field 0. */
+typedef struct { unsigned int idx, data; unsigned char base_reg, field_base; } packed2_desc_t;
 
 static int packed2_set(const packed2_desc_t *p, int region, int mode)
 {
-    unsigned char reg = (unsigned char)(p->base_reg + (region >> 2));
-    int sh = (region & 3) * 2;                 /* field: bit sh=map, sh+1=WP */
+    int field = p->field_base + region;
+    unsigned char reg = (unsigned char)(p->base_reg + (field >> 2));
+    int sh = (field & 3) * 2;                  /* field: bit sh=map, sh+1=WP */
     unsigned char v = legacy_read_reg(p->idx, p->data, reg);
     v &= (unsigned char)~(3u << sh);
     if (mode == SHADOW_RW)      v |= (unsigned char)(1u << sh);          /* map, no WP */
@@ -424,15 +428,19 @@ static int packed2_set(const packed2_desc_t *p, int region, int mode)
 }
 static int packed2_get(const packed2_desc_t *p, int region)
 {
-    unsigned char reg = (unsigned char)(p->base_reg + (region >> 2));
-    int sh = (region & 3) * 2;
+    int field = p->field_base + region;
+    unsigned char reg = (unsigned char)(p->base_reg + (field >> 2));
+    int sh = (field & 3) * 2;
     unsigned char v = legacy_read_reg(p->idx, p->data, reg);
     if (!((v >> sh) & 1)) return SHADOW_DISABLED;          /* map bit clear */
     return ((v >> (sh + 1)) & 1) ? SHADOW_RO : SHADOW_RW;  /* WP bit */
 }
 
-static const packed2_desc_t d_scamp  = { 0xEC, 0xED, 0x0E };
-static const packed2_desc_t d_topcat = { 0xEC, 0xED, 0x0F };
+/* C0000 = field 4 on SCAMP (A/B occupy the first 4 32K fields), field 8 on TOPCAT
+ * (16K-uniform, A/B = 8 fields). Both restricted to the CONFIRMED 16K C/D window
+ * (8 regions C0000-DFFFF); E/F is 32K and excluded [INFERRED base, VERIFY-gated]. */
+static const packed2_desc_t d_scamp  = { 0xEC, 0xED, 0x0E, 4 };
+static const packed2_desc_t d_topcat = { 0xEC, 0xED, 0x0F, 8 };
 
 static int c12_probe(void)
 {
@@ -448,7 +456,7 @@ const chipset_ops_t ops_vlsi_scamp = {
     c12_probe,
     shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
     0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
-    16, c12_shadow_get, c12_shadow_set,       /* 16 x 16K A0000-FFFFF */
+    8, c12_shadow_get, c12_shadow_set,     /* C/D 16K window (C0000-DFFFF) */
     generic_port92_a20_get, generic_port92_a20_set,
     32, 0x00, reg_read_ecED, reg_write_ecED,
     0, 0xEC, 0xED
@@ -468,7 +476,7 @@ const chipset_ops_t ops_vlsi_topcat = {
     c13_probe,
     shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
     0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
-    16, c13_shadow_get, c13_shadow_set,
+    8, c13_shadow_get, c13_shadow_set,
     generic_port92_a20_get, generic_port92_a20_set,
     32, 0x00, reg_read_ecED, reg_write_ecED,
     0, 0xEC, 0xED
@@ -585,7 +593,7 @@ const chipset_ops_t ops_forex_frx36c300 = {
  * unlocks, 0x01 locks. Detect: reg 0x46 low nibble is a remap-config field whose
  * valid values exclude {1,2,3,5}; reject 0xFF (weak signature -> ordered last).
  * A0000-BFFFF is always remapped away (unusable). 16 regions C0000-FFFFF.        */
-static const packed2_desc_t d_zymos = { 0x22, 0x23, 0x42 };
+static const packed2_desc_t d_zymos = { 0x22, 0x23, 0x42, 0 };
 static int c11_probe(void)
 {
     /* The driver trusts the user's /C=11; reg46 nibble 0 is a "valid" value for

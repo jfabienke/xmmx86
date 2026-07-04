@@ -51,6 +51,32 @@ int main(void)
     chk("DC00 EXCLUDED (0x4B bit7 clear)",     (cksim_get_reg(0x4B) & 0x80) == 0);
     chk("C400 still shadow-enabled (0x4B bit1)", (cksim_get_reg(0x4B) & 0x02) != 0);
 
+    /* --- lifted Class B chipset (C&T 82C28x, ports 0x22/0x24): the INIT path
+     * detects + shadow-enables it exactly like SCAT, through ck286_detect. --- */
+    printf("\n[C&T 82C28x /C=07 (Class B 0x22/0x24): provision empties]\n");
+    umasim_reset();
+    umasim_set_rom(0xC000, 16);            /* option ROM C0000 (region 0) */
+    cksim_reset();
+    cksim_set_ports(0x22, 0x24);           /* Class B data port */
+    cksim_set_reg(0x11, 0x00);             /* 82C28x detect: reg11 bit3 clear */
+    n = chipset_umb_provision(0, 0);
+    chk("Class B provisioned > 0 blocks", n > 0);
+    chk("D000 shadow-enabled (region4 -> 0x12 bit4)", (cksim_get_reg(0x12) & 0x10) != 0);
+    chk("C000 option ROM NOT shadowed (0x12 bit0 clear)", (cksim_get_reg(0x12) & 0x01) == 0);
+
+    /* --- lifted Class C chipset (VLSI SCAMP, ports 0xEC/0xED): C/D 16K window,
+     * C0000-based region maps through the field_base offset to the packed reg. --- */
+    printf("\n[VLSI SCAMP /C=12 (Class C 0xEC/0xED): provision empties]\n");
+    umasim_reset();
+    umasim_set_rom(0xC000, 16);            /* option ROM C0000 (region 0 -> field4) */
+    cksim_reset();
+    cksim_set_ports(0xEC, 0xED);
+    cksim_set_reg(0x00, 0xD0);             /* SCAMP signature */
+    n = chipset_umb_provision(0, 0);
+    chk("SCAMP provisioned > 0 blocks", n > 0);
+    chk("D000 enabled (region4 -> field8 -> 0x10 map bit)", (cksim_get_reg(0x10) & 0x01) != 0);
+    chk("C000 ROM NOT shadowed (field4 -> 0x0F bit0 clear)", (cksim_get_reg(0x0F) & 0x01) == 0);
+
     /* --- no chipset -> no-op --- */
     printf("\n[no chipset]\n");
     umasim_reset();
