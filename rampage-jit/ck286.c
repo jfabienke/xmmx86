@@ -203,14 +203,19 @@ const chipset_ops_t ops_ct_neat = {
  * the 0x22/0x23 index/data pair:
  *   0x48 SCAT_ROM_ENABLE     : per-32K ROMCS enable, C0000-FFFFF
  *                              (bit0=C0000..bit7=F8000; 1 = ROM asserted).
- *   0x49 SCAT_RAM_WRITE_PROT : per-32K write-protect [INFERRED same layout as
- *                              0x48; scat.c doesn't model it, datasheet §UMB
- *                              says leave 0 for a R/W UMB, 1 for an RO shadow].
+ *   0x49 SCAT_RAM_WRITE_PROT : per-32K write-protect; leave 0 for a R/W UMB, 1
+ *                              for an RO shadow. [layout CONFIRMED vs SCATEMM.SYS
+ *                              RE 2026-07-05, docs/re/vendor-tsr/scatemm-scat.md;
+ *                              the vendor EMS driver never *writes* 0x49.]
  *   0x4B SCAT_SHEN_CD        : per-16K shadow ENABLE, C0000-DFFFF
  *                              (bit0=C0000..bit7=DC000).
  *   0x4C SCAT_SHEN_EF        : per-16K shadow ENABLE, E0000-FFFFF
  *                              (bit0=E0000..bit7=FC000).
- * (0x4A shadow-enables A0000-BFFFF = video, excluded from UMB regions.)
+ * (0x4A shadow-enables A0000-BFFFF = video, excluded from UMB regions -- CONFIRMED
+ *  as shadow-enable-1 of three in SCATEMM's 0x48..0x53 index table @0x6331.)
+ * (0x4E EXTENDED_BOUNDARY governs whether writable DRAM underlies C0000-FFFFF; it
+ *  is BIOS-SETUP-programmed and SCATEMM only READS it -- the #126 read-only wall.
+ *  Writing it QEMM-style, gated on 0x4D size, is the unblock; not yet implemented.)
  * => 16 controllable 16K blocks span C0000-FFFFF (regions 0..15), the same
  * region convention as NEAT.  scat.c's shadow_state_update makes a block RAM
  * when its shadow-enable bit is set; for a contention-free UMB the ROM bit must
@@ -227,7 +232,7 @@ const chipset_ops_t ops_ct_neat = {
 
 #define SCAT_VERSION        0x40    /* chip version/ID: plain 82C235 = 01/04, SX = 13 */
 #define SCAT_ROM_ENABLE     0x48    /* per-32K ROMCS enable, C0000-FFFFF (1=ROM on) */
-#define SCAT_RAM_WP         0x49    /* per-32K write-protect [INFERRED] (1=RO)      */
+#define SCAT_RAM_WP         0x49    /* per-32K write-protect (1=RO) CONFIRMED SCATEMM */
 #define SCAT_SHEN_CD        0x4B    /* per-16K shadow enable, C0000-DFFFF           */
 #define SCAT_SHEN_EF        0x4C    /* per-16K shadow enable, E0000-FFFFF           */
 #define SCAT_DRAM_CFG       0x4D    /* DRAM config; low nibble >= 4 gates shadow RAM */
@@ -280,7 +285,7 @@ static void scat_shadow_bits(int region, int *rom_bit, int *wp_bit,
                              unsigned char *en_reg, int *en_bit)
 {
     *rom_bit = region >> 1;                 /* 0x48: 2 regions (32K) share a bit  */
-    *wp_bit  = region >> 1;                 /* 0x49: same granularity [INFERRED]  */
+    *wp_bit  = region >> 1;                 /* 0x49: same per-32K granularity      */
     if (region < 8) { *en_reg = SCAT_SHEN_CD; *en_bit = region;     }  /* C0000-DFFFF */
     else            { *en_reg = SCAT_SHEN_EF; *en_bit = region - 8; }  /* E0000-FFFFF */
 }
