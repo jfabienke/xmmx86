@@ -20,7 +20,7 @@ outliers need a bespoke access primitive.
 | **A** | `0x22` idx / `0x23` data (C&T-standard) | 01 NEAT, 03 Forex, 04 C&T-386, 05 SCAT, 06 ETEQ, 11 Zymos*, 18 SiS-401 | **already have it** — just new register maps |
 | **B** | `0x22` idx / **`0x24`** data | 07 C&T-28x, 08 OPTi-496, 09 OPTi-391/493, 14 SiS-382 | **+1 param** (data-port override) |
 | **C** | **`0xEC`** idx / **`0xED`** data (+ `0xFB/0xF9` WP toggles, `0xE8/0xEA` engine) | 12 VLSI SCAMP, 13 VLSI TOPCAT, 15 SUNTAC | **+1 helper** (new port pair) |
-| **D** | `0x22`/`0x23` **+ 2nd data port `0x92`**, two-level index (lock reg → window) | 17 OPTi 85C310 Zeus | bespoke (dual-data window) |
+| **D** | `0x22`/`0x23` **+ 2nd data port `0x92`**, two-level index (lock reg → window) | 17 SiS 85C310 (was mislabeled "OPTi Zeus"; 86Box `sis_85c310.c`) | bespoke (dual-data window) |
 | **E** | exotic | 02 VLSI-20x (`0x9F` single, 8×-write, 1×16-bit reg); 10 OPTi-682 (nibble-split EISA `0xC36–0xC3F`); 16 TI-83442 (16-bit word, addr-mapped `0x26`/`0x24`, descriptor table) | bespoke each |
 | **—** | none (BIOS pre-enabled + RAM probe) | 00 | trivial fallback |
 
@@ -48,7 +48,7 @@ as 2-bit-per-16K-segment fields (0x42–0x45) + a remap nibble (0x46) — class-
 | 14 | SiS 82C382/482 | 386DX/486 | **22/24** | structural (no magic ID) | 0x12/0x15 / 16K | reg11 b7 | reg10 D/E remap | B |
 | 15 | SUNTAC ST62C241/251 | **286** | **EC/ED** | reg0 = 0x12 or 0x20 | 0x10-0x17 8-page / 16K | 0x0a/0x0b / 16K | reg06 EMS-mode gate (refuses) | C |
 | 16 | TI TACT83442 | 386SX/DX/486 | **26/24 word** | addr 0xFF = 0x24 (ID) +checks | 0x8000-0x83FF descriptor table | 0x0006/0x0007 | 0x0002 remap window | E |
-| 17 | OPTi 85C310 "Zeus" | 386DX | 22/23 **+92** | reg03 b6=0 | reg 0x83 4-byte window / 16K | global | remap-removal path | D |
+| 17 | SiS 85C310 | 386DX | 22/23 **+92** | reg03 b6=0 | reg 0x83 window (16K per DOC+RE; 86Box models coarse 64K/128K) | global (reg100 b1 wr / reg101 b6 rd) | remap-removal path | D |
 | 18 | SiS 85C401/82C401 | 486 | 22/23 | reg0 b7,b6; reg62 gate | 0x62/0x63 / 32K | global | none | A |
 
 ## What's worth lifting into xmmx86 (ranked by value)
@@ -122,7 +122,7 @@ map yields 0 UMBs, never corruption). Host-tested (`test_ck286.c`, 91 checks).
 | 02 | VLSI-20x   | catalogued | bespoke `0x9F` 8x-write single 16-bit reg (untestable I/O) |
 | 10 | OPTi-682   | catalogued | bespoke nibble-split EISA `0xC36-0xC3F` |
 | 16 | TI-83442   | catalogued | bespoke 16-bit word + descriptor-table walk |
-| 17 | OPTi Zeus  | catalogued | bespoke dual-data (`0x92`) two-level index |
+| 17 | SiS 85C310 | catalogued | bespoke dual-data (`0x92`) two-level index; 86Box `sis_85c310.c` witness |
 | 00 | None       | n/a | BIOS-shadow + RAM probe; a provisioning-path fallback, not a chipset_ops |
 
 The four `catalogued` parts need bespoke access primitives that cannot be
