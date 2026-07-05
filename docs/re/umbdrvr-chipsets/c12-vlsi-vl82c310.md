@@ -12,6 +12,10 @@ _RE of UMB_DRVR.SYS 5.22, handler 0x2506–0x277c. Last updated 2026-07-06._
 > gates the whole recalc). **`ck_shadow.c` `c12/c13_shadow_set` now clear REMP384 on every RW/RO enable**
 > (idempotent; verify-gated). Encoding otherwise confirmed: regs 0x0F(CAXS)/0x10(DAXS), 2-bit fields,
 > value 3 = read-int|write-int = R/W.
+>
+> **Driver-stack e2e (umafill.exe, same machine): 6/6 in-window C/D blocks (C800-DC00, 96 KB) became
+> genuine R/W UMBs** through the real ck286-detect → umamap → mm_claim_umb → c12_shadow_set → verify path.
+> E000-EC00 candidates correctly `claim FAILED` (our SCAMP window is C/D only; no corruption).
 
 - **CPU**: 286 / 386SX.
 - **Handler**: 0x2506–0x277c.
