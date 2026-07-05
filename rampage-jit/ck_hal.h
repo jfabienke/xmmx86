@@ -104,6 +104,7 @@ extern const chipset_ops_t ops_suntac_st62c24x;/* /C=15 SUNTAC      (C) */
 extern const chipset_ops_t ops_forex_frx36c300;/* /C=03 Forex       (A) */
 extern const chipset_ops_t ops_zymos_e88c311;  /* /C=11 Zymos/ELT   (A) */
 extern const chipset_ops_t ops_vlsi_vl82c20x;  /* /C=02 VLSI 20x    (E) */
+extern const chipset_ops_t ops_opti_82c682;    /* /C=10 OPTi 682    (E) */
 
 /* Walk the 286 chipset table; return the first whose probe() matches, or NULL. */
 const chipset_ops_t *ck286_detect(void);
@@ -158,6 +159,9 @@ void          io_write_byte(unsigned int port, unsigned char val);
 /* VL82C20x (/C=02) host-sim seed for the single 16-bit reg behind port 0x9F. */
 void          cksim_set_vl20x(unsigned char ah, unsigned char al);
 unsigned int  cksim_get_vl20x(void);
+/* OPTi 82C682 (/C=10) host-sim seed: one 4-bit region nibble (idx 0..9). */
+void          cksim_set_682(int idx, unsigned char nib);
+unsigned char cksim_get_682(int idx);
 /* 8042 output-port simulation (bit1 = A20) for the KBC A20 method. */
 void          cksim_set_kbc_out(unsigned char v);
 unsigned char cksim_get_kbc_out(void);

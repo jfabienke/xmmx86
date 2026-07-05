@@ -538,6 +538,9 @@ static const chipset_ops_t *ck286_table[] = {
     /* /C=02 VLSI 20x: own port 0x9F (8x-arm 16-bit reg), can't collide with any
      * index/data probe; strong signature (AH==AL, bits1,0 clear, bits7,6 set). */
     &ops_vlsi_vl82c20x,  /* /C=02 port 0x9F reg AH==AL & 0xC0C0 set & 0x0303 clr */
+    /* /C=10 OPTi 82C682: own EISA nibble bank 0xC36-0xC3F; word-tests + bit1
+     * nibble walk reject the 0xFF float. Unique ports, can't collide. */
+    &ops_opti_82c682,    /* /C=10 5 nibble-pairs, bit1 valid + 0x4444/0x0444 clr */
     /* Zymos last on 0x22/0x23: weakest signature (reg46 nibble), so it can't
      * pre-empt any of the specific detectors above. */
     &ops_zymos_e88c311,  /* /C=11 reg46 nibble not in {0,1,2,3,5,0xF}   */
