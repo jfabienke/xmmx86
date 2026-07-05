@@ -760,3 +760,85 @@ const chipset_ops_t ops_vlsi_vl82c20x = {
     2, 0x00, c02_reg_read, c02_reg_write,   /* single 16-bit reg exposed as AH/AL */
     0, 0x9F, 0x9F
 };
+
+/*--- /C=10  OPTi 82C682 (386DX / 486WB, EISA) ---------------------------------
+ * EISA nibble-paired port bank 0xC36-0xC3F: 10 ports, each latching one 4-bit
+ * region-state nibble. Region r's nibble sits at port 0xC36+r (config byte b's
+ * low nibble at 0xC36+2b, high nibble at 0xC37+2b -- so consecutive regions land
+ * on consecutive ports). Nibble states, RE of UMB_DRVR /C=10 handler 0x212e-
+ * 0x226e (docs/re/umbdrvr-chipsets/c10-82c682.md): 0x3 = shadow-enabled (RO),
+ * 0x7 = shadow-enabled + R/W (bit2 = write-enable, cleared by the driver's
+ * ~0x02 protect AND-mask), 0x8 = disabled (the teardown value). 16K granularity
+ * C0000-DFFFF; the E0000/F0000 64K blocks (nibbles 8,9) are left to BIOS. No
+ * DRAM relocation -> no extended-memory penalty. HOST-GOLDEN ONLY -- no 86Box
+ * 82C682 model; the per-nibble bit assignment is INFERRED from the driver's OR
+ * (0x7/0x3) and AND-clear masks + DOC, validated against the register-level sim. */
+#define C10_DIS  0x8
+#define C10_RO   0x3
+#define C10_RW   0x7
+static void c10_read5(unsigned char *b)
+{
+    int i;
+    for (i = 0; i < 5; i++)
+        b[i] = (unsigned char)((io_read_byte(0xC36 + 2*i) & 0x0F)
+                            | ((io_read_byte(0xC37 + 2*i) & 0x0F) << 4));
+}
+static int c10_probe(void)
+{
+    unsigned char b[5]; int i;
+    c10_read5(b);
+    /* 0x2138: word[b1]&0x4444==0, word[b3]&0x0444==0 (bit2 clear in those nibbles) */
+    if ((((unsigned int)b[1]) | ((unsigned int)b[2] << 8)) & 0x4444u) return 0;
+    if ((((unsigned int)b[3]) | ((unsigned int)b[4] << 8)) & 0x0444u) return 0;
+    /* 0x214e nibble walk: every region nibble must have bit1 set (present/valid) */
+    for (i = 0; i < 10; i++) {
+        unsigned char nib = (i & 1) ? (b[i >> 1] >> 4) : (b[i >> 1] & 0x0F);
+        if (!(nib & 0x2)) return 0;
+    }
+    return 1;
+}
+static int c10_shadow_set(int region, int mode)
+{
+    unsigned char nib;
+    if (region < 0 || region >= 8) return HAL_ERR_PARAM;
+    switch (mode) {
+        case SHADOW_DISABLED: nib = C10_DIS; break;
+        case SHADOW_RO:       nib = C10_RO;  break;
+        case SHADOW_RW:       nib = C10_RW;  break;
+        default: return HAL_ERR_PARAM;
+    }
+    io_write_byte(0xC36 + region, nib);      /* region r's own nibble port */
+    return HAL_OK;
+}
+static int c10_shadow_get(int region)
+{
+    unsigned char nib;
+    if (region < 0 || region >= 8) return HAL_ERR_PARAM;
+    nib = (unsigned char)(io_read_byte(0xC36 + region) & 0x0F);
+    if ((nib & 0x3) != 0x3) return SHADOW_DISABLED;    /* shadow-enable = bits0,1 both set */
+    return (nib & 0x4) ? SHADOW_RW : SHADOW_RO;         /* bit2 = write-enable */
+}
+/* diagnostic parity: regs 0..4 = the 5 config bytes (lo+hi nibble reassembled). */
+static int c10_reg_read(int reg)
+{
+    if (reg < 0 || reg >= 5) return 0;
+    return (io_read_byte(0xC36 + 2*reg) & 0x0F) | ((io_read_byte(0xC37 + 2*reg) & 0x0F) << 4);
+}
+static int c10_reg_write(int reg, int val)
+{
+    if (reg < 0 || reg >= 5) return HAL_ERR_PARAM;
+    io_write_byte(0xC36 + 2*reg, (unsigned char)(val & 0x0F));
+    io_write_byte(0xC37 + 2*reg, (unsigned char)((val >> 4) & 0x0F));
+    return HAL_OK;
+}
+
+const chipset_ops_t ops_opti_82c682 = {
+    "OPTi 82C682", "OPTi", "B", 42,
+    c10_probe,
+    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
+    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
+    8, c10_shadow_get, c10_shadow_set,
+    generic_port92_a20_get, generic_port92_a20_set,
+    5, 0x00, c10_reg_read, c10_reg_write,   /* 5 config bytes at 0xC36..0xC3F */
+    0, 0xC36, 0xC37
+};

@@ -280,6 +280,30 @@ int main(void)
     cksim_reset(); cksim_set_vl20x(0xFF, 0xFF);
     chk("0xFFFF float -> not VL82C20x", ck286_detect() != &ops_vlsi_vl82c20x);
 
+    /* ---- /C=10 OPTi 82C682 (EISA nibble bank 0xC36-0xC3F) ---- */
+    printf("\n[OPTi 82C682 /C=10]\n");
+    cksim_reset();
+    { int i; for (i = 0; i < 10; i++) cksim_set_682(i, 0x3); }  /* all shadow-en RO: valid sig */
+    cs = ck286_detect();
+    chk("detected as OPTi 82C682", cs == &ops_opti_82c682);
+    chk("uses port bank 0xC36", cs && cs->index_port == 0xC36);
+    cs->shadow_set(0, SHADOW_RW);       /* region0 -> C0000 nibble at port 0xC36 (idx0) */
+    chk("C0000 RW -> nibble 0x7", cksim_get_682(0) == 0x7);
+    chk("shadow_get(0)==RW", cs->shadow_get(0) == SHADOW_RW);
+    cs->shadow_set(0, SHADOW_RO);
+    chk("RO -> nibble 0x3", cksim_get_682(0) == 0x3);
+    chk("shadow_get(0)==RO", cs->shadow_get(0) == SHADOW_RO);
+    cs->shadow_set(7, SHADOW_RW);       /* region7 -> DC000 nibble at port 0xC3D (idx7) */
+    chk("region7 -> nibble idx7 == 0x7", cksim_get_682(7) == 0x7);
+    chk("region0 nibble idx0 untouched by region7", cksim_get_682(0) == 0x3);
+    cs->shadow_set(0, SHADOW_DISABLED);
+    chk("DISABLED -> nibble 0x8", cksim_get_682(0) == 0x8);
+    chk("shadow_get(0)==DISABLED", cs->shadow_get(0) == SHADOW_DISABLED);
+    /* float rejection: all-0xF nibbles -> word 0xFFFF & 0x4444 != 0 */
+    cksim_reset();
+    { int i; for (i = 0; i < 10; i++) cksim_set_682(i, 0xF); }
+    chk("0xF float -> not 82C682", ck286_detect() != &ops_opti_82c682);
+
     /* ---- Class A stragglers: Forex + Zymos (0x22/0x23) ---- */
     printf("\n[Forex FRX36C300 /C=03]\n");
     cksim_reset();
