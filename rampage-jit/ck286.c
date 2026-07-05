@@ -213,9 +213,10 @@ const chipset_ops_t ops_ct_neat = {
  *                              (bit0=E0000..bit7=FC000).
  * (0x4A shadow-enables A0000-BFFFF = video, excluded from UMB regions -- CONFIRMED
  *  as shadow-enable-1 of three in SCATEMM's 0x48..0x53 index table @0x6331.)
- * (0x4E EXTENDED_BOUNDARY governs whether writable DRAM underlies C0000-FFFFF; it
- *  is BIOS-SETUP-programmed and SCATEMM only READS it -- the #126 read-only wall.
- *  Writing it QEMM-style, gated on 0x4D size, is the unblock; not yet implemented.)
+ * (0x4E EXTENDED_BOUNDARY is BIOS-SETUP-programmed and SCATEMM only READS it; it is
+ *  NOT on the shadow-writability path -- proven by 86Box scatwr.exe on deskmaster286
+ *  @4MB, 2026-07-05: shadow-enable + 0x4D nibble>=4 gives a R/W block with 0x4E=00.
+ *  The #126 "read-only wall" was a NEAT-register test on a SCAT box, not a real wall.)
  * => 16 controllable 16K blocks span C0000-FFFFF (regions 0..15), the same
  * region convention as NEAT.  scat.c's shadow_state_update makes a block RAM
  * when its shadow-enable bit is set; for a contention-free UMB the ROM bit must
