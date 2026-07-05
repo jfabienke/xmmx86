@@ -11,3 +11,4 @@ bench_host
 build/
 flopdma.exe
 loadtest.exe
+movtest.exe
