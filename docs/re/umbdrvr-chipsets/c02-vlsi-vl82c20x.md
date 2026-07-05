@@ -1,5 +1,11 @@
 # /C=02  VLSI VL82C201 / VL82C202 / VL82C203 / VL82C204 (all 4 chips required)
-_Last updated: 2026-07-03 08:55 (local)_
+_Last updated: 2026-07-05 09:40 (local)_
+
+> **LIFTED 2026-07-05 (host-golden).** `ops_vlsi_vl82c20x` in `ck_shadow.c` (bespoke
+> port-0x9F 8×-arm transport `vl20x_read16/write16`; AH=enable/AL=WP per 64K; C/D
+> window folded onto segs bit2/bit3), wired into `ck286_detect`, host-sim'd via cksim
+> port 0x9F. 12 goldens in test_ck286 (105/105); default .SYS byte-identical (CHIP-only).
+> No 86Box VL82C20x model — validated against the register-level sim only (trusts this RE).
 
 - **CPU**: 286 / 386SX (DOC line 619)
 - **Handler**: 0x13E0–0x14DA (helpers 0x13A8 write, 0x13C4 read; phase-2 fragment at 0x14C8)

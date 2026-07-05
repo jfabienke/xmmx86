@@ -21,6 +21,13 @@ void          io_write_byte(unsigned int port, unsigned char val) { outp(port, v
 #else /* ---- host I/O simulation ---- */
 
 static unsigned char sim_regs[256];   /* 0x22/0x23 index/data register file */
+
+/* VLSI VL82C20x (/C=02): one 16-bit config reg behind port 0x9F, reached by the
+ * "write the byte 8 times to arm" gate, then AH,AL. sim_vl[0]=AH(enable per-64K),
+ * sim_vl[1]=AL(write-protect per-64K). sim_vl_arm counts arm writes; sim_vl_ix
+ * indexes the two data bytes for the following read-pair or write-pair. */
+static unsigned char sim_vl[2];
+static int           sim_vl_arm, sim_vl_ix;
 static unsigned char sim_idx;         /* last index written to 0x22         */
 static unsigned char sim_p92;         /* port 0x92                          */
 /* Configurable index/data port pair so the non-C&T families are host-testable
@@ -146,6 +153,12 @@ unsigned char io_read_byte(unsigned int port)
         return 0xFF;                    /* index outside decoded window -> float */
     }
     if (port == 0x92) return sim_p92;
+    if (port == 0x9F) {                 /* VL82C20x: return AH then AL after the 8x arm */
+        unsigned char r = sim_vl[sim_vl_ix & 1];
+        sim_vl_ix++;
+        if (sim_vl_ix >= 2) { sim_vl_arm = 0; sim_vl_ix = 0; }
+        return r;
+    }
     if (port == 0x64) return (unsigned char)(sim_kbc_rdpend ? 0x01 : 0x00); /* 8042 status: OBF */
     if (port == 0x60) {                 /* 8042 data: output-port readback after cmd 0xD0 */
         if (sim_kbc_rdpend) { sim_kbc_rdpend = 0; return sim_kbc_out; }
@@ -196,6 +209,11 @@ void io_write_byte(unsigned int port, unsigned char val)
         }
     }
     else if (port == 0x92) sim_p92 = val;
+    else if (port == 0x9F) {            /* VL82C20x: 8x arm, then AH, then AL */
+        if (sim_vl_arm < 8) { sim_vl_arm++; sim_vl_ix = 0; }
+        else { sim_vl[sim_vl_ix & 1] = val; sim_vl_ix++;
+               if (sim_vl_ix >= 2) { sim_vl_arm = 0; sim_vl_ix = 0; } }
+    }
     else if (port == 0x64) { sim_kbc_cmd = val; if (val == 0xD0) sim_kbc_rdpend = 1; }
     else if (port == 0x60) { if (sim_kbc_cmd == 0xD1) { sim_kbc_out = val; sim_kbc_cmd = 0; } }
     /* EV-159 frame-config: odd port of window W carries bit7 of frame_val bit W. */
@@ -222,7 +240,10 @@ void io_write_byte(unsigned int port, unsigned char val)
     }
 }
 
-void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; sim_bd_active=0; sim_kbd_active=0; sim_ctn_active=0; sim_hl_active=0; sim_idx_port=0x22; sim_data_port=0x23; }
+void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; sim_bd_active=0; sim_kbd_active=0; sim_ctn_active=0; sim_hl_active=0; sim_idx_port=0x22; sim_data_port=0x23; sim_vl[0]=0; sim_vl[1]=0; sim_vl_arm=0; sim_vl_ix=0; }
+/* VL82C20x (/C=02): seed the 16-bit config reg (AH=enable, AL=WP) for probe/tests. */
+void          cksim_set_vl20x(unsigned char ah, unsigned char al)      { sim_vl[0]=ah; sim_vl[1]=al; sim_vl_arm=0; sim_vl_ix=0; }
+unsigned int  cksim_get_vl20x(void)                          { return ((unsigned int)sim_vl[0]<<8)|sim_vl[1]; }
 /* Retarget the simulated index/data register file to a chipset's port pair
  * (0x22/0x23 default, 0x22/0x24 Class B, 0xEC/0xED Class C). cksim_reset restores
  * the 0x22/0x23 default. */

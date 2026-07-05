@@ -103,6 +103,7 @@ extern const chipset_ops_t ops_vlsi_topcat;    /* /C=13 VLSI TOPCAT (C) */
 extern const chipset_ops_t ops_suntac_st62c24x;/* /C=15 SUNTAC      (C) */
 extern const chipset_ops_t ops_forex_frx36c300;/* /C=03 Forex       (A) */
 extern const chipset_ops_t ops_zymos_e88c311;  /* /C=11 Zymos/ELT   (A) */
+extern const chipset_ops_t ops_vlsi_vl82c20x;  /* /C=02 VLSI 20x    (E) */
 
 /* Walk the 286 chipset table; return the first whose probe() matches, or NULL. */
 const chipset_ops_t *ck286_detect(void);
@@ -150,6 +151,13 @@ void          cksim_set_reg_window(int lo, int hi);
  * (default 0x22/0x23; 0x22/0x24 for OPTi/SiS/ETEQ Class B; 0xEC/0xED for VLSI/
  * SUNTAC Class C). Reset by cksim_reset() to the 0x22/0x23 default. */
 void          cksim_set_ports(unsigned int idx_port, unsigned int data_port);
+/* Raw port byte I/O (inp/outp on target; port-switch sim on host) -- the
+ * primitive bespoke chipset transports (e.g. VL82C20x port 0x9F) build on. */
+unsigned char io_read_byte(unsigned int port);
+void          io_write_byte(unsigned int port, unsigned char val);
+/* VL82C20x (/C=02) host-sim seed for the single 16-bit reg behind port 0x9F. */
+void          cksim_set_vl20x(unsigned char ah, unsigned char al);
+unsigned int  cksim_get_vl20x(void);
 /* 8042 output-port simulation (bit1 = A20) for the KBC A20 method. */
 void          cksim_set_kbc_out(unsigned char v);
 unsigned char cksim_get_kbc_out(void);

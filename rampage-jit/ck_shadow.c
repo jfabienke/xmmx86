@@ -661,3 +661,102 @@ const chipset_ops_t ops_zymos_e88c311 = {
     32, 0x00, reg_read_2223, reg_write_2223,
     0, 0x22, 0x23
 };
+
+/*--- /C=02  VLSI VL82C201/202/203/204 (286 / 386SX) ---------------------------
+ * ONE 16-bit config register behind port 0x9F, reached by the VLSI "write the
+ * byte 8 times to arm" gate (vl20x_read16/write16). AH = shadow-enable per 64K
+ * segment (bit0=A0000 .. bit5=F0000); AL = per-64K write-protect (bit set = R/W,
+ * clear = protected/RO). No DRAM relocation -- the motherboard A-F RAM is never
+ * stolen, so extended memory is unaffected. RE of UMB_DRVR /C=02 handler
+ * 0x13E0-0x14DA (helpers 0x13A8 write / 0x13C4 read); see
+ * docs/re/umbdrvr-chipsets/c02-vlsi-vl82c20x.md. HOST-GOLDEN ONLY -- no 86Box
+ * VL82C20x model exists, so this trusts the driver RE and is validated against
+ * the register-level host sim (cksim port 0x9F), not live silicon.
+ *
+ * Granularity is 64K, coarser than our 16K region API: we expose the C/D window
+ * (8 regions) and fold each region onto its 64K segment (C0000->bit2, D0000->bit3).
+ * Setting any 16K region in a 64K therefore shadows the whole 64K -- the driver's
+ * own DOC warns of exactly this, advising exclusion of a 64K's non-ROM half.      */
+static int c02_seg(int region) { return 2 + (region >> 2); }   /* C0000->bit2, D0000->bit3 */
+
+/* The single 16-bit config reg behind port 0x9F: read = arm (out 0x9F,0x00 x8)
+ * then IN twice -> AH,AL; write = arm (out 0x9F,AL x8) then OUT AH, OUT AL.
+ * Returns/takes (AH<<8)|AL. UMB_DRVR helpers 0x13C4 (read) / 0x13A8 (write). */
+static unsigned int vl20x_read16(void)
+{
+    int i; unsigned char ah, al;
+    for (i = 0; i < 8; i++) io_write_byte(0x9F, 0x00);
+    ah = io_read_byte(0x9F);
+    al = io_read_byte(0x9F);
+    return ((unsigned int)ah << 8) | al;
+}
+static void vl20x_write16(unsigned int ax)
+{
+    int i;
+    for (i = 0; i < 8; i++) io_write_byte(0x9F, (unsigned char)(ax & 0xFFu));  /* arm with AL */
+    io_write_byte(0x9F, (unsigned char)((ax >> 8) & 0xFFu));                    /* AH first */
+    io_write_byte(0x9F, (unsigned char)(ax & 0xFFu));                          /* AL second */
+}
+
+static int c02_probe(void)
+{
+    unsigned int ax = vl20x_read16();              /* AH,AL power-on config = the signature */
+    if ((unsigned char)(ax >> 8) != (unsigned char)ax) return 0;  /* AH == AL           */
+    if (ax & 0x0303u) return 0;                    /* bits 1,0 clear in each byte         */
+    if ((ax & 0xC0C0u) != 0xC0C0u) return 0;       /* bits 7,6 set in each byte           */
+    return 1;
+}
+static int c02_shadow_set(int region, int mode)
+{
+    unsigned int ax; unsigned char en, wp; int seg;
+    if (region < 0 || region >= 8) return HAL_ERR_PARAM;
+    if (mode != SHADOW_DISABLED && mode != SHADOW_RO && mode != SHADOW_RW)
+        return HAL_ERR_PARAM;
+    seg = c02_seg(region);
+    ax  = vl20x_read16();
+    en  = (unsigned char)(ax >> 8);
+    wp  = (unsigned char)ax;
+    if (mode == SHADOW_DISABLED) {
+        en &= (unsigned char)~(1u << seg);         /* drop shadow enable; leave WP bit    */
+    } else {
+        en |= (unsigned char)(1u << seg);          /* enable shadow for this 64K          */
+        if (mode == SHADOW_RW) wp |= (unsigned char)(1u << seg);      /* AL set  = R/W     */
+        else                   wp &= (unsigned char)~(1u << seg);     /* AL clear = protect */
+    }
+    vl20x_write16(((unsigned int)en << 8) | wp);
+    return HAL_OK;
+}
+static int c02_shadow_get(int region)
+{
+    unsigned int ax; int seg;
+    if (region < 0 || region >= 8) return HAL_ERR_PARAM;
+    seg = c02_seg(region);
+    ax  = vl20x_read16();
+    if (!(((ax >> 8) >> seg) & 1u)) return SHADOW_DISABLED;   /* enable (AH) bit clear     */
+    return ((ax >> seg) & 1u) ? SHADOW_RW : SHADOW_RO;        /* WP (AL) bit               */
+}
+/* reg 0 = AH (enable byte), reg 1 = AL (WP byte) -- diagnostic parity only. */
+static int c02_reg_read(int reg)
+{
+    unsigned int ax = vl20x_read16();
+    return (reg == 0) ? (int)((ax >> 8) & 0xFF) : (int)(ax & 0xFF);
+}
+static int c02_reg_write(int reg, int val)
+{
+    unsigned int ax = vl20x_read16();
+    if (reg == 0) ax = (unsigned int)(((unsigned int)(val & 0xFF) << 8) | (ax & 0xFF));
+    else          ax = (unsigned int)((ax & 0xFF00) | (unsigned int)(val & 0xFF));
+    vl20x_write16(ax);
+    return HAL_OK;
+}
+
+const chipset_ops_t ops_vlsi_vl82c20x = {
+    "VLSI VL82C20x", "VLSI", "B", 45,
+    c02_probe,
+    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
+    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
+    8, c02_shadow_get, c02_shadow_set,
+    generic_port92_a20_get, generic_port92_a20_set,
+    2, 0x00, c02_reg_read, c02_reg_write,   /* single 16-bit reg exposed as AH/AL */
+    0, 0x9F, 0x9F
+};

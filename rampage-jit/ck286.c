@@ -535,6 +535,9 @@ static const chipset_ops_t *ck286_table[] = {
     &ops_vlsi_scamp,     /* /C=12 reg0 & 0xF8 == 0xD0                   */
     &ops_vlsi_topcat,    /* /C=13 reg0 & 0xEC == 0xE0                   */
     &ops_suntac_st62c24x,/* /C=15 reg0 == 0x12|0x20 && reg6 bits1,2=0   */
+    /* /C=02 VLSI 20x: own port 0x9F (8x-arm 16-bit reg), can't collide with any
+     * index/data probe; strong signature (AH==AL, bits1,0 clear, bits7,6 set). */
+    &ops_vlsi_vl82c20x,  /* /C=02 port 0x9F reg AH==AL & 0xC0C0 set & 0x0303 clr */
     /* Zymos last on 0x22/0x23: weakest signature (reg46 nibble), so it can't
      * pre-empt any of the specific detectors above. */
     &ops_zymos_e88c311,  /* /C=11 reg46 nibble not in {0,1,2,3,5,0xF}   */
