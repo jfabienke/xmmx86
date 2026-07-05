@@ -62,13 +62,24 @@ its EMS bookkeeping, not for producing writable UMBs.
 `CD 15` grep is empty. Gate: `0x69A3` reads 0x4D, `and al,0x0F` (SCAT) / `0x1F` (SCATsx), `cmp al,3`;
 decoded via tables `0x62a3`/`0x62c3`/`0x62cf` and cross-checked against the 0x4E boundary @`0x698D`.
 
-## Bottom line for XMMx86 / issue #126 (SCAT read/WRITE UMBs)
+## Bottom line for XMMx86 / issue #126 (SCAT read/WRITE UMBs) — RESOLVED, 0x4E NOT needed
 Our `ck286.c scat_shadow_set` already matches the correct hardware semantics for RW: it clears ROM
 (0x48), **clears WP (0x49)**, and sets shadow-enable (0x4B/0x4C), gated on 0x4D low-nibble≥4 — CONFIRMED
-correct here (0x4A is video, rightly excluded). The remaining #126 wall is **not** a missing WP-clear:
-it is that writable DRAM must physically underlie C0000-FFFFF, which is governed by **0x4E (extended
-boundary)** — programmed by BIOS SETUP, which SCATEMM never overrides. To make SCAT shadow writable on
-a machine/emulator where the boundary relocated that DRAM away, the driver must itself write 0x4E to
-*keep/return* the top 384K/256K under C0000-FFFFF (relocation-removal), **gated on the real DRAM size
-(0x4D)** so it never claims DRAM that isn't installed. Encoding: 0x4E low nibble via the 64K-unit tables
-above. This is the QEMM/386MAX move and is beyond what the vendor EMS driver does.
+correct here (0x4A is video, rightly excluded).
+
+**86Box test (2026-07-05, `scatwr.exe` on `deskmaster286` @4MB, profile /tmp/xmm286dm) SETTLES it:**
+```
+SCAT ver=01 rom48=C0 wp49=00 shen4B=00 dram4D=06(nib=6) ext4E=00
+D000 rd0=00 w55->55 wAA->AA => WRITABLE-RW-UMB      (0x4E left at 00 throughout)
+```
+Enabling shadow (0x4B bit4 = D0000) with DRAM nibble ≥4 makes the block **read/WRITE** — writes stick,
+read-back matches. **0x4E is irrelevant to C0000-DFFFF writability.** My earlier hypothesis (that 0x4E
+relocation was the #126 blocker) was WRONG; it over-generalized a prior test that drove the *NEAT*
+registers (0x65-0x69) on a SCAT box. This re-confirms the 2026-07-04 finding (commit 50d4559): SCAT R/W
+UMBs work on 86Box with our existing register logic; no QEMM-style 0x4E write is required.
+
+Refinement vs the 2026-07-04 note ("scat.c never consults 0x49"): current 86Box `scat.c` **does** check
+WP reg 0x49 in the mem-write handler — `if (regs[0x49] & (1<<((addr-0xC0000)>>15))) return;` (per-32K, bit
+SET = write blocked). So clearing 0x49 for RW (which `scat_shadow_set` does) **is** necessary; in this
+test 0x49 happened to already be 00. The 0x4E decode tables above remain valid RE of the SCATEMM binary
+but are not on the UMB-writability path.
