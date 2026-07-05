@@ -477,13 +477,35 @@ static int packed2_get(const packed2_desc_t *p, int region)
 static const packed2_desc_t d_scamp  = { 0xEC, 0xED, 0x0E, 4, P2_ENC_WRRD };
 static const packed2_desc_t d_topcat = { 0xEC, 0xED, 0x0F, 8, P2_ENC_WRRD };
 
+/* CFG_RAMMAP (0x03) bit4 REMP384 is a GLOBAL gate on SCAMP/TOPCAT: while set, the
+ * top 384 KB of DRAM is remapped to extended memory and ALL C0000-DFFFF shadowing
+ * is forced external, so the per-16K R/W fields have no effect. Clearing bit4
+ * reclaims that DRAM as the shadow/UMB region (the QEMM/386MAX trade-off: 384 KB
+ * moves from extended to UMBs). PROVEN on 86Box VLSI SCAMP (cmdsl386sx25, 2026-07-06,
+ * scampwr.exe): with REMP384 set, enabling 0x0F/0x10 leaves C/D reading open-bus FF;
+ * clearing 0x03 bit4 first makes D0000/C800 genuine R/W RAM (w55->55, wAA->AA).
+ * Idempotent (no-op once cleared), so done on every RW/RO enable; the write/read-back
+ * VERIFY is still the backstop if a part ignores it. */
+#define SCAMP_RAMMAP   0x03
+#define SCAMP_REMP384  0x10
+static void scamp_ungate_remap(void)
+{
+    unsigned char v = legacy_read_reg(0xEC, 0xED, SCAMP_RAMMAP);
+    if (v & SCAMP_REMP384)
+        legacy_write_reg(0xEC, 0xED, SCAMP_RAMMAP, (unsigned char)(v & ~SCAMP_REMP384));
+}
+
 static int c12_probe(void)
 {
     unsigned char r0 = legacy_read_reg(0xEC, 0xED, 0x00);
     if (r0 == 0xFF) return 0;
     return ((r0 & 0xF8) == 0xD0) ? 1 : 0;      /* SCAMP signature */
 }
-static int c12_shadow_set(int r, int m) { return packed2_set(&d_scamp, r, m); }
+static int c12_shadow_set(int r, int m)
+{
+    if (m == SHADOW_RW || m == SHADOW_RO) scamp_ungate_remap();
+    return packed2_set(&d_scamp, r, m);
+}
 static int c12_shadow_get(int r)        { return packed2_get(&d_scamp, r); }
 
 const chipset_ops_t ops_vlsi_scamp = {
@@ -503,7 +525,11 @@ static int c13_probe(void)
     if (r0 == 0xFF) return 0;
     return ((r0 & 0xEC) == 0xE0) ? 1 : 0;      /* TOPCAT signature (distinct from SCAMP) */
 }
-static int c13_shadow_set(int r, int m) { return packed2_set(&d_topcat, r, m); }
+static int c13_shadow_set(int r, int m)
+{
+    if (m == SHADOW_RW || m == SHADOW_RO) scamp_ungate_remap();   /* same RAMMAP gate */
+    return packed2_set(&d_topcat, r, m);
+}
 static int c13_shadow_get(int r)        { return packed2_get(&d_topcat, r); }
 
 const chipset_ops_t ops_vlsi_topcat = {

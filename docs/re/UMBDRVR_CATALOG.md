@@ -115,8 +115,8 @@ map yields 0 UMBs, never corruption). Host-tested (`test_ck286.c`, 91 checks).
 | 08 | OPTi 82C496| **LIVE** | Class B, structural detect |
 | 09 | OPTi 82C391| **LIVE** | Class B, C/D window only |
 | 14 | SiS 82C382 | **LIVE** | Class B, structural detect |
-| 12 | VLSI SCAMP | **LIVE** | Class C (0xEC/0xED), 2-bit packed, best-effort |
-| 13 | VLSI TOPCAT| **LIVE** | Class C, 2-bit packed, best-effort |
+| 12 | VLSI SCAMP | **86Box-PROVEN** | Class C (0xEC/0xED), 2-bit packed; +REMP384(0x03 b4) un-gate — R/W verified on cmdsl386sx25 |
+| 13 | VLSI TOPCAT| **LIVE** | Class C, 2-bit packed; shares REMP384 un-gate (same 0x03 gate) |
 | 15 | SUNTAC     | **LIVE** | Class C, master+protect, best-effort |
 | 11 | Zymos e88C | **LIVE** | packed2 + config-lock, weak detect (last) |
 | 02 | VLSI-20x   | catalogued | bespoke `0x9F` 8x-write single 16-bit reg (untestable I/O) |

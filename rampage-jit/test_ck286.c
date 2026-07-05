@@ -233,14 +233,28 @@ int main(void)
     chk("region4 (D0000) RW -> reg 0x10 (DAXS) = RI|WI (0x03)", (cksim_get_reg(0x10) & 0x03) == 0x03);
     cs->shadow_set(0, SHADOW_DISABLED);
     chk("shadow_get(0)==DISABLED", cs->shadow_get(0) == SHADOW_DISABLED);
+    /* REMP384 un-gate (PROVEN on 86Box cmdsl386sx25 2026-07-06): an RW/RO enable
+     * must clear the global RAMMAP(0x03) bit4 remap gate, else C/D stays external
+     * (open-bus FF -> verify fails -> 0 UMBs). DISABLED must NOT touch RAMMAP. */
+    cksim_set_reg(0x03, 0x35);          /* real cmdsl386sx25 initial (REMP384 set) */
+    cs->shadow_set(2, SHADOW_RW);
+    chk("SCAMP RW clears RAMMAP(0x03) REMP384 (0x35->0x25)", (cksim_get_reg(0x03) & 0x10) == 0);
+    cksim_set_reg(0x03, 0x10);
+    cs->shadow_set(2, SHADOW_RO);
+    chk("SCAMP RO also clears REMP384", (cksim_get_reg(0x03) & 0x10) == 0);
+    cksim_set_reg(0x03, 0x00);
+    cs->shadow_set(2, SHADOW_DISABLED);
+    chk("SCAMP DISABLED leaves RAMMAP untouched", cksim_get_reg(0x03) == 0x00);
 
     printf("\n[VLSI TOPCAT /C=13]\n");
     cksim_reset(); cksim_set_ports(0xEC, 0xED);
     cksim_set_reg(0x00, 0xE0);          /* reg0 & 0xEC == 0xE0 (not SCAMP) */
     cs = ck286_detect();
     chk("detected as VLSI TOPCAT", cs == &ops_vlsi_topcat);
+    cksim_set_reg(0x03, 0x10);          /* REMP384 set */
     cs->shadow_set(0, SHADOW_RW);
     chk("region0 (C0000) RW -> reg 0x11 field = write+read (0x03)", (cksim_get_reg(0x11) & 0x03) == 0x03);
+    chk("TOPCAT RW also clears RAMMAP REMP384", (cksim_get_reg(0x03) & 0x10) == 0);
 
     printf("\n[SUNTAC ST62C24x /C=15]\n");
     cksim_reset(); cksim_set_ports(0xEC, 0xED);
