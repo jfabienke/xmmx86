@@ -264,12 +264,12 @@ int main(void)
     chk("detected as VLSI VL82C20x", cs == &ops_vlsi_vl82c20x);
     chk("uses port 0x9F", cs && cs->index_port == 0x9F && cs->data_port == 0x9F);
     cs->shadow_set(0, SHADOW_RW);       /* region0 -> C0000 (64K seg bit2) */
-    chk("C0000 RW -> AH bit2 (enable) set", (((cksim_get_vl20x() >> 8) >> 2) & 1) == 1);
-    chk("C0000 RW -> AL bit2 (R/W) set",    ((cksim_get_vl20x() >> 2) & 1) == 1);
+    chk("C0000 RW -> RER(AH) bit2 set",     (((cksim_get_vl20x() >> 8) >> 2) & 1) == 1);
+    chk("C0000 RW -> WPR(AL) bit2 clear",   ((cksim_get_vl20x() >> 2) & 1) == 0);  /* clear = writeable */
     chk("shadow_get(0)==RW", cs->shadow_get(0) == SHADOW_RW);
     cs->shadow_set(0, SHADOW_RO);
-    chk("RO -> AL bit2 clear (protected)",  ((cksim_get_vl20x() >> 2) & 1) == 0);
-    chk("RO -> AH bit2 still set",          (((cksim_get_vl20x() >> 8) >> 2) & 1) == 1);
+    chk("RO -> WPR(AL) bit2 set (protected)", ((cksim_get_vl20x() >> 2) & 1) == 1);
+    chk("RO -> RER(AH) bit2 still set",     (((cksim_get_vl20x() >> 8) >> 2) & 1) == 1);
     chk("shadow_get(0)==RO", cs->shadow_get(0) == SHADOW_RO);
     cs->shadow_set(4, SHADOW_RW);       /* region4 -> D0000 (64K seg bit3) */
     chk("D0000 RW -> AH bit3 set", (((cksim_get_vl20x() >> 8) >> 3) & 1) == 1);
@@ -283,21 +283,21 @@ int main(void)
     /* ---- /C=10 OPTi 82C682 (EISA nibble bank 0xC36-0xC3F) ---- */
     printf("\n[OPTi 82C682 /C=10]\n");
     cksim_reset();
-    { int i; for (i = 0; i < 10; i++) cksim_set_682(i, 0x3); }  /* all shadow-en RO: valid sig */
+    { int i; for (i = 0; i < 10; i++) cksim_set_682(i, 0x3); }  /* all RE+WE: valid signature */
     cs = ck286_detect();
     chk("detected as OPTi 82C682", cs == &ops_opti_82c682);
     chk("uses port bank 0xC36", cs && cs->index_port == 0xC36);
     cs->shadow_set(0, SHADOW_RW);       /* region0 -> C0000 nibble at port 0xC36 (idx0) */
-    chk("C0000 RW -> nibble 0x7", cksim_get_682(0) == 0x7);
+    chk("C0000 RW -> nibble 0x3 (RE+WE)", cksim_get_682(0) == 0x3);
     chk("shadow_get(0)==RW", cs->shadow_get(0) == SHADOW_RW);
     cs->shadow_set(0, SHADOW_RO);
-    chk("RO -> nibble 0x3", cksim_get_682(0) == 0x3);
+    chk("RO -> nibble 0x1 (RE only)", cksim_get_682(0) == 0x1);
     chk("shadow_get(0)==RO", cs->shadow_get(0) == SHADOW_RO);
     cs->shadow_set(7, SHADOW_RW);       /* region7 -> DC000 nibble at port 0xC3D (idx7) */
-    chk("region7 -> nibble idx7 == 0x7", cksim_get_682(7) == 0x7);
-    chk("region0 nibble idx0 untouched by region7", cksim_get_682(0) == 0x3);
+    chk("region7 -> nibble idx7 == 0x3", cksim_get_682(7) == 0x3);
+    chk("region0 nibble idx0 untouched by region7", cksim_get_682(0) == 0x1);
     cs->shadow_set(0, SHADOW_DISABLED);
-    chk("DISABLED -> nibble 0x8", cksim_get_682(0) == 0x8);
+    chk("DISABLED -> nibble 0x8 (ROM)", cksim_get_682(0) == 0x8);
     chk("shadow_get(0)==DISABLED", cs->shadow_get(0) == SHADOW_DISABLED);
     /* float rejection: all-0xF nibbles -> word 0xFFFF & 0x4444 != 0 */
     cksim_reset();

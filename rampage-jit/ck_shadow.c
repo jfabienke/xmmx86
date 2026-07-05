@@ -717,13 +717,15 @@ static int c02_shadow_set(int region, int mode)
     en  = (unsigned char)(ax >> 8);
     wp  = (unsigned char)ax;
     if (mode == SHADOW_DISABLED) {
-        en &= (unsigned char)~(1u << seg);         /* drop shadow enable; leave WP bit    */
+        en &= (unsigned char)~(1u << seg);         /* drop RER (shadow read) enable       */
     } else {
-        en |= (unsigned char)(1u << seg);          /* enable shadow for this 64K          */
-        if (mode == SHADOW_RW) wp |= (unsigned char)(1u << seg);      /* AL set  = R/W     */
-        else                   wp &= (unsigned char)~(1u << seg);     /* AL clear = protect */
+        en |= (unsigned char)(1u << seg);          /* RER: enable shadow read for this 64K */
+        /* WPR polarity (VL82C202 databook Table 2): bit SET = write-PROTECTED,
+         * CLEAR = writeable. So R/W clears the bit, RO sets it. */
+        if (mode == SHADOW_RW) wp &= (unsigned char)~(1u << seg);     /* WPR clear = R/W    */
+        else                   wp |= (unsigned char)(1u << seg);      /* WPR set  = protect */
     }
-    vl20x_write16(((unsigned int)en << 8) | wp);
+    vl20x_write16(((unsigned int)en << 8) | wp);   /* AH first -> RER, AL second -> WPR */
     return HAL_OK;
 }
 static int c02_shadow_get(int region)
@@ -732,8 +734,8 @@ static int c02_shadow_get(int region)
     if (region < 0 || region >= 8) return HAL_ERR_PARAM;
     seg = c02_seg(region);
     ax  = vl20x_read16();
-    if (!(((ax >> 8) >> seg) & 1u)) return SHADOW_DISABLED;   /* enable (AH) bit clear     */
-    return ((ax >> seg) & 1u) ? SHADOW_RW : SHADOW_RO;        /* WP (AL) bit               */
+    if (!(((ax >> 8) >> seg) & 1u)) return SHADOW_DISABLED;   /* RER (AH) bit clear        */
+    return ((ax >> seg) & 1u) ? SHADOW_RO : SHADOW_RW;        /* WPR (AL) set = protected  */
 }
 /* reg 0 = AH (enable byte), reg 1 = AL (WP byte) -- diagnostic parity only. */
 static int c02_reg_read(int reg)
@@ -766,16 +768,17 @@ const chipset_ops_t ops_vlsi_vl82c20x = {
  * region-state nibble. Region r's nibble sits at port 0xC36+r (config byte b's
  * low nibble at 0xC36+2b, high nibble at 0xC37+2b -- so consecutive regions land
  * on consecutive ports). Nibble states, RE of UMB_DRVR /C=10 handler 0x212e-
- * 0x226e (docs/re/umbdrvr-chipsets/c10-82c682.md): 0x3 = shadow-enabled (RO),
- * 0x7 = shadow-enabled + R/W (bit2 = write-enable, cleared by the driver's
- * ~0x02 protect AND-mask), 0x8 = disabled (the teardown value). 16K granularity
- * C0000-DFFFF; the E0000/F0000 64K blocks (nibbles 8,9) are left to BIOS. No
- * DRAM relocation -> no extended-memory penalty. HOST-GOLDEN ONLY -- no 86Box
- * 82C682 model; the per-nibble bit assignment is INFERRED from the driver's OR
- * (0x7/0x3) and AND-clear masks + DOC, validated against the register-level sim. */
-#define C10_DIS  0x8
-#define C10_RO   0x3
-#define C10_RW   0x7
+ * 0x226e (docs/re/umbdrvr-chipsets/c10-82c682.md). Per-block 4-bit field
+ * (OPTi-386/486WB EISA Databook, 82C682 MCC 2.3, CONFIRMED): bit0=RE (read from
+ * DRAM), bit1=WE (write-enable), bit2=CE (cacheable), bit3=ROM (ROMCS decode,
+ * inhibits DRAM read). So 0x3=RE+WE=R/W shadow, 0x1=RE-only=read-only shadow,
+ * 0x8=ROM=disabled. 16K granularity C0000-DFFFF; the E0000/F0000 64K blocks
+ * (nibbles 8,9) are left to BIOS. No DRAM relocation -> no extended-memory
+ * penalty. The register bank is 10 independent 4-bit ports (databook), one per
+ * block. No 86Box 82C682 model exists; encoding is now datasheet-CONFIRMED. */
+#define C10_DIS  0x8   /* ROM=1: DRAM read inhibited (shadow disabled)         */
+#define C10_RO   0x1   /* RE only: read shadow from DRAM, writes not enabled   */
+#define C10_RW   0x3   /* RE+WE: read/write shadow (a usable UMB)              */
 static void c10_read5(unsigned char *b)
 {
     int i;
@@ -815,8 +818,8 @@ static int c10_shadow_get(int region)
     unsigned char nib;
     if (region < 0 || region >= 8) return HAL_ERR_PARAM;
     nib = (unsigned char)(io_read_byte(0xC36 + region) & 0x0F);
-    if ((nib & 0x3) != 0x3) return SHADOW_DISABLED;    /* shadow-enable = bits0,1 both set */
-    return (nib & 0x4) ? SHADOW_RW : SHADOW_RO;         /* bit2 = write-enable */
+    if ((nib & 0x8) || !(nib & 0x1)) return SHADOW_DISABLED;  /* ROM set, or read not enabled */
+    return (nib & 0x2) ? SHADOW_RW : SHADOW_RO;               /* bit1 = write-enable */
 }
 /* diagnostic parity: regs 0..4 = the 5 config bytes (lo+hi nibble reassembled). */
 static int c10_reg_read(int reg)
