@@ -24,6 +24,10 @@
 #                                     it verifies, falling back LOW otherwise.
 #   ./build_loadhigh.sh LOADHIGH   -> accepted for compatibility; now a no-op.
 #
+# Chipset shadow-RAM UMB provisioning (#126) is ON BY DEFAULT (verify-gated, INIT-
+# only blob; ~8 KB larger .SYS, 0 resident bytes). Build the lean byte-identical
+# resident with  NOCHIP=1 ./build_loadhigh.sh  (21400 B / sha 1db1a8fad48b3c9f).
+#
 # Requires Open Watcom (wcc/wlink) + NASM on PATH and $WATCOM set.
 # ============================================================================
 set -e
@@ -234,9 +238,17 @@ fi
 #     _ITEXT (zero resident bytes). chip_head is linked FIRST so its entry table is
 #     at the blob base. Links ck_io (0x22/0x23 + generic I/O) + umamap/uma_io (the
 #     classifier); no board JIT, no mover -- a tiny, tier-agnostic 8086-safe blob. ---
+# Chipset shadow-RAM UMB provisioning (#126) is ON BY DEFAULT as of 2026-07-05:
+# 86Box-validated that SCAT shadow blocks become genuine R/W UMBs (scatwr.exe on
+# deskmaster286), and the uma_find write/read-back verify below is UNCONDITIONAL,
+# so a wrong/absent shadow map yields 0 extra UMBs, never corruption. ck286_detect
+# no-ops on machines with no recognized shadow chipset, so it is harmless there.
+# The blob is INIT-only (reclaimed, zero resident bytes) but adds ~8 KB to the .SYS
+# file on disk. Build the lean, byte-identical resident (no chipset UMBs) with NOCHIP=1.
+if [ -z "$NOCHIP" ]; then CHIP=1; fi
 CHIP_STUB=""
 if [ -n "$CHIP" ]; then
-  echo "== CHIP: building the chipset shadow-RAM UMB blob =="
+  echo "== CHIP: building the chipset shadow-RAM UMB blob (default; NOCHIP=1 to omit) =="
   # DMAGATE=1 (composable with CHIP): compile the DMA-reachability gate into the
   # blob so a shadowed block is offered as a UMB only if an 8237 DMA cycle reaches
   # it (fail-open if untrusted). Off by default -> blob byte-identical.
