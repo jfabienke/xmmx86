@@ -223,13 +223,14 @@ int main(void)
     chk("detected as VLSI SCAMP", cs == &ops_vlsi_scamp);
     chk("uses ports 0xEC/0xED", cs && cs->index_port == 0xEC && cs->data_port == 0xED);
     cs->shadow_set(0, SHADOW_RW);
-    chk("region0 (C0000) -> field4 = reg 0x0F map (0x01)", (cksim_get_reg(0x0F) & 0x03) == 0x01);
+    /* SCAMP encoding (86Box scamp.c): field bit0=write-int, bit1=read-int -> RW=RI|WI=0x03 */
+    chk("region0 (C0000) RW -> reg 0x0F (CAXS) field = RI|WI (0x03)", (cksim_get_reg(0x0F) & 0x03) == 0x03);
     chk("shadow_get(0)==RW", cs->shadow_get(0) == SHADOW_RW);
     cs->shadow_set(0, SHADOW_RO);
-    chk("RO -> reg 0x0F field = map+WP (0x03)", (cksim_get_reg(0x0F) & 0x03) == 0x03);
+    chk("RO -> reg 0x0F field = RI|WE (0x02)", (cksim_get_reg(0x0F) & 0x03) == 0x02);
     chk("shadow_get(0)==RO", cs->shadow_get(0) == SHADOW_RO);
     cs->shadow_set(4, SHADOW_RW);
-    chk("region4 (D0000) -> field8 = reg 0x10", (cksim_get_reg(0x10) & 0x03) == 0x01);
+    chk("region4 (D0000) RW -> reg 0x10 (DAXS) = RI|WI (0x03)", (cksim_get_reg(0x10) & 0x03) == 0x03);
     cs->shadow_set(0, SHADOW_DISABLED);
     chk("shadow_get(0)==DISABLED", cs->shadow_get(0) == SHADOW_DISABLED);
 
@@ -239,7 +240,7 @@ int main(void)
     cs = ck286_detect();
     chk("detected as VLSI TOPCAT", cs == &ops_vlsi_topcat);
     cs->shadow_set(0, SHADOW_RW);
-    chk("region0 (C0000) -> field8 = reg 0x11", (cksim_get_reg(0x11) & 0x03) == 0x01);
+    chk("region0 (C0000) RW -> reg 0x11 field = write+read (0x03)", (cksim_get_reg(0x11) & 0x03) == 0x03);
 
     printf("\n[SUNTAC ST62C24x /C=15]\n");
     cksim_reset(); cksim_set_ports(0xEC, 0xED);

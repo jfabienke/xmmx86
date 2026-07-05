@@ -403,26 +403,47 @@ static int reg_write_ecED(int reg, int val)
     return HAL_OK;
 }
 
-/*--- VLSI SCAMP (/C=12) + TOPCAT (/C=13): 2-bit-per-16K packed shadow map -----
- * regions 0-3 live in base_reg (2 bits each: bit(2k)=map, bit(2k+1)=WP INFERRED),
- * regions 4-7 in base_reg+1, ... A shadowed R/W region = map set, WP clear; RO =
- * both set; disabled = both clear. SCAMP base 0x0E, TOPCAT base 0x0F. The global
- * 0xFB/0xF9 WP arm/release burst gesture is skipped (VERIFY-gated best-effort).  */
-/* field_base = the chip's segment index of C0000, so the provisioner's C0000-based
- * region (region 0 = C0000, matching chipset_umb.c / mm_adapt_chipset) maps to the
- * right packed field. SCAMP/TOPCAT number A/B first, so C0000 is not field 0. */
-typedef struct { unsigned int idx, data; unsigned char base_reg, field_base; } packed2_desc_t;
+/*--- 2-bit-per-16K packed shadow map (VLSI SCAMP/TOPCAT + Zymos) --------------
+ * regions 0-3 live in base_reg (2 bits each), regions 4-7 in base_reg+1, ...
+ * field_base = the chip's segment index of C0000, so the provisioner's C0000-based
+ * region 0 maps to the right packed field (SCAMP/TOPCAT number A/B first).
+ *
+ * The 2-bit field SEMANTICS differ by chip (`enc`):
+ *  - P2_ENC_WRRD (SCAMP/TOPCAT): bit(2k)=write-to-shadow, bit(2k+1)=read-from-shadow.
+ *    CONFIRMED against 86Box's boot-tested `src/chipset/scamp.c`
+ *    (`scamp_mem_update_state`, MEM_FLAG_WRITE=0x01/READ=0x02): field 3=RI|WI (R/W
+ *    shadow), 2=RI|WE (read shadow, write external = RO), 1=RE|WI (read ROM = NOT a
+ *    usable UMB), 0=RE|WE (disabled). SCAMP CAXS=0x0f etc. Earlier this file INFERRED
+ *    {bit=map, bit+1=WP} from UMB_DRVR and wrote RW=0b01 -- which on real SCAMP is
+ *    read-from-ROM (a dead UMB). Corrected 2026-07-05.
+ *  - P2_ENC_MAPWP (Zymos /C=11, still INFERRED from UMB_DRVR): bit(2k)=map/enable,
+ *    bit(2k+1)=write-protect. RW=map only (0b01), RO=map+WP (0b11). No 86Box model
+ *    to check against, so its historical encoding is preserved untouched.
+ * The global 0xFB/0xF9 WP arm/release burst gesture is skipped (VERIFY-gated).     */
+#define P2_ENC_MAPWP  0   /* bit=map/enable, bit+1=write-protect  (Zymos, INFERRED)      */
+#define P2_ENC_WRRD   1   /* bit=write-internal, bit+1=read-internal (SCAMP/TOPCAT, 86Box) */
+typedef struct { unsigned int idx, data; unsigned char base_reg, field_base, enc; } packed2_desc_t;
 
 static int packed2_set(const packed2_desc_t *p, int region, int mode)
 {
     int field = p->field_base + region;
     unsigned char reg = (unsigned char)(p->base_reg + (field >> 2));
-    int sh = (field & 3) * 2;                  /* field: bit sh=map, sh+1=WP */
+    int sh = (field & 3) * 2;
     unsigned char v = legacy_read_reg(p->idx, p->data, reg);
+    unsigned char f;                           /* the 2-bit field value to store */
+    if (p->enc == P2_ENC_WRRD) {               /* bit0=write-int, bit1=read-int */
+        if      (mode == SHADOW_RW)       f = 3;   /* read + write shadow            */
+        else if (mode == SHADOW_RO)       f = 2;   /* read shadow, write external    */
+        else if (mode == SHADOW_DISABLED) f = 0;
+        else return HAL_ERR_PARAM;
+    } else {                                   /* bit0=map, bit1=WP (legacy INFERRED) */
+        if      (mode == SHADOW_RW)       f = 1;   /* map, no WP                     */
+        else if (mode == SHADOW_RO)       f = 3;   /* map + WP                       */
+        else if (mode == SHADOW_DISABLED) f = 0;
+        else return HAL_ERR_PARAM;
+    }
     v &= (unsigned char)~(3u << sh);
-    if (mode == SHADOW_RW)      v |= (unsigned char)(1u << sh);          /* map, no WP */
-    else if (mode == SHADOW_RO) v |= (unsigned char)(3u << sh);          /* map + WP  */
-    else if (mode != SHADOW_DISABLED) return HAL_ERR_PARAM;
+    v |= (unsigned char)((f & 3u) << sh);
     legacy_write_reg(p->idx, p->data, reg, v);
     return HAL_OK;
 }
@@ -432,8 +453,13 @@ static int packed2_get(const packed2_desc_t *p, int region)
     unsigned char reg = (unsigned char)(p->base_reg + (field >> 2));
     int sh = (field & 3) * 2;
     unsigned char v = legacy_read_reg(p->idx, p->data, reg);
-    if (!((v >> sh) & 1)) return SHADOW_DISABLED;          /* map bit clear */
-    return ((v >> (sh + 1)) & 1) ? SHADOW_RO : SHADOW_RW;  /* WP bit */
+    unsigned char f = (unsigned char)((v >> sh) & 3);
+    if (p->enc == P2_ENC_WRRD) {               /* bit1=read-int gates readability */
+        if (!(f & 2)) return SHADOW_DISABLED;      /* not read-internal -> dead      */
+        return (f & 1) ? SHADOW_RW : SHADOW_RO;    /* + write-int?                   */
+    }
+    if (!(f & 1)) return SHADOW_DISABLED;          /* legacy: map bit clear          */
+    return (f & 2) ? SHADOW_RO : SHADOW_RW;        /* WP bit                         */
 }
 
 /* C0000 = field 4 on SCAMP (A/B occupy the first 4 32K fields), field 8 on TOPCAT
@@ -448,8 +474,8 @@ static int packed2_get(const packed2_desc_t *p, int region)
  * offer A/B/F to any TOPCAT part -- so the non-'A' DMA restriction is enforced by
  * construction, and the eventual DMA-reachability gate (dma_probe.c) is a second
  * net for the C/D window itself. No revision check is needed while we stay C/D. */
-static const packed2_desc_t d_scamp  = { 0xEC, 0xED, 0x0E, 4 };
-static const packed2_desc_t d_topcat = { 0xEC, 0xED, 0x0F, 8 };
+static const packed2_desc_t d_scamp  = { 0xEC, 0xED, 0x0E, 4, P2_ENC_WRRD };
+static const packed2_desc_t d_topcat = { 0xEC, 0xED, 0x0F, 8, P2_ENC_WRRD };
 
 static int c12_probe(void)
 {
@@ -602,7 +628,7 @@ const chipset_ops_t ops_forex_frx36c300 = {
  * unlocks, 0x01 locks. Detect: reg 0x46 low nibble is a remap-config field whose
  * valid values exclude {1,2,3,5}; reject 0xFF (weak signature -> ordered last).
  * A0000-BFFFF is always remapped away (unusable). 16 regions C0000-FFFFF.        */
-static const packed2_desc_t d_zymos = { 0x22, 0x23, 0x42, 0 };
+static const packed2_desc_t d_zymos = { 0x22, 0x23, 0x42, 0, P2_ENC_MAPWP };
 static int c11_probe(void)
 {
     /* The driver trusts the user's /C=11; reg46 nibble 0 is a "valid" value for
