@@ -18,6 +18,13 @@ _Last updated: 2026-07-05 09:40 (local)_
 > No emulator models VL82C20x (86Box/MAME/PCem all model the later 0xEC/0xED SCAMP
 > generation, architecturally different). Soft real-world witness: VOGONS t=81482
 > (UMB_DRVR + VL82C202 → ~170 KB UMBs).
+>
+> **TRIPLE-CONFIRMED by VLSI's own VEMM.ASM source (©1989, artifacts/vendor-tsr/vlsi/):**
+> the WPR polarity fix is vindicated — `TEST AL,WPMASK / JZ usable` means bit SET =
+> write-PROTECTED. Also: unlock = 8 don't-care accesses then access 9 = RER, access 10
+> = WPR (comment "(8+1 TIMES)"); RER SET = read-ENABLED; per-64K bit0=A0000..bit4=E0000
+> (VEMM uses bits 0-4 only; F=BIOS). VEMM uses UNIFORM accesses (all IN to read / all
+> OUT to write) — our transport now matches that real-hardware-safe pattern.
 
 - **CPU**: 286 / 386SX (DOC line 619)
 - **Handler**: 0x13E0–0x14DA (helpers 0x13A8 write, 0x13C4 read; phase-2 fragment at 0x14C8)

@@ -304,6 +304,33 @@ int main(void)
     { int i; for (i = 0; i < 10; i++) cksim_set_682(i, 0xF); }
     chk("0xF float -> not 82C682", ck286_detect() != &ops_opti_82c682);
 
+    /* ---- /C=17 SiS 85C310 (idx 0x83 window, coarse GLOBAL shadow) ---- */
+    printf("\n[SiS 85C310 /C=17]\n");
+    cksim_reset();
+    cksim_set_sis(0x00, 0x00);          /* install SiS; Reg00=Reg01=0 (shadow off) */
+    cksim_set_reg(0x03, 0x00);          /* reg03 bit6 clear = present/unlocked */
+    cs = ck286_detect();
+    chk("detected as SiS 85C310", cs == &ops_sis_85c310);
+    chk("uses 0x22/0x23", cs && cs->index_port == 0x22 && cs->data_port == 0x23);
+    cs->shadow_set(0, SHADOW_RW);       /* region0 -> C0000 (64K) */
+    chk("C RW -> Reg00 CEN+WREN set", (cksim_get_sis(0) & 0x03) == 0x03);
+    chk("C RW -> Reg01 RDEN set",     (cksim_get_sis(1) & 0x40) == 0x40);
+    chk("shadow_get(0)==RW", cs->shadow_get(0) == SHADOW_RW);
+    cs->shadow_set(0, SHADOW_RO);
+    chk("C RO -> Reg00 WREN clear (global protect)", (cksim_get_sis(0) & 0x02) == 0x00);
+    chk("C RO -> CEN still set",       (cksim_get_sis(0) & 0x01) == 0x01);
+    chk("shadow_get(0)==RO", cs->shadow_get(0) == SHADOW_RO);
+    cs->shadow_set(4, SHADOW_RW);       /* region4 -> D0000 needs the 128K bit */
+    chk("D RW -> Reg00 128K bit set",  (cksim_get_sis(0) & 0x08) == 0x08);
+    chk("shadow_get(4)==RW", cs->shadow_get(4) == SHADOW_RW);
+    chk("GLOBAL WP: get(0) also RW now", cs->shadow_get(0) == SHADOW_RW);  /* D-RW re-enabled global write */
+    cs->shadow_set(0, SHADOW_DISABLED); /* clears C enable (coarse -> drops all) */
+    chk("C disabled -> Reg00 CEN clear", (cksim_get_sis(0) & 0x01) == 0x00);
+    chk("shadow_get(0)==DISABLED", cs->shadow_get(0) == SHADOW_DISABLED);
+    /* no SiS installed -> idx-0x83 window floats 0xFF -> not detected */
+    cksim_reset(); cksim_set_reg(0x03, 0x00);
+    chk("no SiS window -> not 85C310", ck286_detect() != &ops_sis_85c310);
+
     /* ---- Class A stragglers: Forex + Zymos (0x22/0x23) ---- */
     printf("\n[Forex FRX36C300 /C=03]\n");
     cksim_reset();

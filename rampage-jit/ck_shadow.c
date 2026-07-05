@@ -679,23 +679,25 @@ const chipset_ops_t ops_zymos_e88c311 = {
  * own DOC warns of exactly this, advising exclusion of a 64K's non-ROM half.      */
 static int c02_seg(int region) { return 2 + (region >> 2); }   /* C0000->bit2, D0000->bit3 */
 
-/* The single 16-bit config reg behind port 0x9F: read = arm (out 0x9F,0x00 x8)
- * then IN twice -> AH,AL; write = arm (out 0x9F,AL x8) then OUT AH, OUT AL.
- * Returns/takes (AH<<8)|AL. UMB_DRVR helpers 0x13C4 (read) / 0x13A8 (write). */
+/* Two 8-bit config regs behind port 0x9F: RER (read/shadow-enable) then WPR
+ * (write-protect). Access 9 = RER, access 10 = WPR; the first 8 are don't-care.
+ * VLSI's own VEMM.ASM uses UNIFORM accesses (all IN to read, all OUT to write) --
+ * we match that (real-hardware safe) rather than mixing writes-to-arm then reads.
+ * Returns/takes (RER<<8)|WPR. UMB_DRVR helpers 0x13C4 (read) / 0x13A8 (write). */
 static unsigned int vl20x_read16(void)
 {
-    int i; unsigned char ah, al;
-    for (i = 0; i < 8; i++) io_write_byte(0x9F, 0x00);
-    ah = io_read_byte(0x9F);
-    al = io_read_byte(0x9F);
-    return ((unsigned int)ah << 8) | al;
+    int i; unsigned char rer, wpr;
+    for (i = 0; i < 8; i++) (void)io_read_byte(0x9F);   /* 8 don't-care IN = arm */
+    rer = io_read_byte(0x9F);                           /* access 9  = RER */
+    wpr = io_read_byte(0x9F);                           /* access 10 = WPR */
+    return ((unsigned int)rer << 8) | wpr;
 }
 static void vl20x_write16(unsigned int ax)
 {
     int i;
-    for (i = 0; i < 8; i++) io_write_byte(0x9F, (unsigned char)(ax & 0xFFu));  /* arm with AL */
-    io_write_byte(0x9F, (unsigned char)((ax >> 8) & 0xFFu));                    /* AH first */
-    io_write_byte(0x9F, (unsigned char)(ax & 0xFFu));                          /* AL second */
+    for (i = 0; i < 8; i++) io_write_byte(0x9F, (unsigned char)(ax & 0xFFu));   /* 8 arm OUT */
+    io_write_byte(0x9F, (unsigned char)((ax >> 8) & 0xFFu));                    /* access 9  = RER */
+    io_write_byte(0x9F, (unsigned char)(ax & 0xFFu));                          /* access 10 = WPR */
 }
 
 static int c02_probe(void)
@@ -844,4 +846,109 @@ const chipset_ops_t ops_opti_82c682 = {
     generic_port92_a20_get, generic_port92_a20_set,
     5, 0x00, c10_reg_read, c10_reg_write,   /* 5 config bytes at 0xC36..0xC3F */
     0, 0xC36, 0xC37
+};
+
+/*--- /C=17  SiS 85C310 (386DX) ------------------------------------------------
+ * Shadow config via index 0x83 (OUT 0x22,0x83) then TWO contiguous accesses to
+ * port 0x23 = Register 00, Register 01 (auto-advance). CONFIRMED by the SiS 85C310
+ * databook Rev 1.1 (pp.1-5/1-6/1-10..1-14) AND 86Box sis_85c310.c:
+ *   Reg00 bit0 (0x01) = C000 shadow enable; bit1 (0x02) = GLOBAL write-enable;
+ *   bit3 (0x08) = 128K mode (extends the video shadow to D0000-DFFFF).
+ *   Reg01 bit6 (0x40) = GLOBAL read-enable.
+ * Protection is GLOBAL, granularity COARSE (C=64K, C+D=128K -- NO per-16K bitmap;
+ * the driver's "16k" is its /M= exclusion granularity, not the hardware enable).
+ * We expose the C/D 8-region window: regions 0-3 (C) need bit0, regions 4-7 (D)
+ * need bit0+bit3; read/write enable are GLOBAL so the last set wins for all shadow.
+ * Every access is wrapped by 3 reads of port 0x822 (refresh off) / 3 reads (on).
+ * There is NO port 0x92 (0x92 in the driver is A20, not config -- earlier RE
+ * misattribution, corrected via the databook). See c17-opti-85c310.md.
+ * Detection has no chip-ID (databook documents none) -> best-effort + VERIFY-gated. */
+#define SIS_R0_CEN   0x01   /* Reg00 bit0: C000 shadow enable            */
+#define SIS_R0_WREN  0x02   /* Reg00 bit1: GLOBAL shadow write-enable    */
+#define SIS_R0_128K  0x08   /* Reg00 bit3: 128K mode (adds D0000-DFFFF)  */
+#define SIS_R1_RDEN  0x40   /* Reg01 bit6: GLOBAL shadow read-enable     */
+
+static void c17_refresh(void)
+{ (void)io_read_byte(0x822); (void)io_read_byte(0x822); (void)io_read_byte(0x822); }
+static void c17_read2(unsigned char *r0, unsigned char *r1)
+{
+    c17_refresh();
+    io_write_byte(0x22, 0x83);
+    *r0 = io_read_byte(0x23);      /* Register 00 */
+    *r1 = io_read_byte(0x23);      /* Register 01 */
+    c17_refresh();
+}
+static void c17_write2(unsigned char r0, unsigned char r1)
+{
+    c17_refresh();
+    io_write_byte(0x22, 0x83);
+    io_write_byte(0x23, r0);       /* Register 00 */
+    io_write_byte(0x23, r1);       /* Register 01 */
+    c17_refresh();
+}
+static int c17_probe(void)
+{
+    unsigned char r0, r1;
+    if (legacy_read_reg(0x22, 0x23, 0x03) & 0x40) return 0;   /* reg03 bit6 set = locked/absent */
+    c17_read2(&r0, &r1);
+    if (r0 == 0xFF && r1 == 0xFF) return 0;                   /* config window floats -> absent */
+    return 1;
+}
+static int c17_shadow_set(int region, int mode)
+{
+    unsigned char r0, r1;
+    if (region < 0 || region >= 8) return HAL_ERR_PARAM;
+    if (mode != SHADOW_DISABLED && mode != SHADOW_RO && mode != SHADOW_RW)
+        return HAL_ERR_PARAM;
+    c17_read2(&r0, &r1);
+    if (mode == SHADOW_DISABLED) {
+        if (region < 4) r0 &= (unsigned char)~SIS_R0_CEN;    /* drop C (coarse: also drops D) */
+        else            r0 &= (unsigned char)~SIS_R0_128K;   /* drop the 128K D extension     */
+    } else {
+        r0 |= SIS_R0_CEN;                                    /* enable C shadow               */
+        if (region >= 4) r0 |= SIS_R0_128K;                  /* extend to 128K for D          */
+        r1 |= SIS_R1_RDEN;                                   /* GLOBAL read-enable            */
+        if (mode == SHADOW_RW) r0 |= SIS_R0_WREN;            /* GLOBAL write-enable           */
+        else                   r0 &= (unsigned char)~SIS_R0_WREN;   /* GLOBAL write-protect    */
+    }
+    c17_write2(r0, r1);
+    return HAL_OK;
+}
+static int c17_shadow_get(int region)
+{
+    unsigned char r0, r1; int en;
+    if (region < 0 || region >= 8) return HAL_ERR_PARAM;
+    c17_read2(&r0, &r1);
+    en = (region < 4) ? (r0 & SIS_R0_CEN)
+                      : ((r0 & SIS_R0_CEN) && (r0 & SIS_R0_128K));
+    if (!en || !(r1 & SIS_R1_RDEN)) return SHADOW_DISABLED;
+    return (r0 & SIS_R0_WREN) ? SHADOW_RW : SHADOW_RO;        /* GLOBAL write-enable */
+}
+/* diagnostic parity: reg 0 = Reg00, reg 1 = Reg01. */
+static int c17_reg_read(int reg)
+{
+    unsigned char r0, r1;
+    c17_read2(&r0, &r1);
+    return (reg == 0) ? r0 : (reg == 1) ? r1 : 0;
+}
+static int c17_reg_write(int reg, int val)
+{
+    unsigned char r0, r1;
+    c17_read2(&r0, &r1);
+    if      (reg == 0) r0 = (unsigned char)val;
+    else if (reg == 1) r1 = (unsigned char)val;
+    else return HAL_ERR_PARAM;
+    c17_write2(r0, r1);
+    return HAL_OK;
+}
+
+const chipset_ops_t ops_sis_85c310 = {
+    "SiS 85C310", "SiS", "D", 40,
+    c17_probe,
+    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
+    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
+    8, c17_shadow_get, c17_shadow_set,
+    generic_port92_a20_get, generic_port92_a20_set,
+    2, 0x00, c17_reg_read, c17_reg_write,   /* Reg00 / Reg01 via the 0x83 window */
+    0, 0x22, 0x23
 };
