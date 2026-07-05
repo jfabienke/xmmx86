@@ -53,6 +53,13 @@ the 386+ unreal mover is unaffected. The **write** half of the fast path (device
 both 86Box and (by inference) hardware. Real-286 hardware (or an 86Box `opLOADALL` fix) is the gate for the
 286 read path.
 
+**QEMU cross-check (2026-07-05, `movtest.c`):** the read hang is **specific to 86Box's 286 LOADALL** — it does
+*not* reproduce on the 386+ read path. QEMU (no 286 model; 486 floor → the driver's **unreal** mover) runs the
+extended read cleanly: `g_xfer_self_test` (conv→ext→conv round-trip incl. the ext read-back) **PASSes**, an
+explicit `0x100000` read matches its `FFFF:` sentinel, and a `0x400000` round-trip is OK — no hang, correct
+data. QEMU can't exercise 286 LOADALL by construction, so the two are orthogonal: **tier-2 (386+) reads are
+proven on both emulators; only tier-1 (286 LOADALL) reads are broken, and only on 86Box.**
+
 **Still open:** (a) the co-designed **NIC driver** (3C515 / PCnet-ISA) is unwritten; (b) a
 **true card-arbitrated bus master** (not the 8237 path) — with constraint #3's CLI-can't-stop-it
 hazard — still needs real hardware, since 86Box has no ISA bus-master NIC (NE2000 = PIO); (c) the
