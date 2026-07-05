@@ -10,3 +10,4 @@ bench_host
 *.com
 build/
 flopdma.exe
+loadtest.exe

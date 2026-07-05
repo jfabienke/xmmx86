@@ -1,6 +1,6 @@
 # DMA-safe extended memory for ISA bus-master NICs on the 286
 
-_Last updated: 2026-07-04 16:10 CEST_
+_Last updated: 2026-07-05 08:20 CEST_
 
 The contract between the **XMMx86 memory manager** and a co-designed **ISA
 bus-master NIC driver** for a zero-copy-ish 286 network fast path: the NIC DMAs
@@ -39,9 +39,24 @@ back, full `memcmp` MATCH — so DMA lands at ≥1 MB and the "device writes ext
 it" contract holds (details in the Validation section). `dma_selftest` still deliberately does
 not claim gate #4 in-driver; this is the standalone e2e proof of the concern it defers.
 
+**⚠ CPU-side read path — 86Box 286 emulator wall (2026-07-05, `loadtest.c`):** the CPU reaches the
+XDMABUF via **286 LOADALL** windows, and LOADALL **reads** (extended→conventional, `DS.base ≥ 1 MB`)
+**hang the 286 in 86Box** — reproduced identically on a SCAT `deskmaster286` *and* a plain-AT `ibmat`.
+LOADALL **writes** (conv→extended, `ES.base ≥ 1 MB`) work fine and repeatedly (oracle-confirmed). Source
+cause: `opLOADALL` (`x86_ops_misc.h:891`) tracks a `CPU_STATUS_NOTFLATDS`/`NOTFLATSS` slow-path flag but
+has **no `NOTFLATES`**, so an extended **DS** (read source) and an extended **ES** (write target) take
+different core paths — only the DS-read path hangs. Real 286 hardware supports extended-DS reads (the
+documented LOADALL "unreal-mode" technique HIMEM-class movers used), so this is an **emulator limitation,
+not a defect in `loadall.asm`**. **Consequence:** the tier-1 (286) `xmem_*`/`xpkt_*` **read** primitives —
+and any 286 XMS-Move *fetch* — are **host-green but cannot be validated on 86Box** and currently hang there;
+the 386+ unreal mover is unaffected. The **write** half of the fast path (device→extended→…) is solid on
+both 86Box and (by inference) hardware. Real-286 hardware (or an 86Box `opLOADALL` fix) is the gate for the
+286 read path.
+
 **Still open:** (a) the co-designed **NIC driver** (3C515 / PCnet-ISA) is unwritten; (b) a
 **true card-arbitrated bus master** (not the 8237 path) — with constraint #3's CLI-can't-stop-it
-hazard — still needs real hardware, since 86Box has no ISA bus-master NIC (NE2000 = PIO).
+hazard — still needs real hardware, since 86Box has no ISA bus-master NIC (NE2000 = PIO); (c) the
+286 LOADALL **read** path above.
 
 ---
 
