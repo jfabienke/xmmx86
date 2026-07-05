@@ -1,6 +1,17 @@
 # /C=12  VLSI Technology SCAMP — VL82C310, VL82C311 (286/386SX), VL82C311L (286)
 
-_RE of UMB_DRVR.SYS 5.22, handler 0x2506–0x277c. Last updated 2026-07-03._
+_RE of UMB_DRVR.SYS 5.22, handler 0x2506–0x277c. Last updated 2026-07-06._
+
+> **✅ PROVEN R/W on live 86Box VLSI SCAMP (2026-07-06, `cmdsl386sx25` Commodore SL386SX-25,
+> `scampwr.exe`).** Detection confirmed (reg0=0xD6, `&0xF8==0xD0`). **KEY FINDING — a global gate our
+> host-golden model was missing:** `CFG_RAMMAP` (reg **0x03**) bit **4** `REMP384` remaps the top 384 KB
+> to extended memory and, while set (it is on this machine: 0x03=0x35), forces ALL C0000-DFFFF shadowing
+> external — enabling the per-16K R/W fields (0x0F/0x10) leaves the region reading open-bus 0xFF. Clearing
+> 0x03 bit4 first (reclaiming the 384 KB as shadow, the QEMM/386MAX trade-off) makes D0000/C800 genuine
+> R/W RAM (w55→55, wAA→AA). Confirmed against 86Box `scamp.c` `shadow_recalc` (line 764: `RAMMAP_REMP384`
+> gates the whole recalc). **`ck_shadow.c` `c12/c13_shadow_set` now clear REMP384 on every RW/RO enable**
+> (idempotent; verify-gated). Encoding otherwise confirmed: regs 0x0F(CAXS)/0x10(DAXS), 2-bit fields,
+> value 3 = read-int|write-int = R/W.
 
 - **CPU**: 286 / 386SX.
 - **Handler**: 0x2506–0x277c.
