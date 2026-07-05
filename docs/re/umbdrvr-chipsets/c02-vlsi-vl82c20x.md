@@ -1,11 +1,23 @@
 # /C=02  VLSI VL82C201 / VL82C202 / VL82C203 / VL82C204 (all 4 chips required)
 _Last updated: 2026-07-05 09:40 (local)_
 
-> **LIFTED 2026-07-05 (host-golden).** `ops_vlsi_vl82c20x` in `ck_shadow.c` (bespoke
-> port-0x9F 8×-arm transport `vl20x_read16/write16`; AH=enable/AL=WP per 64K; C/D
-> window folded onto segs bit2/bit3), wired into `ck286_detect`, host-sim'd via cksim
-> port 0x9F. 12 goldens in test_ck286 (105/105); default .SYS byte-identical (CHIP-only).
-> No 86Box VL82C20x model — validated against the register-level sim only (trusts this RE).
+> **LIFTED 2026-07-05 (host-golden), then DATASHEET-CONFIRMED + polarity-fixed.**
+> `ops_vlsi_vl82c20x` in `ck_shadow.c` (bespoke port-0x9F 8×-arm transport
+> `vl20x_read16/write16`; AH=RER/enable, AL=WPR/write-protect per 64K; C/D window on
+> segs bit2/bit3), wired into `ck286_detect`, host-sim'd via cksim port 0x9F.
+>
+> **1990 VTI Computer Products Databook, VL82C202 pp.4-118..4-120 (Tables 1&2)**
+> CONFIRMS: port 0x9F, 64K granularity, bit order b0=A0000..b5=F0000, and the unlock
+> (8 writes — data don't-care; 9th write = RER read-enable, 10th = WPR write-protect;
+> counter clears on any IOR / IOW-to-other-addr / reset / 10th write). **CORRECTED vs
+> the initial lift: WPR polarity is bit SET = write-PROTECTED, CLEAR = writeable** —
+> the first commit (7fc324a) had it inverted (would have write-protected every RW UMB,
+> the SCAMP failure class). Fixed 2026-07-05. Byte order in our explicit-byte helper
+> (AH first→RER, AL second→WPR) is correct; the "one 16-bit reg" is really two 8-bit
+> regs (RER then WPR). 12 goldens (116/116); default .SYS byte-identical (CHIP-only).
+> No emulator models VL82C20x (86Box/MAME/PCem all model the later 0xEC/0xED SCAMP
+> generation, architecturally different). Soft real-world witness: VOGONS t=81482
+> (UMB_DRVR + VL82C202 → ~170 KB UMBs).
 
 - **CPU**: 286 / 386SX (DOC line 619)
 - **Handler**: 0x13E0–0x14DA (helpers 0x13A8 write, 0x13C4 read; phase-2 fragment at 0x14C8)
