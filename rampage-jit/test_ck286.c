@@ -256,6 +256,30 @@ int main(void)
     cksim_set_reg(0x00, 0x20); cksim_set_reg(0x06, 0x04);  /* EMS mode set */
     chk("SUNTAC in EMS mode -> refused", ck286_detect() == 0);
 
+    /* ---- /C=02 VLSI VL82C20x (port 0x9F, 8x-arm 16-bit reg) ---- */
+    printf("\n[VLSI VL82C20x /C=02]\n");
+    cksim_reset();
+    cksim_set_vl20x(0xC0, 0xC0);        /* valid signature: AH==AL, C0C0 set, 0303 clr */
+    cs = ck286_detect();
+    chk("detected as VLSI VL82C20x", cs == &ops_vlsi_vl82c20x);
+    chk("uses port 0x9F", cs && cs->index_port == 0x9F && cs->data_port == 0x9F);
+    cs->shadow_set(0, SHADOW_RW);       /* region0 -> C0000 (64K seg bit2) */
+    chk("C0000 RW -> AH bit2 (enable) set", (((cksim_get_vl20x() >> 8) >> 2) & 1) == 1);
+    chk("C0000 RW -> AL bit2 (R/W) set",    ((cksim_get_vl20x() >> 2) & 1) == 1);
+    chk("shadow_get(0)==RW", cs->shadow_get(0) == SHADOW_RW);
+    cs->shadow_set(0, SHADOW_RO);
+    chk("RO -> AL bit2 clear (protected)",  ((cksim_get_vl20x() >> 2) & 1) == 0);
+    chk("RO -> AH bit2 still set",          (((cksim_get_vl20x() >> 8) >> 2) & 1) == 1);
+    chk("shadow_get(0)==RO", cs->shadow_get(0) == SHADOW_RO);
+    cs->shadow_set(4, SHADOW_RW);       /* region4 -> D0000 (64K seg bit3) */
+    chk("D0000 RW -> AH bit3 set", (((cksim_get_vl20x() >> 8) >> 3) & 1) == 1);
+    cs->shadow_set(0, SHADOW_DISABLED);
+    chk("DISABLED -> AH bit2 clear", (((cksim_get_vl20x() >> 8) >> 2) & 1) == 0);
+    chk("shadow_get(0)==DISABLED", cs->shadow_get(0) == SHADOW_DISABLED);
+    /* signature rejection: floating bus (0xFFFF) fails 0x0303-clear */
+    cksim_reset(); cksim_set_vl20x(0xFF, 0xFF);
+    chk("0xFFFF float -> not VL82C20x", ck286_detect() != &ops_vlsi_vl82c20x);
+
     /* ---- Class A stragglers: Forex + Zymos (0x22/0x23) ---- */
     printf("\n[Forex FRX36C300 /C=03]\n");
     cksim_reset();
