@@ -22,16 +22,25 @@ void          io_write_byte(unsigned int port, unsigned char val) { outp(port, v
 
 static unsigned char sim_regs[256];   /* 0x22/0x23 index/data register file */
 
-/* VLSI VL82C20x (/C=02): one 16-bit config reg behind port 0x9F, reached by the
- * "write the byte 8 times to arm" gate, then AH,AL. sim_vl[0]=AH(enable per-64K),
- * sim_vl[1]=AL(write-protect per-64K). sim_vl_arm counts arm writes; sim_vl_ix
- * indexes the two data bytes for the following read-pair or write-pair. */
+/* VLSI VL82C202 (/C=02): two 8-bit config regs behind port 0x9F, reached by an
+ * access counter (VTI databook + VLSI VEMM.ASM: 8 don't-care accesses to arm, then
+ * access 9 = RER read-enable, access 10 = WPR write-protect; EITHER direction counts;
+ * counter wraps after 10). sim_vl[0]=RER (per-64K read/shadow enable), sim_vl[1]=WPR
+ * (per-64K write-protect, bit SET = protected). sim_vl_cnt = 0..9 access index. */
 static unsigned char sim_vl[2];
-static int           sim_vl_arm, sim_vl_ix;
+static int           sim_vl_cnt;
 
 /* OPTi 82C682 (/C=10): EISA nibble-paired port bank 0xC36-0xC3F. 10 ports, each
  * latching one 4-bit region-state nibble (byte b lo=0xC36+2b, hi=0xC37+2b). */
 static unsigned char sim_682[10];
+
+/* SiS 85C310 (/C=17): shadow config at index 0x83 (OUT 0x22,0x83), then two
+ * contiguous accesses to port 0x23 -> Register 00 then Register 01 (auto-advance).
+ * sim_sis[0]=Reg00, sim_sis[1]=Reg01; sim_sis_cnt = which of the 2 is next. Port
+ * 0x822 = refresh-disable toggle (reads only, harmless). */
+static unsigned char sim_sis[2];
+static int           sim_sis_cnt;
+static int           sim_sis_active;   /* 0 => idx 0x83 floats (no SiS present) */
 static unsigned char sim_idx;         /* last index written to 0x22         */
 static unsigned char sim_p92;         /* port 0x92                          */
 /* Configurable index/data port pair so the non-C&T families are host-testable
@@ -150,17 +159,26 @@ unsigned char io_read_byte(unsigned int port)
     }
     if (port == sim_idx_port) return sim_idx;   /* index latch reads back (real NEAT/VLSI) */
     if (port == sim_data_port) {
+        if (sim_idx == 0x83u) {         /* SiS 85C310: 2-access window Reg00/Reg01 */
+            unsigned char r;
+            if (!sim_sis_active) return 0xFF;   /* no SiS -> undecoded index floats */
+            r = sim_sis[sim_sis_cnt & 1];
+            if (sim_sis_cnt < 2) sim_sis_cnt++;
+            return r;
+        }
         if (sim_idx == 0x6Du && !sim_ctn_active)
             return 0xFF;                /* EMS-config reg 0x6D decodes only on a C&T EMS chipset */
         if ((int) sim_idx >= sim_win_lo && (int) sim_idx <= sim_win_hi)
             return sim_regs[sim_idx];
         return 0xFF;                    /* index outside decoded window -> float */
     }
+    if (port == 0x822) return 0x00;     /* SiS 85C310 refresh-disable toggle (harmless read) */
     if (port == 0x92) return sim_p92;
     if (port == 0x9F) {                 /* VL82C20x: return AH then AL after the 8x arm */
-        unsigned char r = sim_vl[sim_vl_ix & 1];
-        sim_vl_ix++;
-        if (sim_vl_ix >= 2) { sim_vl_arm = 0; sim_vl_ix = 0; }
+        unsigned char r = (sim_vl_cnt == 8) ? sim_vl[0]      /* access 9 = RER */
+                        : (sim_vl_cnt == 9) ? sim_vl[1]      /* access 10 = WPR */
+                        : 0x00;                              /* arm reads: don't-care */
+        if (++sim_vl_cnt >= 10) sim_vl_cnt = 0;
         return r;
     }
     if (port >= 0xC36 && port <= 0xC3F)  /* OPTi 82C682: one nibble per port */
@@ -199,8 +217,12 @@ void io_write_byte(unsigned int port, unsigned char val)
         else if (off == 0u) sim_hl_mr[sim_hl_mar & 0x3Fu] = 0xFF00u | val; /* mr byte (0x1EC) */
         return;
     }
-    if (port == sim_idx_port)      sim_idx = val;
+    if (port == sim_idx_port)      { sim_idx = val; if (val == 0x83u) sim_sis_cnt = 0; }
     else if (port == sim_data_port) {
+        if (sim_idx == 0x83u) {         /* SiS 85C310: 2-access window -> Reg00, Reg01 */
+            if (sim_sis_active && sim_sis_cnt < 2) sim_sis[sim_sis_cnt++] = val;
+            return;
+        }
         sim_regs[sim_idx] = val;
         /* C&T 82C631: writing the enable pattern (0xC0) to master-control reg 0xB0 brings
          * up the Kingston-compatible I/O window at the base programmed in reg 0x6D low
@@ -216,9 +238,9 @@ void io_write_byte(unsigned int port, unsigned char val)
     }
     else if (port == 0x92) sim_p92 = val;
     else if (port == 0x9F) {            /* VL82C20x: 8x arm, then AH, then AL */
-        if (sim_vl_arm < 8) { sim_vl_arm++; sim_vl_ix = 0; }
-        else { sim_vl[sim_vl_ix & 1] = val; sim_vl_ix++;
-               if (sim_vl_ix >= 2) { sim_vl_arm = 0; sim_vl_ix = 0; } }
+        if      (sim_vl_cnt == 8) sim_vl[0] = val;   /* access 9  = RER */
+        else if (sim_vl_cnt == 9) sim_vl[1] = val;   /* access 10 = WPR */
+        if (++sim_vl_cnt >= 10) sim_vl_cnt = 0;      /* arm writes: don't-care */
     }
     else if (port >= 0xC36 && port <= 0xC3F)  /* OPTi 82C682: latch one nibble per port */
         sim_682[port - 0xC36] = (unsigned char)(val & 0x0F);
@@ -248,13 +270,16 @@ void io_write_byte(unsigned int port, unsigned char val)
     }
 }
 
-void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; sim_bd_active=0; sim_kbd_active=0; sim_ctn_active=0; sim_hl_active=0; sim_idx_port=0x22; sim_data_port=0x23; sim_vl[0]=0; sim_vl[1]=0; sim_vl_arm=0; sim_vl_ix=0; { int _j; for(_j=0;_j<10;_j++) sim_682[_j]=0; } }
+void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; sim_bd_active=0; sim_kbd_active=0; sim_ctn_active=0; sim_hl_active=0; sim_idx_port=0x22; sim_data_port=0x23; sim_vl[0]=0; sim_vl[1]=0; sim_vl_cnt=0; sim_sis[0]=0; sim_sis[1]=0; sim_sis_cnt=0; sim_sis_active=0; { int _j; for(_j=0;_j<10;_j++) sim_682[_j]=0; } }
 /* VL82C20x (/C=02): seed the 16-bit config reg (AH=enable, AL=WP) for probe/tests. */
-void          cksim_set_vl20x(unsigned char ah, unsigned char al)      { sim_vl[0]=ah; sim_vl[1]=al; sim_vl_arm=0; sim_vl_ix=0; }
+void          cksim_set_vl20x(unsigned char ah, unsigned char al)      { sim_vl[0]=ah; sim_vl[1]=al; sim_vl_cnt=0; }
 unsigned int  cksim_get_vl20x(void)                          { return ((unsigned int)sim_vl[0]<<8)|sim_vl[1]; }
 /* OPTi 82C682 (/C=10): seed one region nibble (idx 0..9 = port 0xC36..0xC3F). */
 void          cksim_set_682(int idx, unsigned char nib)      { if (idx>=0 && idx<10) sim_682[idx] = (unsigned char)(nib & 0x0F); }
 unsigned char cksim_get_682(int idx)                         { return (idx>=0 && idx<10) ? (unsigned char)(sim_682[idx] & 0x0F) : 0; }
+/* SiS 85C310 (/C=17): seed/read Reg00 (idx 0) and Reg01 (idx 1) of the 0x83 window. */
+void          cksim_set_sis(unsigned char r0, unsigned char r1) { sim_sis[0]=r0; sim_sis[1]=r1; sim_sis_cnt=0; sim_sis_active=1; }
+unsigned char cksim_get_sis(int idx)                         { return (idx>=0 && idx<2) ? sim_sis[idx] : 0; }
 /* Retarget the simulated index/data register file to a chipset's port pair
  * (0x22/0x23 default, 0x22/0x24 Class B, 0xEC/0xED Class C). cksim_reset restores
  * the 0x22/0x23 default. */
