@@ -8,21 +8,28 @@ catalog is the tracked artifact. Per-chipset detail in `re/cNN-*.md`. NEAT/SCAT 
 Every port/register/detection/teardown value below is CONFIRMED with a cited disasm offset in the
 per-chipset record; per-bit field *meanings* are INFERRED from mask arithmetic + the vendor DOC.
 
-## The big finding: it's not 19 models, it's ~5 access classes
+## The big finding: it's not 19 models, it's 7 access categories
 
-Our `ck286.c` today assumes the C&T `OUT 22h,index / IN/OUT 23h,data` model (NEAT, SCAT). The sweep
-shows every other chipset is a variation on a **small set of access classes** — so a parameterized
-`chipset_ops` (port pair + register map + detect predicate) covers almost all of them, and only three
-outliers need a bespoke access primitive.
+Our `ck286.c` originally assumed the C&T `OUT 22h,index / IN/OUT 23h,data` model (NEAT, SCAT). The
+sweep showed every other chipset is a variation on a **small set of access mechanisms** — so a
+parameterized `chipset_ops` (port pair + register map + detect predicate) covers most of them, and
+only a few outliers need a bespoke access primitive. **FINAL: all 15 `/C=02–18` families lifted across
+7 distinct transport categories** (`ck286.c` + `ck_shadow.c`); see the implementation status below.
 
-| Class | Access mechanism | Chipsets (`/C=`) | Lift cost |
+| Class | Access mechanism | Chipsets (`/C=`) | Transport |
 |-------|------------------|------------------|-----------|
-| **A** | `0x22` idx / `0x23` data (C&T-standard) | 01 NEAT, 03 Forex, 04 C&T-386, 05 SCAT, 06 ETEQ, 11 Zymos*, 18 SiS-401 | **already have it** — just new register maps |
-| **B** | `0x22` idx / **`0x24`** data | 07 C&T-28x, 08 OPTi-496, 09 OPTi-391/493, 14 SiS-382 | **+1 param** (data-port override) |
-| **C** | **`0xEC`** idx / **`0xED`** data (+ `0xFB/0xF9` WP toggles, `0xE8/0xEA` engine) | 12 VLSI SCAMP, 13 VLSI TOPCAT, 15 SUNTAC | **+1 helper** (new port pair) |
-| **D** | `0x22`/`0x23` **+ 2nd data port `0x92`**, two-level index (lock reg → window) | 17 SiS 85C310 (was mislabeled "OPTi Zeus"; 86Box `sis_85c310.c`) | bespoke (dual-data window) |
-| **E** | exotic | 02 VLSI-20x (`0x9F` single, 8×-write, 1×16-bit reg); 10 OPTi-682 (nibble-split EISA `0xC36–0xC3F`); 16 TI-83442 (16-bit word, addr-mapped `0x26`/`0x24`, descriptor table) | bespoke each |
+| **A** | `0x22` idx / `0x23` data (C&T-standard) | 01 NEAT, 03 Forex, 04 C&T-386, 05 SCAT, 06 ETEQ, 11 Zymos*, 18 SiS-401 | byte index/data |
+| **B** | `0x22` idx / **`0x24`** data | 07 C&T-28x, 08 OPTi-496, 09 OPTi-391/493, 14 SiS-382 | byte index/data |
+| **C** | **`0xEC`** idx / **`0xED`** data (+ `0xFB/0xF9` WP toggles, `0xE8/0xEA` engine) | 12 VLSI SCAMP, 13 VLSI TOPCAT, 15 SUNTAC | byte index/data |
+| **D** | `0x22`/`0x23` + **index-`0x83` 2-access auto-advance window** (Reg00/Reg01) | 17 SiS 85C310 (86Box `sis_85c310.c`; earlier "0x92" was A20, not config) | bespoke window |
+| **E** | exotic — two distinct transports | 02 VLSI-20x (`0x9F` single, 8×-arm, 1×16-bit reg); 10 OPTi-682 (nibble-split EISA `0xC36–0xC3F`) | 2 bespoke |
+| **F** | **`0x26` addr / `0x24` data, 16-bit WORD bus** (address-mapped config space + page-descriptor table) | 16 TI TACT83442 | word bus |
 | **—** | none (BIOS pre-enabled + RAM probe) | 00 | trivial fallback |
+
+So **7 transports**: A/B/C are byte index/data on 3 port pairs; D and F are single bespoke protocols;
+E holds two unrelated exotics (`0x9F` 8×-arm and the EISA nibble bank). TACT (**F**) was the only family
+that required a genuinely new access class — a 16-bit word bus with `io_read_word`/`io_write_word`
+primitives — every other `/C=` reused an existing transport.
 
 *Zymos /C=11 keeps the 0x22/0x23 transport but wraps writes in a lock reg (0x10) and packs shadow+WP
 as 2-bit-per-16K-segment fields (0x42–0x45) + a remap nibble (0x46) — class-A transport, own map.
@@ -47,8 +54,8 @@ as 2-bit-per-16K-segment fields (0x42–0x45) + a remap nibble (0x46) — class-
 | 13 | VLSI TOPCAT VL82C320/330 | **286**/386SX | **EC/ED** | reg0 &0xEC = 0xE0 | 0x0F-0x12 / 24×16K | reg14 b7 + out FB/F9 | reg0B + E8/EA engine | C |
 | 14 | SiS 82C382/482 | 386DX/486 | **22/24** | structural (no magic ID) | 0x12/0x15 / 16K | reg11 b7 | reg10 D/E remap | B |
 | 15 | SUNTAC ST62C241/251 | **286** | **EC/ED** | reg0 = 0x12 or 0x20 | 0x10-0x17 8-page / 16K | 0x0a/0x0b / 16K | reg06 EMS-mode gate (refuses) | C |
-| 16 | TI TACT83442 | 386SX/DX/486 | **26/24 word** | addr 0xFF = 0x24 (ID) +checks | 0x8000-0x83FF descriptor table | 0x0006/0x0007 | 0x0002 remap window | E |
-| 17 | SiS 85C310 | 386DX | 22/23 **+92** | reg03 b6=0 | reg 0x83 window (16K per DOC+RE; 86Box models coarse 64K/128K) | global (reg100 b1 wr / reg101 b6 rd) | remap-removal path | D |
+| 16 | TI TACT83442 | 386SX/DX/486 | **26/24 word** | reg0&0x0FFF=0; 0xFF low=0x24; (r6\|r7)&0x5555=0 | 0x8000-range descriptor (present\|page); 16K x12 C0000-EFFFF | 0x0006 per-16K (clear=RW) | 0x0002 b15 remap un-gate | **F** |
+| 17 | SiS 85C310 | 386DX | 22/23 **+0x83 win** | reg03 b6=0 | reg 0x83 window (16K per DOC+RE; 86Box models coarse 64K/128K) | global (Reg00 b1 wr / Reg01 b6 rd) | remap-removal path | D |
 | 18 | SiS 85C401/82C401 | 486 | 22/23 | reg0 b7,b6; reg62 gate | 0x62/0x63 / 32K | global | none | A |
 
 ## What's worth lifting into xmmx86 (ranked by value)
@@ -96,45 +103,58 @@ architecturally liftable. Ranked by payoff:
 - **Granularity varies** (16K most; 32K SCAT-WP, SiS-401, some VLSI; 64K WP on several) — the
   descriptor must carry both shadow-enable and write-protect granularity independently.
 
-## Implementation status (lifted into ck_shadow.c — 2026-07-04)
+## Implementation status — ALL 15 `/C=02–18` families LIFTED (updated 2026-07-06 11:35 CEST)
 
-12 of 19 handlers are lifted into the driver's `chipset_ops` table via a generic
-per-region shadow engine (`rampage-jit/ck_shadow.c`); NEAT/SCAT keep their own
-proven ops in `ck286.c`. All are CHIP-opt-in and VERIFY-gated (a wrong INFERRED
-map yields 0 UMBs, never corruption). Host-tested (`test_ck286.c`, 91 checks).
+**Complete.** All 15 shadow-capable handlers are lifted into the driver's `chipset_ops` table via a
+generic per-region shadow engine (`rampage-jit/ck_shadow.c`) plus, for the exotics, bespoke access
+primitives; NEAT/SCAT keep their own proven ops in `ck286.c`. All are CHIP-opt-in and VERIFY-gated (a
+wrong INFERRED map yields 0 UMBs, never corruption). Host-tested (`test_ck286.c`, **149 checks**).
+`/C=00` is the trivial BIOS-shadow fallback (a provisioning-path branch, not a chipset_ops).
 
-| `/C=` | Chipset | Status | Notes |
-|------|---------|--------|-------|
-| 01 | C&T NEAT   | **LIVE** | own ops (validated model) |
-| 05 | C&T SCAT   | **LIVE** | own ops (validated model) |
-| 04 | C&T 82C30x | **LIVE** | generic engine, enable CONFIRMED, WP skipped |
-| 03 | Forex      | **LIVE** | generic + global ROM-open thunk |
-| 06 | ETEQ 82C491| **LIVE** | generic engine |
-| 18 | SiS 85C401 | **LIVE** | generic engine, per-32K |
-| 07 | C&T 82C28x | **LIVE** | Class B (0x22/0x24) |
-| 08 | OPTi 82C496| **LIVE** | Class B, structural detect |
-| 09 | OPTi 82C391| **LIVE** | Class B, C/D window only |
-| 14 | SiS 82C382 | **LIVE** | Class B, structural detect |
-| 12 | VLSI SCAMP | **86Box-PROVEN** | Class C (0xEC/0xED), 2-bit packed; +REMP384(0x03 b4) un-gate — R/W verified on cmdsl386sx25 |
-| 13 | VLSI TOPCAT| **LIVE** | Class C, 2-bit packed; shares REMP384 un-gate (same 0x03 gate) |
-| 15 | SUNTAC     | **LIVE** | Class C, master+protect, best-effort |
-| 11 | Zymos e88C | **LIVE** | packed2 + config-lock, weak detect (last) |
-| 02 | VLSI-20x   | catalogued | bespoke `0x9F` 8x-write single 16-bit reg (untestable I/O) |
-| 10 | OPTi-682   | catalogued | bespoke nibble-split EISA `0xC36-0xC3F` |
-| 16 | TI-83442   | catalogued | bespoke 16-bit word + descriptor-table walk |
-| 17 | SiS 85C310 | catalogued | bespoke dual-data (`0x92`) two-level index; 86Box `sis_85c310.c` witness |
-| 00 | None       | n/a | BIOS-shadow + RAM probe; a provisioning-path fallback, not a chipset_ops |
+| `/C=` | Chipset | Class | Status | Notes |
+|------|---------|-------|--------|-------|
+| 01 | C&T NEAT   | A | **LIVE** | own ops (validated model) |
+| 05 | C&T SCAT   | A | **86Box-PROVEN** | own ops; chipset UMBs proven R/W on deskmaster286/SCAMP boxes |
+| 04 | C&T 82C30x | A | **LIVE** | generic engine, enable CONFIRMED, WP skipped |
+| 03 | Forex      | A | **LIVE** | generic + global ROM-open thunk |
+| 06 | ETEQ 82C491| A | **LIVE** | generic engine |
+| 18 | SiS 85C401 | A | **LIVE** | generic engine, per-32K |
+| 11 | Zymos e88C | A′| **LIVE** | packed2 + config-lock, weak detect (last) |
+| 07 | C&T 82C28x | B | **LIVE** | 0x22/0x24 |
+| 08 | OPTi 82C496| B | **LIVE** | structural detect |
+| 09 | OPTi 82C391| B | **LIVE** | C/D window only |
+| 14 | SiS 82C382 | B | **LIVE** | structural detect |
+| 12 | VLSI SCAMP | C | **86Box-PROVEN** | 2-bit packed; +REMP384(0x03 b4) un-gate — 6/6 C/D R/W UMBs on cmdsl386sx25 |
+| 13 | VLSI TOPCAT| C | **LIVE** | 2-bit packed; shares REMP384 un-gate (same 0x03 gate) |
+| 15 | SUNTAC     | C | **LIVE** | master+protect, best-effort |
+| 17 | SiS 85C310 | D | **LIVE** | index-0x83 2-access window (Reg00/Reg01); host-golden |
+| 02 | VLSI-20x   | E | **LIVE** | bespoke `0x9F` 8×-arm single 16-bit reg; host-golden (VEMM.ASM-matched) |
+| 10 | OPTi-682   | E | **LIVE** | bespoke nibble-split EISA `0xC36-0xC3F`; datasheet-CONFIRMED nibble states |
+| 16 | TI-83442   | **F** | **LIVE** | word bus `0x26/0x24` + descriptor table; 2-witness (UMB_DRVR + Mylex BIOS), host-golden |
+| 00 | None       | — | n/a | BIOS-shadow + RAM probe; provisioning-path fallback |
 
-The four `catalogued` parts need bespoke access primitives that cannot be
-host-tested against the register-file sim and cannot be validated (no emulator/
-hardware), so they are documented here rather than shipped as guessed I/O.
-Detection order: strong specific signatures first; the structural-only OPTi/SiS
-and the weak Zymos detectors last so they cannot pre-empt a specific match.
+Detection order: strong specific signatures first; the structural-only OPTi/SiS and the weak Zymos
+detectors last so they cannot pre-empt a specific match. TACT (`/C=16`, Class F) is ordered after the
+byte `0x22/0x24` probes so a real Class B chipset always matches first.
+
+### Footprint (2026-07-06)
+
+- **Source**: `ck_shadow.c` 806 code lines (engine + 15 `/C=` families, 7 transports); `ck286.c` ~660
+  (detection table + 7 native 286 ops); `ck_io.c` ~250; `ck_hal.h` 126 → **~1720 code lines** total (tokei).
+- **Binary — 0 RESIDENT bytes.** The whole chipset subsystem builds into `eng_chip.bin`, an INIT-only
+  blob reclaimed after `chipset_umb_provision()` runs, so it costs the resident driver nothing (lean
+  `NOCHIP=1` stays byte-identical 21400 B / sha `1db1a8fad48b3c9f`).
+- **Transient INIT blob = 8504 B**: `_TEXT` 6600 B code + `CONST/CONST2` 1855 B (the 22 `ops` structs,
+  name strings, register tables) + `_DATA` 48 B + `_BSS` 520 B (runtime scratch). Detection + shadow
+  engine (`ck286`+`ck_shadow`) ≈ 6 KB of that; provisioning glue (`chipset_umb` 1.4 KB, `umamap` 360 B,
+  `uma_io` 49 B) + `ck_io` 611 B make up the rest. TACT added ~478 B to the blob, 0 to the resident.
 
 ## Validation status
 
-All decode is static (disasm + DOC). Only NEAT (`/C=01`) and SCAT (`/C=05`) have been exercised on
-live 86Box, where both hit the **86Box UMA-DRAM-backing limitation** (shadow reads as RAM, writes
-drop — a machine-modeling gap, not a driver defect; see `xmm286-chipset-umb` memory). The `0xEC/0xED`
-VLSI class is the most promising to validate next if 86Box models a SCAMP/TOPCAT machine's shadow
-DRAM more completely than px286/deskmaster286 model NEAT/SCAT.
+Decode is static (disasm + DOC + a 2nd witness where available). Live-86Box exercise so far: **NEAT
+(`/C=01`), SCAT (`/C=05`), and VLSI SCAMP (`/C=12`)** — SCAT and SCAMP now proven R/W (SCAMP: 6/6 C/D
+UMBs on `cmdsl386sx25` after finding+fixing the REMP384 gate; SCAT on deskmaster286). NEAT hit the
+older 86Box UMA-DRAM-backing limitation. The remaining LIVE families are host-golden (register-file
+sim) + real-iron-gated; `/C=16` TACT is the one family with **no emulator model at all** (86Box models
+no TACT83000 machine), so it is host-golden + real-iron-gated only — the `uma_find` write/read-back
+VERIFY is the safety backstop for every unproven map.
