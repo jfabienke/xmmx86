@@ -259,11 +259,22 @@ if [ -n "$CHIP" ]; then
     wcc $CFLAGS -dXMM_TIER=1 -dDMA_GATE -fo=dma_probe.chip.obj dma_probe.c
     DMAOBJ=",dma_probe.chip.obj"
   fi
+  # PCI=1 (composable with CHIP): add the PCI host-bridge shadow-UMB provider
+  # (ck_pci.c, INT 1Ah transport + the generated 284-chipset table) to the blob,
+  # and define PCI_CHIP so ck286_table[] includes ops_pci. Off by default -> the
+  # default CHIP blob stays byte-identical. Extends chipset UMBs to the PCI era.
+  PCID=""; PCIOBJ=""
+  if [ -n "$PCI" ]; then
+    echo "== PCI: adding the PCI host-bridge shadow-UMB provider to the CHIP blob =="
+    PCID="-dPCI_CHIP"
+    wcc $CFLAGS -dXMM_TIER=1 -dPCI_CHIP -fo=ck_pci.chip.obj ck_pci.c
+    PCIOBJ=",ck_pci.chip.obj"
+  fi
   for c in chipset_umb ck286 ck_shadow ck_io umamap uma_io; do
-    wcc $CFLAGS -dXMM_TIER=1 $DMAD -fo=$c.chip.obj $c.c
+    wcc $CFLAGS -dXMM_TIER=1 $DMAD $PCID -fo=$c.chip.obj $c.c
   done
   nasm -f obj chip_head.asm -o chip_head.obj
-  CHIPOBJS="chip_head.obj,chipset_umb.chip.obj,ck286.chip.obj,ck_shadow.chip.obj,ck_io.chip.obj,umamap.chip.obj,uma_io.chip.obj${DMAOBJ}"
+  CHIPOBJS="chip_head.obj,chipset_umb.chip.obj,ck286.chip.obj,ck_shadow.chip.obj,ck_io.chip.obj,umamap.chip.obj,uma_io.chip.obj${DMAOBJ}${PCIOBJ}"
   link_eng eng_chip.bin  ""             "op map=eng_chip.map" "$CHIPOBJS"
   link_eng eng_chipa.bin "OFFSET=0x800"  ""                   "$CHIPOBJS"
   link_eng eng_chipb.bin "OFFSET=0x1000" ""                   "$CHIPOBJS"

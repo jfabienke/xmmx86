@@ -516,6 +516,10 @@ const chipset_ops_t ops_vlsi_vl82c311 = {
  * HT12 before HT101/102), so a more-capable match wins.
  *============================================================================*/
 
+#ifdef PCI_CHIP
+#include "ck_pci.h"          /* ops_pci: PCI host-bridge shadow UMBs (PCI=1 build) */
+#endif
+
 static const chipset_ops_t *ck286_table[] = {
     /* strong, specific signatures first (existing 286 chipsets) */
     &ops_ct_neat,
@@ -559,6 +563,12 @@ static const chipset_ops_t *ck286_table[] = {
      * so its probe (reg03 b6 clear + 0x83 window responds) is best-effort and must
      * never pre-empt a real signature above. VERIFY-gated downstream. */
     &ops_sis_85c310,     /* /C=17 reg03 b6=0 && idx-0x83 config window not floating */
+#ifdef PCI_CHIP
+    /* PCI host-bridge shadow UMBs (INT 1Ah). DEAD LAST: its probe only matches
+     * when a PCI BIOS is present and the host bridge is in the chipset table, so
+     * it can never pre-empt a 286/386 ISA match; VERIFY-gated downstream. */
+    &ops_pci,
+#endif
     0
 };
 
