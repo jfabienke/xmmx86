@@ -96,6 +96,14 @@ TCUMB="$(mktemp -t rampage_chipumb_test.XXXXXX)"
 rm -f "$TCUMB"
 
 echo
+echo "### PCI-chipset shadow-UMB provider (ck_pci) test ###"
+TPCI="$(mktemp -t rampage_pci_test.XXXXXX)"
+"$CC" -Wall -Wextra -std=c89 -DPCI_CHIP -o "$TPCI" \
+    chipset_umb.c umamap.c uma_io.c ck286.c ck_shadow.c ck_io.c ck_pci.c test_pci.c
+"$TPCI"
+rm -f "$TPCI"
+
+echo
 echo "### XMS A20 + HMA conformance test ###"
 T6="$(mktemp -t rampage_xms_test.XXXXXX)"
 trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6"' EXIT
