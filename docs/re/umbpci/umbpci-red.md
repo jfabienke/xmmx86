@@ -293,10 +293,35 @@ re-enable MTRRs / restore CR0. It is **independent of the shadow register layout
 pointer selects that) — proof: Intel 430FX/HX/VX/TX carry flag8=0 while 440LX/BX/GX carry flag8=1, all
 sharing descriptor 0x3616. So flag8 tracks CPU generation (MTRR-capable), not chipset register map.
 
-## What's worth lifting into XMMx86
+## Status: LIFTED (commit ece1b0f, 2026-07-06)
 
-The mechanism is now fully understood and maps cleanly onto our existing `ck_shadow.c` descriptor engine.
-A phased lift:
+**All 24 descriptor families + the full 284-chipset detection table are implemented** in `rampage-jit/
+ck_pci.c` (+ generated `ck_pci_data.h` via `tools/mkpcidata.py`). PCI BIOS INT 1Ah transport; the apply
+routine is the exact +0x4A02 RMW; detection returns `ops_pci`, wired into `ck286_table[]` under the
+`PCI=1` build knob so the existing verify-gated `chipset_umb_provision → uma_find` pipeline consumes it
+unchanged. `test_pci.c` = 24/24 host goldens (Intel PAM / i810 / VIA / ALi exact register writes, reject,
+disambiguation, full provision integration). Lean resident stays byte-identical (21400); the +10 KB PCI
+table lives entirely in the INIT-reclaimed CHIP blob (0 resident bytes). `flag8` MTRR-WB deferred (UMBs
+correct-but-uncached).
+
+**SILICON-PROVEN on 86Box (2026-07-06).** `rampage-jit/pciwr.c` (links the real `ck_pci.c`) on an
+emulated Intel **430VX** Pentium (86Box machine `430vx`, Award BIOS):
+```
+PCI host bridge = 8086:7030          <- 82437VX TSC, the exact ID in our table
+matched PCI shadow chipset; shadow_regions=12
+D000/D400/D800/DC00: shadow RW OK - writable RAM (UMB)
+RESULT: 4/4 D-segment regions became R/W UMBs
+```
+The full path ran on modelled silicon: PCI BIOS `INT 1Ah` read the host bridge (`8086:7030`),
+`ops_pci.probe()` matched via the detection table + PIIX3 (`0x7000`) disambiguation → PAM descriptor 2,
+and the descriptor-driven apply turned all four D-segment blocks into genuine R/W DRAM. Like SCAMP, the
+PCI path is now proven end-to-end on emulated silicon. (Harness note: the Intel **Endeavor** i430FX PnP
+BIOS hangs headless at a `Press F1`/ESCD prompt — use an **Award** board like `430vx`, `gfxcard=et4000ax`
+not `cl_gd5428`, keep the FreeDOS `SHELL=` line, end FDAUTO with `FDAPM POWEROFF`. Profile `/tmp/xmm286pcivx`.)
+
+## Original lift plan (for reference)
+
+The mechanism maps cleanly onto our existing `ck_shadow.c` descriptor engine. A phased lift:
 
 1. **PCI-BIOS transport class** (new): `INT 1Ah` B101 present, B108/B10B read/write config byte, B102
    find-device. Small, portable across config mechanisms, and the gateway to every PCI chipset — the
