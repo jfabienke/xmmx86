@@ -246,6 +246,25 @@ int main(void)
     cs->shadow_set(2, SHADOW_DISABLED);
     chk("SCAMP DISABLED leaves RAMMAP untouched", cksim_get_reg(0x03) == 0x00);
 
+    /* NC region (DMA-safe non-cacheable window): base+size at index 0x0D/0x0E in
+     * 64 KB units (lifted from cache-kit config_nc_vlsi) -- the mm_make_noncacheable
+     * -> chip_nc_set -> nc_write path used to keep a DMA-NIC buffer coherent. */
+    chk("SCAMP advertises 1 NC region", cs->nc_count == 1);
+    chk("SCAMP NC granularity 64 KB", cs->nc_granularity == 64);
+    chk("nc_write(0, 4096KB, 128KB) OK", cs->nc_write(0, 4096UL, 128UL) == HAL_OK);
+    chk("  base reg 0x0D = 4096/64 = 64", cksim_get_reg(0x0D) == 64);
+    chk("  size reg 0x0E = 128/64 = 2", cksim_get_reg(0x0E) == 2);
+    {
+        nc_region_t nr;
+        chk("nc_read base = 4096 KB", cs->nc_read(0, &nr) == HAL_OK && nr.base_kb == 4096UL);
+        chk("nc_read size = 128 KB, active", nr.size_kb == 128UL && nr.active);
+    }
+    chk("nc_write rejects unaligned size", cs->nc_write(0, 4096UL, 100UL) == HAL_ERR_PARAM);
+    chk("nc_write rejects idx != 0", cs->nc_write(1, 4096UL, 128UL) == HAL_ERR_PARAM);
+    chk("unaligned/idx rejects didn't touch regs", cksim_get_reg(0x0D) == 64 && cksim_get_reg(0x0E) == 2);
+    chk("nc_clear(0) OK", cs->nc_clear(0) == HAL_OK);
+    chk("  clear -> size reg 0x0E = 0 (window off)", cksim_get_reg(0x0E) == 0);
+
     printf("\n[VLSI TOPCAT /C=13]\n");
     cksim_reset(); cksim_set_ports(0xEC, 0xED);
     cksim_set_reg(0x00, 0xE0);          /* reg0 & 0xEC == 0xE0 (not SCAMP) */
@@ -297,6 +316,7 @@ int main(void)
     /* ---- /C=10 OPTi 82C682 (EISA nibble bank 0xC36-0xC3F) ---- */
     printf("\n[OPTi 82C682 /C=10]\n");
     cksim_reset();
+    cksim_set_eisa(1);                                          /* EISA machine present */
     { int i; for (i = 0; i < 10; i++) cksim_set_682(i, 0x3); }  /* all RE+WE: valid signature */
     cs = ck286_detect();
     chk("detected as OPTi 82C682", cs == &ops_opti_82c682);
@@ -313,10 +333,20 @@ int main(void)
     cs->shadow_set(0, SHADOW_DISABLED);
     chk("DISABLED -> nibble 0x8 (ROM)", cksim_get_682(0) == 0x8);
     chk("shadow_get(0)==DISABLED", cs->shadow_get(0) == SHADOW_DISABLED);
-    /* float rejection: all-0xF nibbles -> word 0xFFFF & 0x4444 != 0 */
+    /* float rejection: all-0xF nibbles -> word 0xFFFF & 0x4444 != 0 (EISA present, so
+     * this exercises the nibble-signature reject, not the EISA gate) */
     cksim_reset();
+    cksim_set_eisa(1);
     { int i; for (i = 0; i < 10; i++) cksim_set_682(i, 0xF); }
     chk("0xF float -> not 82C682", ck286_detect() != &ops_opti_82c682);
+
+    /* EISA machine gate: an otherwise-valid nibble signature on a NON-EISA box must
+     * NOT detect -- c10_probe returns 0 before it ever pokes 0xC36-0xC3F. */
+    cksim_reset();                                              /* sim_eisa defaults to 0 */
+    { int i; for (i = 0; i < 10; i++) cksim_set_682(i, 0x3); }  /* valid signature, but not EISA */
+    chk("non-EISA box -> not 82C682 (EISA gate)", ck286_detect() != &ops_opti_82c682);
+    cksim_set_eisa(1);
+    chk("same box marked EISA -> now detects 82C682", ck286_detect() == &ops_opti_82c682);
 
     /* ---- /C=17 SiS 85C310 (idx 0x83 window, coarse GLOBAL shadow) ---- */
     printf("\n[SiS 85C310 /C=17]\n");

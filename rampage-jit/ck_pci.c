@@ -30,61 +30,73 @@
 #if defined(__WATCOMC__)
 #include <i86.h>
 
-/* PCI BIOS present: INT 1Ah AX=B101 -> EDX='PCI ' (DX low word = 0x4350). */
-int pci_present(void)
+/* 32-bit port I/O for PCI config mechanism #1 (0xCF8/0xCFC). These use 386+
+ * opcodes, so they are defined HERE -- ck_pci.c is CHIP-blob-only (built solely
+ * under the PCI=1 knob), so they never reach the byte-identical resident. Pragmas
+ * lifted from cache-kit CK_IO.C. A 32-bit value occupies a 16-bit register PAIR:
+ * io_read_dword returns DX:AX (DX=high); io_write_dword takes port=DX, val=CX:BX. */
+unsigned long io_read_dword(unsigned int port);
+#pragma aux io_read_dword =     \
+    ".386"                      \
+    "in     eax, dx"            \
+    "mov    edx, eax"           \
+    "shr    edx, 16"            \
+    parm   [dx]                 \
+    value  [dx ax];
+void io_write_dword(unsigned int port, unsigned long val);
+#pragma aux io_write_dword =    \
+    ".386"                      \
+    "mov    ax, cx"             \
+    "shl    eax, 16"            \
+    "mov    ax, bx"             \
+    "out    dx, eax"            \
+    parm   [dx] [cx bx]         \
+    modify [ax];
+
+/* Primary transport: PCI BIOS (INT 1Ah). The pci_* dispatchers below fall back to
+ * mechanism #1 when bios_present() reports no BIOS. */
+static int bios_present(void)              /* B101 -> DX='PCI'(0x4350) */
 {
     union REGS r;
     r.w.ax = 0xB101;
     int86(0x1A, &r, &r);
     return (!r.w.cflag && r.h.ah == 0 && r.w.dx == 0x4350);
 }
-
-/* Find PCI device: INT 1Ah AX=B102, CX=device, DX=vendor, SI=index -> BX=bdf. */
-int pci_find(unsigned int vendor, unsigned int device, unsigned int *bdf)
-{
+static int bios_find(unsigned int vendor, unsigned int device, unsigned int *bdf)
+{                                          /* B102, CX=device DX=vendor SI=index -> BX=bdf */
     union REGS r;
-    r.w.ax = 0xB102;
-    r.w.cx = device;
-    r.w.dx = vendor;
-    r.w.si = 0;
+    r.w.ax = 0xB102; r.w.cx = device; r.w.dx = vendor; r.w.si = 0;
     int86(0x1A, &r, &r);
     if (r.w.cflag || r.h.ah) return 0;
     *bdf = r.w.bx;
     return 1;
 }
-
-/* Read config byte: INT 1Ah AX=B108, BX=bdf, DI=reg -> CL. */
-unsigned char pci_read8(unsigned int bdf, unsigned int reg)
-{
+static unsigned char bios_read8(unsigned int bdf, unsigned int reg)
+{                                          /* B108, BX=bdf DI=reg -> CL */
     union REGS r;
-    r.w.ax = 0xB108;
-    r.w.bx = bdf;
-    r.w.di = reg;
+    r.w.ax = 0xB108; r.w.bx = bdf; r.w.di = reg;
     int86(0x1A, &r, &r);
     return r.h.cl;
 }
-
-/* Write config byte: INT 1Ah AX=B10B, BX=bdf, DI=reg, CL=val. */
-void pci_write8(unsigned int bdf, unsigned int reg, unsigned char val)
-{
+static void bios_write8(unsigned int bdf, unsigned int reg, unsigned char val)
+{                                          /* B10B, BX=bdf DI=reg CL=val */
     union REGS r;
-    r.w.ax = 0xB10B;
-    r.w.bx = bdf;
-    r.w.di = reg;
-    r.h.cl = val;
+    r.w.ax = 0xB10B; r.w.bx = bdf; r.w.di = reg; r.h.cl = val;
     int86(0x1A, &r, &r);
 }
 
-#else /* ---- host PCI config-space simulation ---- */
+#else /* ---- host: direct config-space sim + a 0xCF8/0xCFC mechanism-#1 sim ---- */
 
 #define PCISIM_MAX 8
 static struct { unsigned int bdf; unsigned char cfg[256]; int used; } sim_dev[PCISIM_MAX];
 static int sim_present;
+static unsigned long sim_cf8;    /* mechanism-#1 CONFIG_ADDRESS latch */
+static int           sim_mech1;  /* 1 => model a no-BIOS box with working mechanism #1 */
 
 void pcisim_reset(void)
 {
     int i;
-    sim_present = 0;
+    sim_present = 0; sim_cf8 = 0; sim_mech1 = 0;
     for (i = 0; i < PCISIM_MAX; i++) sim_dev[i].used = 0;
 }
 
@@ -125,9 +137,9 @@ void pcisim_set(unsigned int bdf, unsigned int reg, unsigned char val)
     if (s >= 0) sim_dev[s].cfg[reg & 0xFF] = val;
 }
 
-int pci_present(void) { return sim_present; }
+static int bios_present(void) { return sim_present; }
 
-int pci_find(unsigned int vendor, unsigned int device, unsigned int *bdf)
+static int bios_find(unsigned int vendor, unsigned int device, unsigned int *bdf)
 {
     int i;
     for (i = 0; i < PCISIM_MAX; i++) {
@@ -140,10 +152,128 @@ int pci_find(unsigned int vendor, unsigned int device, unsigned int *bdf)
     return 0;
 }
 
-unsigned char pci_read8(unsigned int bdf, unsigned int reg) { return pcisim_get(bdf, reg); }
-void pci_write8(unsigned int bdf, unsigned int reg, unsigned char val) { pcisim_set(bdf, reg, val); }
+static unsigned char bios_read8(unsigned int bdf, unsigned int reg) { return pcisim_get(bdf, reg); }
+static void bios_write8(unsigned int bdf, unsigned int reg, unsigned char val) { pcisim_set(bdf, reg, val); }
+
+/* Mechanism-#1 simulation: a CONFIG_ADDRESS (0xCF8) latch + CONFIG_DATA (0xCFC)
+ * dword access over the SAME sim_dev[] config space, so the shared m1_* transport
+ * (address build, byte-lane shifts, presence readback, bus-0 scan) is exercised on
+ * host. pcisim_set_mech1(1) models a machine with NO PCI BIOS but working mechanism
+ * #1 -- exactly the fallback scenario. Off by default (existing tests use BIOS). */
+static void sim_m1_decode(unsigned int *bdf, unsigned int *reg)
+{
+    *bdf = (unsigned int)((((sim_cf8 >> 16) & 0xFF) << 8)
+                        | (((sim_cf8 >> 11) & 0x1F) << 3)
+                        |  ((sim_cf8 >> 8)  & 0x07));
+    *reg = (unsigned int)(sim_cf8 & 0xFC);
+}
+unsigned long io_read_dword(unsigned int port)
+{
+    unsigned int bdf, reg; int s;
+    if (port == 0xCF8) return sim_mech1 ? sim_cf8 : 0xFFFFFFFFUL;
+    if (port != 0xCFC || !sim_mech1 || !(sim_cf8 & 0x80000000UL)) return 0xFFFFFFFFUL;
+    sim_m1_decode(&bdf, &reg);
+    s = sim_slot(bdf);
+    if (s < 0) return 0xFFFFFFFFUL;
+    return  (unsigned long)sim_dev[s].cfg[reg]
+         | ((unsigned long)sim_dev[s].cfg[reg + 1] << 8)
+         | ((unsigned long)sim_dev[s].cfg[reg + 2] << 16)
+         | ((unsigned long)sim_dev[s].cfg[reg + 3] << 24);
+}
+void io_write_dword(unsigned int port, unsigned long val)
+{
+    unsigned int bdf, reg; int s;
+    if (port == 0xCF8) { sim_cf8 = val; return; }
+    if (port != 0xCFC || !sim_mech1 || !(sim_cf8 & 0x80000000UL)) return;
+    sim_m1_decode(&bdf, &reg);
+    s = sim_slot(bdf);
+    if (s < 0) return;
+    sim_dev[s].cfg[reg]     = (unsigned char)(val & 0xFF);
+    sim_dev[s].cfg[reg + 1] = (unsigned char)((val >> 8)  & 0xFF);
+    sim_dev[s].cfg[reg + 2] = (unsigned char)((val >> 16) & 0xFF);
+    sim_dev[s].cfg[reg + 3] = (unsigned char)((val >> 24) & 0xFF);
+}
+void pcisim_set_mech1(int on) { sim_mech1 = on ? 1 : 0; if (on) sim_present = 0; }
 
 #endif /* transport */
+
+/*--------------------------------------------------------------------------
+ * Public transport: INT 1Ah PCI BIOS primary, config-mechanism-#1 fallback.
+ *
+ * pci_present() picks the mode (BIOS if B101 answers, else mechanism #1 if the
+ * 0xCF8 enable-bit reads back and 0:0.0 has a real vendor); read/write/find then
+ * dispatch on it. Mechanism #1 is 32-bit I/O, so 386+ only -- which every PCI
+ * machine is -- and ck_pci.c is INIT/CHIP-blob-only, so none of this reaches the
+ * resident. bdf = (bus<<8)|(dev<<3)|func, matching the PCI BIOS BX form.
+ *------------------------------------------------------------------------*/
+#define PCI_CFG_ADDR  0x0CF8u
+#define PCI_CFG_DATA  0x0CFCu
+#define PCI_ENABLE    0x80000000UL
+
+static int g_pci_mode;   /* 0 = none, 1 = BIOS INT 1Ah, 2 = mechanism #1 */
+
+static unsigned long m1_addr(unsigned int bdf, unsigned int reg)
+{
+    unsigned long bus = (bdf >> 8) & 0xFF, dev = (bdf >> 3) & 0x1F, fn = bdf & 0x07;
+    return PCI_ENABLE | (bus << 16) | (dev << 11) | (fn << 8) | (reg & 0xFC);
+}
+static int m1_present(void)
+{
+    unsigned long id;
+    io_write_dword(PCI_CFG_ADDR, PCI_ENABLE);          /* enable bit only -> 0:0.0 reg 0 */
+    if ((io_read_dword(PCI_CFG_ADDR) & PCI_ENABLE) != PCI_ENABLE) return 0; /* no mechanism #1 */
+    id = io_read_dword(PCI_CFG_DATA);                  /* vendor/device of the host bridge */
+    return (id != 0xFFFFFFFFUL && id != 0x00000000UL);
+}
+/* Byte access is always a dword read/RMW at the aligned register + a C lane shift,
+ * which avoids host bridges that don't decode byte writes to 0xCFD-0xCFF. */
+static unsigned char m1_read8(unsigned int bdf, unsigned int reg)
+{
+    io_write_dword(PCI_CFG_ADDR, m1_addr(bdf, reg));
+    return (unsigned char)(io_read_dword(PCI_CFG_DATA) >> ((reg & 3) * 8));
+}
+static void m1_write8(unsigned int bdf, unsigned int reg, unsigned char val)
+{
+    unsigned int  sh = (reg & 3) * 8;
+    unsigned long d;
+    io_write_dword(PCI_CFG_ADDR, m1_addr(bdf, reg));
+    d = io_read_dword(PCI_CFG_DATA);
+    d = (d & ~(0xFFUL << sh)) | ((unsigned long)val << sh);
+    io_write_dword(PCI_CFG_DATA, d);
+}
+/* Bus-0 scan for a vendor:device (the companion/ISA-bridge disambiguation target;
+ * host bridge + PIIX-class companions are always on bus 0). */
+static int m1_find(unsigned int vendor, unsigned int device, unsigned int *bdf)
+{
+    unsigned int dev, fn;
+    for (dev = 0; dev < 32; dev++) {
+        for (fn = 0; fn < 8; fn++) {
+            unsigned int cand = (unsigned int)((dev << 3) | fn);   /* bus 0 */
+            unsigned int ven  = m1_read8(cand, 0) | (m1_read8(cand, 1) << 8);
+            if (ven == 0xFFFF || ven == 0x0000) { if (fn == 0) break; else continue; }
+            if (ven == vendor &&
+                (unsigned int)(m1_read8(cand, 2) | (m1_read8(cand, 3) << 8)) == device) {
+                *bdf = cand; return 1;
+            }
+            if (fn == 0 && !(m1_read8(cand, 0x0E) & 0x80)) break;  /* single-function device */
+        }
+    }
+    return 0;
+}
+
+int pci_present(void)
+{
+    if (bios_present()) { g_pci_mode = 1; return 1; }
+    if (m1_present())   { g_pci_mode = 2; return 1; }
+    g_pci_mode = 0;
+    return 0;
+}
+int pci_find(unsigned int vendor, unsigned int device, unsigned int *bdf)
+{ return (g_pci_mode == 2) ? m1_find(vendor, device, bdf) : bios_find(vendor, device, bdf); }
+unsigned char pci_read8(unsigned int bdf, unsigned int reg)
+{ return (g_pci_mode == 2) ? m1_read8(bdf, reg) : bios_read8(bdf, reg); }
+void pci_write8(unsigned int bdf, unsigned int reg, unsigned char val)
+{ if (g_pci_mode == 2) m1_write8(bdf, reg, val); else bios_write8(bdf, reg, val); }
 
 /*--------------------------------------------------------------------------
  * Detection + descriptor apply (shared target/host)

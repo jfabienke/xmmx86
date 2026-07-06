@@ -118,6 +118,10 @@ void          io_write_byte(unsigned int port, unsigned char val);
  * (address latched on 0x26, data on 0x24). Target: inpw/outpw; host: TACT sim. */
 unsigned int  io_read_word(unsigned int port);
 void          io_write_word(unsigned int port, unsigned int val);
+/* EISA machine gate for /C=10 OPTi 82C682: 1 if the "EISA" ROM signature is at
+ * F000:FFD9. Target: far read (defined in ck_shadow.c, CHIP blob only, so it adds
+ * no resident bytes); host: returns cksim_set_eisa() state. */
+int           ck_eisa_present(void);
 
 /* Absolute (segment:offset) memory byte access, for the EMS installed-RAM probe
  * (board_detect.c bd_count_pages): on the target a far-pointer read/write; on a
@@ -168,6 +172,8 @@ unsigned int  cksim_get_vl20x(void);
 /* OPTi 82C682 (/C=10) host-sim seed: one 4-bit region nibble (idx 0..9). */
 void          cksim_set_682(int idx, unsigned char nib);
 unsigned char cksim_get_682(int idx);
+/* OPTi 82C682 (/C=10) EISA machine gate host-sim: 1 => c10_probe sees an EISA box. */
+void          cksim_set_eisa(int present);
 /* SiS 85C310 (/C=17) host-sim: install + seed Reg00/Reg01 of the 0x83 window. */
 void          cksim_set_sis(unsigned char r0, unsigned char r1);
 unsigned char cksim_get_sis(int idx);
