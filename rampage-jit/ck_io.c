@@ -37,6 +37,9 @@ static int           sim_vl_cnt;
 /* OPTi 82C682 (/C=10): EISA nibble-paired port bank 0xC36-0xC3F. 10 ports, each
  * latching one 4-bit region-state nibble (byte b lo=0xC36+2b, hi=0xC37+2b). */
 static unsigned char sim_682[10];
+/* EISA machine gate for /C=10: cksim_set_eisa(1) makes ck_eisa_present() report an
+ * EISA box so c10_probe proceeds; default 0 (non-EISA) so the gate is exercised. */
+static int           sim_eisa;
 
 /* SiS 85C310 (/C=17): shadow config at index 0x83 (OUT 0x22,0x83), then two
  * contiguous accesses to port 0x23 -> Register 00 then Register 01 (auto-advance).
@@ -333,13 +336,15 @@ unsigned int cksim_get_tact(unsigned int addr)
     return 0xFFFFu;
 }
 
-void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; sim_bd_active=0; sim_kbd_active=0; sim_ctn_active=0; sim_hl_active=0; sim_tact_active=0; sim_idx_port=0x22; sim_data_port=0x23; sim_vl[0]=0; sim_vl[1]=0; sim_vl_cnt=0; sim_sis[0]=0; sim_sis[1]=0; sim_sis_cnt=0; sim_sis_active=0; { int _j; for(_j=0;_j<10;_j++) sim_682[_j]=0; } }
+void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; sim_bd_active=0; sim_kbd_active=0; sim_ctn_active=0; sim_hl_active=0; sim_tact_active=0; sim_idx_port=0x22; sim_data_port=0x23; sim_vl[0]=0; sim_vl[1]=0; sim_vl_cnt=0; sim_sis[0]=0; sim_sis[1]=0; sim_sis_cnt=0; sim_sis_active=0; { int _j; for(_j=0;_j<10;_j++) sim_682[_j]=0; } sim_eisa=0; }
 /* VL82C20x (/C=02): seed the 16-bit config reg (AH=enable, AL=WP) for probe/tests. */
 void          cksim_set_vl20x(unsigned char ah, unsigned char al)      { sim_vl[0]=ah; sim_vl[1]=al; sim_vl_cnt=0; }
 unsigned int  cksim_get_vl20x(void)                          { return ((unsigned int)sim_vl[0]<<8)|sim_vl[1]; }
 /* OPTi 82C682 (/C=10): seed one region nibble (idx 0..9 = port 0xC36..0xC3F). */
 void          cksim_set_682(int idx, unsigned char nib)      { if (idx>=0 && idx<10) sim_682[idx] = (unsigned char)(nib & 0x0F); }
 unsigned char cksim_get_682(int idx)                         { return (idx>=0 && idx<10) ? (unsigned char)(sim_682[idx] & 0x0F) : 0; }
+void          cksim_set_eisa(int present)                    { sim_eisa = present ? 1 : 0; }
+int           ck_eisa_present(void)                          { return sim_eisa; }
 /* SiS 85C310 (/C=17): seed/read Reg00 (idx 0) and Reg01 (idx 1) of the 0x83 window. */
 void          cksim_set_sis(unsigned char r0, unsigned char r1) { sim_sis[0]=r0; sim_sis[1]=r1; sim_sis_cnt=0; sim_sis_active=1; }
 unsigned char cksim_get_sis(int idx)                         { return (idx>=0 && idx<2) ? sim_sis[idx] : 0; }

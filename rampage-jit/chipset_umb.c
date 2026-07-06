@@ -99,3 +99,20 @@ unsigned int chipset_umb_provision(unsigned int excl_seg, unsigned int excl_para
     }
     return done;
 }
+
+/* INIT-time DMA-buffer coherency helper (the DMANIC=1 consumer): if the detected
+ * motherboard chipset can mark memory non-cacheable (nc_count > 0 -- e.g. VLSI
+ * SCAMP), mark [base_kb, base_kb+size_kb) non-cacheable so a cached late-286/386
+ * keeps a bus-master DMA buffer (the XDMABUF reserve) coherent. base_kb may exceed
+ * 1 MB -- the reason this is KB-addressed and lives here (registry-free, direct
+ * ck286_detect + nc_write, the same INIT discipline as chipset_umb_provision --
+ * the blob BSS is not zeroed) rather than behind the seg-bounded mm_region_t path,
+ * whose 16-bit segment tops out below 1 MB. Returns 1 if marked, 0 if the chipset
+ * has no NC control (best-effort: a machine with write-through/absent cache simply
+ * needs no marking -- never fatal to the reserve). */
+unsigned int chipset_umb_dma_noncacheable(unsigned long base_kb, unsigned long size_kb)
+{
+    const chipset_ops_t *cs = ck286_detect();
+    if (cs == 0 || cs->nc_count == 0) return 0;
+    return (cs->nc_write(0, base_kb, size_kb) == HAL_OK) ? 1u : 0u;
+}

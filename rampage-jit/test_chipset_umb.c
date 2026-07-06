@@ -12,6 +12,7 @@
 #include "ck_hal.h"
 
 extern unsigned int chipset_umb_provision(unsigned int excl_seg, unsigned int excl_para);
+extern unsigned int chipset_umb_dma_noncacheable(unsigned long base_kb, unsigned long size_kb);
 
 static int g_pass, g_fail;
 static void chk(const char *w, int c)
@@ -78,6 +79,24 @@ int main(void)
     chk("SCAMP provisioned > 0 blocks", n > 0);
     chk("D000 enabled (region4 -> field8 -> 0x10 map bit)", (cksim_get_reg(0x10) & 0x01) != 0);
     chk("C000 ROM NOT shadowed (field4 -> 0x0F bit0 clear)", (cksim_get_reg(0x0F) & 0x01) == 0);
+
+    /* --- DMA-buffer non-cacheable marking (the DMANIC=1 consumer): SCAMP marks an
+     * extended-memory (>1 MB) XDMABUF reserve NC via chipset_umb_dma_noncacheable.
+     * An 8 MB base is impossible for the seg-bounded mm path -- the whole reason
+     * this KB-addressed entry point lives in the CHIP blob. --- */
+    printf("\n[SCAMP DMA non-cacheable: 8 MB XDMABUF reserve]\n");
+    cksim_reset();
+    cksim_set_ports(0xEC, 0xED);
+    cksim_set_reg(0x00, 0xD0);             /* SCAMP signature */
+    chk("mark 8 MB / 256 KB NC -> 1", chipset_umb_dma_noncacheable(8192UL, 256UL) == 1);
+    chk("  base reg 0x0D = 8192/64 = 128 (>1 MB, seg path can't express)", cksim_get_reg(0x0D) == 128);
+    chk("  size reg 0x0E = 256/64 = 4", cksim_get_reg(0x0E) == 4);
+
+    /* a chipset with no NC control (SCAT, nc_count=0) -> best-effort no-op, returns 0 */
+    printf("\n[SCAT has no NC control: DMA-NC no-op]\n");
+    cksim_reset();
+    cksim_set_reg(0x40, 0x01); cksim_set_reg(0x48, 0xC0); cksim_set_reg(0x4D, 0x06);
+    chk("SCAT DMA-NC -> 0 (no nc_count)", chipset_umb_dma_noncacheable(8192UL, 256UL) == 0);
 
     /* --- SCAT with too little DRAM (0x4D nibble < 4): shadow can't be R/W, so
      * scat_shadow_set refuses and NO blocks are provisioned (matches scat.c: the

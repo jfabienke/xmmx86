@@ -34,6 +34,9 @@ void          pcisim_reset(void);                 /* no PCI present, empty space
 void          pcisim_add(unsigned int bdf, unsigned int vendor, unsigned int device);
 unsigned char pcisim_get(unsigned int bdf, unsigned int reg);
 void          pcisim_set(unsigned int bdf, unsigned int reg, unsigned char val);
+/* Model a machine with NO PCI BIOS but a working config mechanism #1 (0xCF8/0xCFC):
+ * forces the pci_* transport onto the mechanism-#1 fallback so it is unit-tested. */
+void          pcisim_set_mech1(int on);
 #endif
 
 #endif /* CK_PCI_H */

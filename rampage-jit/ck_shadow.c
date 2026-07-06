@@ -33,8 +33,19 @@
  * The host build gets the simulated io_read_word/io_write_word from ck_io.c. */
 #if defined(__WATCOMC__)
 #include <conio.h>
+#include <i86.h>                /* MK_FP */
 unsigned int io_read_word(unsigned int port)            { return (unsigned int)inpw(port); }
 void         io_write_word(unsigned int port, unsigned int val) { outpw(port, (unsigned short)val); }
+/* EISA machine gate for /C=10 OPTi 82C682 (lifted from cache-kit CK_IO.C check_eisa):
+ * the "EISA" ROM signature at F000:FFD9. Target-only so it lands in the CHIP blob,
+ * not the resident (ck_io.c links every XMS tier); the host build gets the simulated
+ * version + cksim_set_eisa from ck_io.c. Pure memory read, no port I/O -> safe on any
+ * machine, which is exactly why it gates the 0xC36-0xC3F nibble-bank probe. */
+int ck_eisa_present(void)
+{
+    const unsigned char far *sig = (const unsigned char far *)MK_FP(0xF000, 0xFFD9);
+    return (sig[0] == 'E' && sig[1] == 'I' && sig[2] == 'S' && sig[3] == 'A');
+}
 #endif
 
 /*--- shared helpers (cache stub + port-aware raw register access) -----------
@@ -517,11 +528,47 @@ static int c12_shadow_set(int r, int m)
 }
 static int c12_shadow_get(int r)        { return packed2_get(&d_scamp, r); }
 
+/*--- SCAMP non-cacheable region (/C=12): a single base+size NC window at config
+ * index 0x0D (base) + 0x0E (size), both in 64 KB units. Register model lifted from
+ * cache-kit NCCONFIG.C config_nc_vlsi. Used to keep a DMA-NIC extended-memory buffer
+ * cache-coherent (the mm_make_noncacheable seam -> chip_nc_set -> here). Two caveats
+ * carried honestly: (1) the 0x0D/0x0E indices are INFERRED from cache-kit (its own
+ * "TODO verify"), so this is host-golden + real-iron-gated; (2) unlike a shadow UMB,
+ * non-cacheability cannot be write/read-back VERIFIED from software, so it is
+ * best-effort -- register-readback (scamp_nc_read) is the only self-check. */
+#define SCAMP_NC_BASE  0x0D            /* base, 64 KB units */
+#define SCAMP_NC_SIZE  0x0E            /* size, 64 KB units (0 = window off) */
+static int scamp_nc_write(int idx, unsigned long base_kb, unsigned long size_kb)
+{
+    unsigned long base_u = base_kb >> 6;   /* /64 KB */
+    unsigned long size_u = size_kb >> 6;
+    if (idx != 0) return HAL_ERR_PARAM;
+    if ((base_kb & 63UL) || (size_kb & 63UL)) return HAL_ERR_PARAM;   /* 64 KB aligned */
+    if (base_u > 255UL || size_u == 0 || size_u > 255UL) return HAL_ERR_PARAM;
+    legacy_write_reg(0xEC, 0xED, SCAMP_NC_BASE, (unsigned char)base_u);
+    legacy_write_reg(0xEC, 0xED, SCAMP_NC_SIZE, (unsigned char)size_u);
+    return HAL_OK;
+}
+static int scamp_nc_clear(int idx)
+{
+    if (idx != 0) return HAL_ERR_PARAM;
+    legacy_write_reg(0xEC, 0xED, SCAMP_NC_SIZE, 0);   /* size 0 -> NC window disabled */
+    return HAL_OK;
+}
+static int scamp_nc_read(int idx, nc_region_t *r)
+{
+    if (idx != 0 || r == 0) return HAL_ERR_PARAM;
+    r->base_kb = (unsigned long)legacy_read_reg(0xEC, 0xED, SCAMP_NC_BASE) << 6;
+    r->size_kb = (unsigned long)legacy_read_reg(0xEC, 0xED, SCAMP_NC_SIZE) << 6;
+    r->active  = (unsigned char)(r->size_kb != 0);
+    return HAL_OK;
+}
+
 const chipset_ops_t ops_vlsi_scamp = {
     "VLSI SCAMP (VL82C31x)", "VLSI", "B", 64,
     c12_probe,
     shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
-    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
+    1, 64, 255UL * 64, scamp_nc_read, scamp_nc_write, scamp_nc_clear,  /* one 64K-granular NC window */
     8, c12_shadow_get, c12_shadow_set,     /* C/D 16K window (C0000-DFFFF) */
     generic_port92_a20_get, generic_port92_a20_set,
     32, 0x00, reg_read_ecED, reg_write_ecED,
@@ -826,6 +873,7 @@ static void c10_read5(unsigned char *b)
 static int c10_probe(void)
 {
     unsigned char b[5]; int i;
+    if (!ck_eisa_present()) return 0;   /* EISA-only: never poke 0xC36-0xC3F on a non-EISA box */
     c10_read5(b);
     /* 0x2138: word[b1]&0x4444==0, word[b3]&0x0444==0 (bit2 clear in those nibbles) */
     if ((((unsigned int)b[1]) | ((unsigned int)b[2] << 8)) & 0x4444u) return 0;

@@ -122,6 +122,29 @@ int main(void)
         chk("C0000 PAM enabled after provision", (pcisim_get(0x0000, 0x5A) & 0x0F) == 0x0F);
     }
 
+    /* ---- mechanism #1 fallback: no PCI BIOS, direct 0xCF8/0xCFC transport ---- */
+    printf("[mechanism #1 fallback: no BIOS, direct 0xCF8/0xCFC]\n");
+    pcisim_reset();
+    pcisim_add(0x0000, 0x8086, 0x122D);       /* 430FX host bridge */
+    pcisim_add(0x0008, 0x8086, 0x122E);       /* PIIX companion (dev 1) */
+    pcisim_set_mech1(1);                       /* BIOS absent; mechanism #1 works */
+    chk("pci_present() selects mechanism #1", pci_present() == 1);
+    /* byte-lane round trip through 0xCF8/0xCFC: reg 0x5F -> lane 3 (top byte) */
+    pci_write8(0x0000, 0x5F, 0xA5);
+    chk("mech1 read8 sees mech1 write8 (reg&3==3)", pci_read8(0x0000, 0x5F) == 0xA5);
+    chk("mech1 write8 landed in config space", pcisim_get(0x0000, 0x5F) == 0xA5);
+    {   /* bus-0 scan (m1_find) locates the companion at a non-zero device */
+        unsigned int cbdf = 0xFFFF;
+        chk("m1_find locates PIIX companion", pci_find(0x8086, 0x122E, &cbdf) && cbdf == 0x0008);
+    }
+    /* probe + descriptor apply must behave identically over the fallback transport */
+    chk("probe() matches 430FX via mechanism #1", ops_pci.probe() == 1);
+    pcisim_set(0x0008, 0x4E, 0xFF);            /* XBCS all-ones */
+    ops_pci.shadow_set(R_C0000, SHADOW_RW);    /* host-bridge write (reg 0x5A, lane 2) */
+    ops_pci.shadow_set(R_E0000, SHADOW_RW);    /* companion write (dev 1) via mechanism #1 */
+    chk("C0000 PAM enabled via mechanism #1", (pcisim_get(0x0000, 0x5A) & 0x0F) == 0x0F);
+    chk("E0000 PIIX 0x69 bit3 set via mechanism #1", (pcisim_get(0x0008, 0x69) & 0x08) == 0x08);
+
     printf("--------------------------------------------\n");
     printf("ck_pci: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
