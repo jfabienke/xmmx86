@@ -106,6 +106,7 @@ extern const chipset_ops_t ops_zymos_e88c311;  /* /C=11 Zymos/ELT   (A) */
 extern const chipset_ops_t ops_vlsi_vl82c20x;  /* /C=02 VLSI 20x    (E) */
 extern const chipset_ops_t ops_opti_82c682;    /* /C=10 OPTi 682    (E) */
 extern const chipset_ops_t ops_sis_85c310;     /* /C=17 SiS 85C310  (D) */
+extern const chipset_ops_t ops_ti_tact83442;   /* /C=16 TI TACT83442 (F) word bus */
 
 /* Walk the 286 chipset table; return the first whose probe() matches, or NULL. */
 const chipset_ops_t *ck286_detect(void);
@@ -113,6 +114,10 @@ const chipset_ops_t *ck286_detect(void);
 /*--- low-level I/O + generic helpers (ck_io.c) ---*/
 unsigned char io_read_byte(unsigned int port);
 void          io_write_byte(unsigned int port, unsigned char val);
+/* 16-bit (word) port I/O -- only the TI TACT83442 (/C=16) word bus uses these
+ * (address latched on 0x26, data on 0x24). Target: inpw/outpw; host: TACT sim. */
+unsigned int  io_read_word(unsigned int port);
+void          io_write_word(unsigned int port, unsigned int val);
 
 /* Absolute (segment:offset) memory byte access, for the EMS installed-RAM probe
  * (board_detect.c bd_count_pages): on the target a far-pointer read/write; on a
@@ -166,6 +171,10 @@ unsigned char cksim_get_682(int idx);
 /* SiS 85C310 (/C=17) host-sim: install + seed Reg00/Reg01 of the 0x83 window. */
 void          cksim_set_sis(unsigned char r0, unsigned char r1);
 unsigned char cksim_get_sis(int idx);
+/* TI TACT83442 (/C=16) host-sim: install the word-bus chipset (seeds the CONFIRMED
+ * power-on signature) or remove it; peek a config/descriptor word for goldens. */
+void          cksim_tact_install(int present);
+unsigned int  cksim_get_tact(unsigned int addr);
 /* 8042 output-port simulation (bit1 = A20) for the KBC A20 method. */
 void          cksim_set_kbc_out(unsigned char v);
 unsigned char cksim_get_kbc_out(void);

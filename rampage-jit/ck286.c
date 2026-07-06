@@ -541,6 +541,12 @@ static const chipset_ops_t *ck286_table[] = {
     &ops_vlsi_scamp,     /* /C=12 reg0 & 0xF8 == 0xD0                   */
     &ops_vlsi_topcat,    /* /C=13 reg0 & 0xEC == 0xE0                   */
     &ops_suntac_st62c24x,/* /C=15 reg0 == 0x12|0x20 && reg6 bits1,2=0   */
+    /* /C=16 TI TACT83442: 16-bit WORD bus (address on 0x26, data on 0x24). Strong
+     * multi-point signature (reg0 low-12 clear + 0x00FF I/O base 0x24 + protect-word
+     * test). Ordered AFTER the byte 0x22/0x24 Class B probes so a real Class B chipset
+     * matches first (0x24 is their data port); the word transport + signature makes a
+     * cross-match unlikely, and it's VERIFY-gated + real-iron-only regardless. */
+    &ops_ti_tact83442,   /* /C=16 reg0&0x0FFF==0 && iobase&0xFF==0x24 && (r6|r7)&0x5555==0 */
     /* /C=02 VLSI 20x: own port 0x9F (8x-arm 16-bit reg), can't collide with any
      * index/data probe; strong signature (AH==AL, bits1,0 clear, bits7,6 set). */
     &ops_vlsi_vl82c20x,  /* /C=02 port 0x9F reg AH==AL & 0xC0C0 set & 0x0303 clr */

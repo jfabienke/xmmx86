@@ -28,6 +28,15 @@
 
 #include "ck_hal.h"
 
+/* Target-only 16-bit word bus (TACT83442 /C=16). Defined HERE, not in ck_io.c, so
+ * inpw/outpw land only in the CHIP blob and the lean resident stays byte-identical.
+ * The host build gets the simulated io_read_word/io_write_word from ck_io.c. */
+#if defined(__WATCOMC__)
+#include <conio.h>
+unsigned int io_read_word(unsigned int port)            { return (unsigned int)inpw(port); }
+void         io_write_word(unsigned int port, unsigned int val) { outpw(port, (unsigned short)val); }
+#endif
+
 /*--- shared helpers (cache stub + port-aware raw register access) -----------
  * These 386/486-class chipsets have a real L2 cache, but UMB_DRVR does not touch
  * it and we model no cache regs -> report ENABLED (a safe no-op, as the 286 ops
@@ -977,4 +986,136 @@ const chipset_ops_t ops_sis_85c310 = {
     generic_port92_a20_get, generic_port92_a20_set,
     2, 0x00, c17_reg_read, c17_reg_write,   /* Reg00 / Reg01 via the 0x83 window */
     0, 0x22, 0x23
+};
+
+/*============================================================================
+ * Class F (16-bit WORD bus): TI TACT83442 / TACT83000 "Tiger" (386SX/DX/486)
+ *
+ * The only /C= chipset with an ADDRESS-MAPPED 16-bit config space instead of a
+ * byte index/data pair: a 16-bit register ADDRESS is written to port 0x26, then a
+ * 16-bit data word is transferred on port 0x24. TWO independent witnesses agree on
+ * the model - UMB_DRVR.SYS 5.22 /C=16 handler AND the Mylex MTI386 v6.08 OEM BIOS
+ * (full trace in docs/re/umbdrvr-chipsets/c16-ti-tact83442.md).
+ *
+ * Memory = a page-descriptor array in the chip's config space. Every 0x80XX number
+ * is a 16K page id = phys_addr >> 14:
+ *   - descriptor SLOT address = 0x8000 | (phys >> 14)              (selects a window)
+ *   - descriptor VALUE        = 0 (unmapped) | 0x8000(present) | source_page
+ * We identity-map each UMA window (source = target) so the DRAM physically under the
+ * hole backs it. Writability is a SEPARATE axis: protection reg 0x0006, one bit per
+ * 16K page, CLEAR = writable. Power-on is 0 (all writable), so a mapped page is R/W
+ * unless we set its protect bit (RO). reg 0x0002 bit15 = remap-active (top-384K DRAM
+ * stolen to extended memory); like SCAMP's REMP384 it must be cleared for the A-F
+ * shadow to decode to DRAM, so we clear it on enable (idempotent), reclaiming that
+ * 384K as UMBs (the QEMM/386MAX trade-off).
+ *
+ * CONFIRMED (x2 witnesses, offset-cited): transport, register map (0x0000 ID /
+ * 0x0002 shadow-ctrl / 0x0006-7 protection / 0x00FF I/O base), descriptor encoding
+ * (present bit | page id). INFERRED: the exact protect-bit ORDER within 0x0006, and
+ * that bit15 of 0x0002 is the whole remap gate. NO emulator models TACT83000, so
+ * this is HOST-GOLDEN + real-iron-gated (no live-silicon validation like SCAMP had);
+ * mm_claim_umb's write/read-back VERIFY is the backstop for the inferred bits, so a
+ * wrong map fails SAFE (0 UMBs) rather than dangerously. CHIP-opt-in like the rest.
+ *============================================================================*/
+#define TACT_ADDR_PORT  0x26      /* 16-bit register ADDRESS latch              */
+#define TACT_DATA_PORT  0x24      /* 16-bit data                                */
+#define TACT_R_ID       0x0000    /* signature: (v & 0x0FFF) == 0               */
+#define TACT_R_SHCTL    0x0002    /* master shadow-control; bit15 = remap-active */
+#define TACT_R_PROT     0x0006    /* per-16K write-protect (CLEAR bit = writable) */
+#define TACT_R_PROT2    0x0007
+#define TACT_R_IOBASE   0x00FF    /* I/O-base relocation (default low byte 0x24) */
+#define TACT_DESC_BASE  0x8000u   /* page-descriptor slot base                  */
+#define TACT_PRESENT    0x8000u   /* descriptor/remap bit15                      */
+#define TACT_C0_PAGE    0x30u     /* C0000 >> 14 (16K page id of C0000)         */
+
+static unsigned int tact_read16(unsigned int addr)
+{
+    io_write_word(TACT_ADDR_PORT, addr);
+    return io_read_word(TACT_DATA_PORT);
+}
+static void tact_write16(unsigned int addr, unsigned int val)
+{
+    io_write_word(TACT_ADDR_PORT, addr);
+    io_write_word(TACT_DATA_PORT, val);
+}
+
+/* 16K page id (phys>>14) of our C0000-based region (0..11 = C0000-EFFFF). */
+static unsigned int tact_page(int region) { return TACT_C0_PAGE + (unsigned int)region; }
+
+/* Clear the global remap gate so the A-F window decodes to DRAM (the SCAMP-REMP384
+ * analogue). Idempotent; verify-gated. */
+static void tact_ungate_remap(void)
+{
+    unsigned int v = tact_read16(TACT_R_SHCTL);
+    if (v & TACT_PRESENT)
+        tact_write16(TACT_R_SHCTL, v & ~TACT_PRESENT);
+}
+
+static int c16_probe(void)
+{
+    unsigned int id, iob, r6, r7;
+    id = tact_read16(TACT_R_ID);
+    if (id == 0xFFFFu) return 0;                     /* floating word bus            */
+    if (id & 0x0FFFu)  return 0;                     /* CONFIRMED: reg0 low 12 bits 0 */
+    iob = tact_read16(TACT_R_IOBASE);
+    if ((iob & 0x00FFu) != 0x0024u) return 0;        /* I/O-base / ID low byte == 0x24 */
+    r6 = tact_read16(TACT_R_PROT);
+    r7 = tact_read16(TACT_R_PROT2);
+    if ((r6 & 0x5555u) || (r7 & 0x5555u)) return 0;  /* CONFIRMED protect-word test   */
+    return 1;
+}
+
+static int c16_shadow_set(int region, int mode)
+{
+    unsigned int slot, prot;
+    if (region < 0 || region >= 12) return HAL_ERR_PARAM;
+    if (mode != SHADOW_DISABLED && mode != SHADOW_RO && mode != SHADOW_RW)
+        return HAL_ERR_PARAM;
+    slot = TACT_DESC_BASE | tact_page(region);
+    if (mode == SHADOW_DISABLED) {
+        tact_write16(slot, 0);                       /* unmap the window             */
+        return HAL_OK;
+    }
+    tact_ungate_remap();                             /* recover A-F DRAM for shadow  */
+    tact_write16(slot, TACT_PRESENT | tact_page(region));   /* present, identity map */
+    prot = tact_read16(TACT_R_PROT);                 /* CLEAR bit = R/W, SET = RO    */
+    if (mode == SHADOW_RW) prot &= (unsigned int)~(1u << region);
+    else                   prot |= (unsigned int)(1u << region);
+    tact_write16(TACT_R_PROT, prot);
+    return HAL_OK;
+}
+
+static int c16_shadow_get(int region)
+{
+    unsigned int slot, d, prot;
+    if (region < 0 || region >= 12) return HAL_ERR_PARAM;
+    slot = TACT_DESC_BASE | tact_page(region);
+    d = tact_read16(slot);
+    if (!(d & TACT_PRESENT)) return SHADOW_DISABLED;
+    prot = tact_read16(TACT_R_PROT);
+    return (prot & (1u << region)) ? SHADOW_RO : SHADOW_RW;
+}
+
+/* diagnostic parity: regs 0..15 = config words 0x0000-0x000F on the word bus. */
+static int c16_reg_read(int reg)
+{
+    if (reg < 0 || reg > 0x0F) return -1;
+    return (int)tact_read16((unsigned int)reg);
+}
+static int c16_reg_write(int reg, int val)
+{
+    if (reg < 0 || reg > 0x0F) return HAL_ERR_PARAM;
+    tact_write16((unsigned int)reg, (unsigned int)(val & 0xFFFF));
+    return HAL_OK;
+}
+
+const chipset_ops_t ops_ti_tact83442 = {
+    "TI TACT83442 (Tiger)", "TI", "F", 48,
+    c16_probe,
+    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
+    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
+    12, c16_shadow_get, c16_shadow_set,        /* C0000-EFFFF, 16K x 12 */
+    generic_port92_a20_get, generic_port92_a20_set,
+    16, 0x00, c16_reg_read, c16_reg_write,     /* config words 0x00-0x0F (diagnostic) */
+    0, 0x26, 0x24
 };
