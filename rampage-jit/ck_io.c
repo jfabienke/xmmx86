@@ -14,6 +14,10 @@
 
 unsigned char io_read_byte(unsigned int port)            { return (unsigned char)inp(port); }
 void          io_write_byte(unsigned int port, unsigned char val) { outp(port, val); }
+/* io_read_word/io_write_word (16-bit bus, TACT83442 /C=16) are TARGET-defined in
+ * ck_shadow.c so they land ONLY in the CHIP blob, not the resident (ck_io.c links
+ * into every XMS tier -- keeping inpw/outpw out of it preserves the byte-identical
+ * lean resident). The host build defines the simulated versions below. */
 /* bd_mem_read/bd_mem_write (the EMS frame probe seam) are TARGET-defined in
  * bd_io.c, which the tier-0 EMS blob links instead of this file; the XMS tiers
  * that link ck_io.c don't use them. The host simulation below provides them. */
@@ -113,6 +117,16 @@ static int           sim_ctn_active;
  * base+2 (0x1EE) = MAR page-register select, base (0x1EC) = map-register byte (mr =
  * val|0xFF00, bit9 enable set, per headland.c hl_write). The frame's window-0 slot
  * backs a per-page cell when EMS is enabled. Mutually exclusive with the other sims. */
+/* Simulated TI TACT83442 (/C=16) 16-bit WORD bus: a register ADDRESS is latched on
+ * port 0x26, then a data word is read/written on port 0x24 (address-mapped config
+ * space, NOT a byte index/data pair). Address space modelled: config words
+ * 0x0000-0x00FF and page-descriptor slots 0x8000-0x80FF. Mutually exclusive with
+ * the other sims. Handled in io_read_word/io_write_word below. */
+static int           sim_tact_active;
+static unsigned int  sim_tact_addr;      /* last address latched on port 0x26     */
+static unsigned int  sim_tact_cfg[256];  /* config words 0x0000-0x00FF            */
+static unsigned int  sim_tact_desc[256]; /* descriptor slots 0x8000-0x80FF        */
+
 static int           sim_hl_active;
 static unsigned int  sim_hl_base;        /* data port (0x1EC)                     */
 static unsigned int  sim_hl_frameseg;    /* UMA frame seg (D000)                   */
@@ -270,7 +284,56 @@ void io_write_byte(unsigned int port, unsigned char val)
     }
 }
 
-void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; sim_bd_active=0; sim_kbd_active=0; sim_ctn_active=0; sim_hl_active=0; sim_idx_port=0x22; sim_data_port=0x23; sim_vl[0]=0; sim_vl[1]=0; sim_vl_cnt=0; sim_sis[0]=0; sim_sis[1]=0; sim_sis_cnt=0; sim_sis_active=0; { int _j; for(_j=0;_j<10;_j++) sim_682[_j]=0; } }
+/* 16-bit word bus (TACT83442 /C=16): address latched on 0x26, data on 0x24. */
+unsigned int io_read_word(unsigned int port)
+{
+    if (sim_tact_active && port == 0x24u) {
+        unsigned int a = sim_tact_addr;
+        if (a < 0x100u) return sim_tact_cfg[a];
+        if (a >= 0x8000u && a < 0x8100u) return sim_tact_desc[a - 0x8000u];
+        return 0xFFFFu;                       /* undecoded address floats */
+    }
+    return 0xFFFFu;                           /* no TACT present -> word bus floats */
+}
+void io_write_word(unsigned int port, unsigned int val)
+{
+    if (!sim_tact_active) return;
+    if (port == 0x26u) { sim_tact_addr = val & 0xFFFFu; return; }   /* address latch */
+    if (port == 0x24u) {
+        unsigned int a = sim_tact_addr;
+        if (a < 0x100u) sim_tact_cfg[a] = val & 0xFFFFu;
+        else if (a >= 0x8000u && a < 0x8100u) sim_tact_desc[a - 0x8000u] = val & 0xFFFFu;
+    }
+}
+
+/* Install (present=1) / remove (0) a simulated TI TACT83442 word-bus chipset. Seeds
+ * the CONFIRMED power-on signature: reg0 low 12 bits clear (ID nibble 0x1), 0x0002
+ * shadow-control = 0x8162 (remap-active), protection words 0, 0x00FF I/O base 0x0024
+ * (matches the Mylex MTI386 OEM BIOS + UMB_DRVR /C=16). Mutually exclusive with the
+ * other board/chipset sims. */
+void cksim_tact_install(int present)
+{
+    int i;
+    sim_tact_active = present ? 1 : 0;
+    sim_tact_addr = 0;
+    for (i = 0; i < 256; i++) { sim_tact_cfg[i] = 0; sim_tact_desc[i] = 0; }
+    if (present) {
+        sim_tact_cfg[0x00] = 0x1000u;    /* (v & 0x0FFF)==0, ID nibble 0x1000        */
+        sim_tact_cfg[0x02] = 0x8162u;    /* master shadow-control, bit15 remap-active */
+        sim_tact_cfg[0x06] = 0x0000u;    /* protection word (0 = all writable)        */
+        sim_tact_cfg[0x07] = 0x0000u;
+        sim_tact_cfg[0xFF] = 0x0024u;    /* I/O-base relocation register default      */
+        sim_bd_active = 0; sim_kbd_active = 0; sim_ctn_active = 0; sim_hl_active = 0;
+    }
+}
+unsigned int cksim_get_tact(unsigned int addr)
+{
+    if (addr < 0x100u) return sim_tact_cfg[addr];
+    if (addr >= 0x8000u && addr < 0x8100u) return sim_tact_desc[addr - 0x8000u];
+    return 0xFFFFu;
+}
+
+void          cksim_reset(void)                              { int i; for (i=0;i<256;i++) sim_regs[i]=0; sim_idx=0; sim_p92=0; sim_win_lo=0x00; sim_win_hi=0xFF; sim_kbc_out=0x01; sim_kbc_cmd=0; sim_kbc_rdpend=0; sim_bd_active=0; sim_kbd_active=0; sim_ctn_active=0; sim_hl_active=0; sim_tact_active=0; sim_idx_port=0x22; sim_data_port=0x23; sim_vl[0]=0; sim_vl[1]=0; sim_vl_cnt=0; sim_sis[0]=0; sim_sis[1]=0; sim_sis_cnt=0; sim_sis_active=0; { int _j; for(_j=0;_j<10;_j++) sim_682[_j]=0; } }
 /* VL82C20x (/C=02): seed the 16-bit config reg (AH=enable, AL=WP) for probe/tests. */
 void          cksim_set_vl20x(unsigned char ah, unsigned char al)      { sim_vl[0]=ah; sim_vl[1]=al; sim_vl_cnt=0; }
 unsigned int  cksim_get_vl20x(void)                          { return ((unsigned int)sim_vl[0]<<8)|sim_vl[1]; }

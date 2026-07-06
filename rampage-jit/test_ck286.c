@@ -374,6 +374,38 @@ int main(void)
     cksim_reset();
     chk("empty 0x22/0x23 bus -> no chipset (incl Forex/Zymos)", ck286_detect() == 0);
 
+    /* ---- /C=16 TI TACT83442 (16-bit WORD bus: addr 0x26, data 0x24) ---- */
+    printf("\n[TI TACT83442 /C=16]\n");
+    cksim_reset();
+    cksim_tact_install(1);              /* seeds reg0/0x02/0x06/0x07/0x00FF signature */
+    cs = ck286_detect();
+    chk("detected as TI TACT83442", cs == &ops_ti_tact83442);
+    chk("uses word ports 0x26/0x24", cs && cs->index_port == 0x26 && cs->data_port == 0x24);
+    chk("12 regions (C0000-EFFFF)", cs && cs->shadow_regions == 12);
+    /* region 0 = C0000 = page 0x30 -> descriptor slot 0x8030. RW identity map. */
+    cs->shadow_set(0, SHADOW_RW);
+    chk("C0000 RW -> desc slot 0x8030 = present|page0x30 (0x8030)",
+        cksim_get_tact(0x8030) == 0x8030u);
+    chk("C0000 RW -> protect 0x0006 bit0 clear (writable)",
+        (cksim_get_tact(0x06) & 0x0001u) == 0);
+    chk("RW enable clears remap 0x0002 bit15 (0x8162->0x0162)",
+        (cksim_get_tact(0x02) & 0x8000u) == 0);
+    chk("shadow_get(0)==RW", cs->shadow_get(0) == SHADOW_RW);
+    cs->shadow_set(0, SHADOW_RO);
+    chk("C0000 RO -> protect 0x0006 bit0 set", (cksim_get_tact(0x06) & 0x0001u) != 0);
+    chk("shadow_get(0)==RO", cs->shadow_get(0) == SHADOW_RO);
+    /* region 11 = EC000 = page 0x3B -> slot 0x803B, protect bit 11. */
+    cs->shadow_set(11, SHADOW_RW);
+    chk("EC000 RW -> desc slot 0x803B = 0x803B", cksim_get_tact(0x803Bu) == 0x803Bu);
+    chk("EC000 RW -> protect 0x0006 bit11 clear", (cksim_get_tact(0x06) & 0x0800u) == 0);
+    chk("shadow_get(11)==RW", cs->shadow_get(11) == SHADOW_RW);
+    cs->shadow_set(0, SHADOW_DISABLED);
+    chk("C0000 disabled -> desc slot 0x8030 = 0 (unmapped)", cksim_get_tact(0x8030u) == 0);
+    chk("shadow_get(0)==DISABLED", cs->shadow_get(0) == SHADOW_DISABLED);
+    /* absent word bus (no TACT) must not false-match */
+    cksim_reset();
+    chk("no TACT (word bus floats 0xFFFF) -> not detected", ck286_detect() != &ops_ti_tact83442);
+
     printf("\n-------------------------------\n");
     printf("result: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
