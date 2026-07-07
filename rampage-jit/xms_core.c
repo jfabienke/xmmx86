@@ -383,6 +383,12 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
      * span stays < 16 MB (a 386+ with >16 MB extended keeps its full XMS pool and
      * gets no XDMABUF -- the LOADALL fast path is 286-only regardless). Only the
      * remainder goes to the EMB pool. */
+    /* Layer 1 hole guard: on the raw-CMOS fallback our size can over-report past a
+     * 15-16 MB memory hole / ISA aperture. Clamp to a hole-honoring extent FIRST,
+     * so neither the XDMABUF carve at the top nor the XMS pool below it (kb flows
+     * into xms_emb_init) is ever placed in a non-DRAM hole. Usually a no-op --
+     * INT 15h/88h already stopped at the hole -- but it closes the CMOS path. */
+    kb = ext_hole_honoring_kb(kb);
     if (kb > (unsigned long) DMA_NIC_RESERVE_KB) {
         unsigned long top_phys = (ext_mem_base_kb() + kb) * 1024UL;
         if (top_phys <= DMA_ISA_MAX_PHYS) {

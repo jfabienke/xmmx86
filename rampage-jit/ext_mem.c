@@ -59,11 +59,56 @@ unsigned long ext_mem_size_kb(void)
     return kb;
 }
 
+#ifdef DMA_NIC
+/* INT 15h AX=E801h -> AX = KB of extended memory in the 1-16 MB range (BX = 64 KB
+ * blocks above 16 MB, which we ignore -- ISA DMA can't reach past 16 MB anyway).
+ * E801's 1-16 MB field is split precisely at the 15-16 MB hole boundary, so it is
+ * our hole-honoring cap. CF set (DX=1 here) => unsupported (pre-~1994 BIOS). */
+extern unsigned long bios_ext_e801(void);
+#pragma aux bios_ext_e801 =         \
+    "mov  ax, 0E801h"               \
+    "int  15h"                      \
+    "sbb  dx, dx"                   \
+    "neg  dx"                       \
+    value  [dx ax]                  \
+    modify [ax bx cx dx];
+
+static unsigned long bios_ext_e801_kb(void)
+{
+    unsigned long v = bios_ext_e801();   /* DX:AX; DX != 0 => CF (unsupported) */
+    return (v >= 0x10000UL) ? 0UL : v;
+}
+
+unsigned long ext_hole_honoring_kb(unsigned long reported_kb)
+{
+    unsigned long cap  = reported_kb;
+    unsigned long e801 = bios_ext_e801_kb();   /* 1-16 MB extent, honors the hole */
+    unsigned long h88  = bios_ext_kb();        /* contiguous, stops at first hole  */
+    if (e801 && e801 < cap) cap = e801;        /* clamp only; never raise          */
+    if (h88  && h88  < cap) cap = h88;
+    return cap;
+}
+#endif /* DMA_NIC */
+
 #else  /* ---- host build: simulated size ---- */
 
 static unsigned long g_sim_ext_kb = 0UL;
 void          ext_sim_set_kb(unsigned long kb) { g_sim_ext_kb = kb; }
 unsigned long ext_mem_size_kb(void)            { return g_sim_ext_kb; }
+
+#ifdef DMA_NIC
+static unsigned long g_sim_e801_kb = 0UL;   /* 0 = oracle absent */
+static unsigned long g_sim_h88_kb  = 0UL;
+void ext_sim_set_oracles(unsigned long e801_kb, unsigned long h88_kb)
+{ g_sim_e801_kb = e801_kb; g_sim_h88_kb = h88_kb; }
+unsigned long ext_hole_honoring_kb(unsigned long reported_kb)
+{
+    unsigned long cap = reported_kb;
+    if (g_sim_e801_kb && g_sim_e801_kb < cap) cap = g_sim_e801_kb;
+    if (g_sim_h88_kb  && g_sim_h88_kb  < cap) cap = g_sim_h88_kb;
+    return cap;
+}
+#endif /* DMA_NIC */
 
 #endif
 
