@@ -14,9 +14,6 @@ artifacts/
 # already ignored globally below, but the archives themselves need a rule).
 *.zip
 *.ZIP
-# ...except Lo-tech's LTEMM, which is BSD-3-Clause PUBLISHED SOURCE (© 1988
-# Alex Tsourikov) — legitimately redistributable, so it stays tracked.
-!lotech-analysis/LTEMM-r01.zip
 
 # DOS build artifacts (Open Watcom / NASM)
 *.obj

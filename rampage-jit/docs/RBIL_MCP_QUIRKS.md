@@ -9,7 +9,7 @@ indexing/lookup**, not in RBIL. When the MCP is wrong or silent, fall back to th
 canonical RBIL text. We're still rooting these out — append as we find more.
 
 **Ground truth** is the local source list at
-`/Users/johnfabienke/Development/rbil-mcp/data/rbil/INTERRUP.LST` (151,173 lines).
+`$HOME/Development/rbil-mcp/data/rbil/INTERRUP.LST` (151,173 lines).
 The quirks below are confirmed by `grep`'ing it directly (recipe at the bottom);
 line numbers cited are into that file.
 
@@ -711,7 +711,7 @@ the MCP, which returned the Hunter variant):
 
 ## Ground truth — grep recipe
 ```sh
-L=/Users/johnfabienke/Development/rbil-mcp/data/rbil/INTERRUP.LST
+L=$HOME/Development/rbil-mcp/data/rbil/INTERRUP.LST
 grep -n "GET EXTENDED MEMORY SIZE" "$L"          # find the canonical 15h/88h
 grep -nE "AX = 4310h" "$L"                       # all variants at an AX
 sed -n '<line-1>p' "$L"                           # the title line precedes "AX = ..."

@@ -129,13 +129,19 @@ The whole point is fidelity to real silicon, so every board model is triangulate
 against the vendor's own driver, the board manual, and a register-accurate
 emulator (86Box `isamem.c`). The analyses live beside the engine:
 
-| Board / chipset | Source artifact | Method | Analysis |
+Every finding is recorded — in the author's own words, register maps and behavior only,
+**no vendor code or binaries** — under `rampage-jit/docs/re/` (see [`NOTICE.md`](NOTICE.md)):
+
+| Board / chipset | Source studied | Method | Findings record |
 |---|---|---|---|
-| **AST RAMpage! 286** | `REMM.SYS` v4.31 | radare2 disassembly → register map | `remm-analysis/v431/` |
-| **Intel Above Board Plus 8** | `EMM.SYS` (87 KB) | 87 fns → callgraph → leaves-up annotation | `aboveboard-analysis/plus8/` |
-| **Intel Above Board Plus (16-bit)** | `EMM.SYS` | bus-width comparison vs Plus 8 | `aboveboard-analysis/plus16/`, `PLUS16_COMPARISON.md` |
-| **Lo-tech 2MB EMS** | `LTEMM` driver source (BSD-3) | source-confirmed register layout | `lotech-analysis/` |
-| **C&T NEAT CS8221** | chipset probe / shadow + A20 | detect + shadow-RAM + A20 control | `rampage-jit/ck286.c`, `docs/86BOX_NEAT.md` |
+| **AST RAMpage! 286** | `REMM.SYS` v4.31 | radare2 disassembly → register map | `docs/re/ast-remm431.md` |
+| **Intel Above Board Plus 8** | `EMM.SYS` | callgraph → leaves-up annotation | `docs/re/intel-aboveboard.md` |
+| **Intel Above Board Plus (16-bit)** | `EMM.SYS` | bus-width comparison vs Plus 8 | `docs/re/intel-aboveboard-plus16.md` |
+| **Lo-tech 2MB EMS** | `LTEMM` driver source (BSD-3) | source-confirmed register layout | `docs/re/lotech-ltemm.md` |
+| **C&T NEAT / SCAT / SCAMP / …** | chipset probe / shadow + A20 | detect + shadow-RAM + A20 control | `docs/re/` (per-chipset records) |
+
+> To reproduce or extend any of this you must obtain the relevant vendor binaries
+> yourself, from a source you are licensed to use — none are distributed here.
 
 Highlights from the RE:
 
@@ -202,10 +208,11 @@ xmmx86/
 │   ├── boardmap.c xmscheck.c  live 86Box validators (EMS / XMS)
 │   ├── ck286.c ck_io.c     C&T NEAT CS8221 chipset path
 │   ├── mm_provider.*       board ⇆ chipset ⇆ extended source seam
-│   └── docs/               XMS_VALIDATION, BOARD_VALIDATION, DMA_NIC_ARCHITECTURE, …
-├── remm-analysis/v431/     AST RAMpage 286 — REMM.SYS v4.31 RE
-├── aboveboard-analysis/    Intel Above Board Plus 8 (8-bit) + Plus (16-bit) RE
-└── lotech-analysis/ltemm/  Lo-tech 2MB EMS — LTEMM source RE
+│   └── docs/
+│       ├── re/             per-board / per-chipset RE findings records
+│       └── *.md            XMS_VALIDATION, BOARD_VALIDATION, DMA_NIC_ARCHITECTURE, …
+├── LICENSE                 MIT
+└── NOTICE.md               reverse-engineering basis + third-party notice
 ```
 
 ---
@@ -246,11 +253,22 @@ Reverse-engineering reproduction uses **radare2** (`r2 -a x86 -b 16 -i names.r2
 
 ## Provenance & intent
 
-This is a preservation / interoperability project: the board models are derived
-from clean-room disassembly of legacy drivers and from published source, in
-service of running vintage hardware without its long-orphaned software stack.
-Vendor binaries are **not** redistributed here.
+This is a preservation / interoperability project: the board and chipset models are
+derived by reverse engineering legacy drivers **for interoperability** and from
+published source, in service of running vintage hardware without its long-orphaned
+software stack. Only the register/behavioral information needed for interoperability
+was extracted; **no vendor code, binaries, or ROM images are redistributed here.**
+See [`NOTICE.md`](NOTICE.md) for the legal basis (EU Software Directive Art. 6) and
+third-party trademark notice.
+
+## License
+
+[MIT](LICENSE) © 2026 John Fabienke. The reverse-engineering records under
+`rampage-jit/docs/re/` are original descriptive work covered by the same license;
+they describe third-party hardware interfaces but contain no third-party code.
 
 ---
 
-_Last updated: 2026-06-20 10:56 CEST_
+_Note: the technical sections above describe the EMS-JIT core and predate the later
+chipset-UMB, PCI-UMB, and DMA-safe-memory work — see `rampage-jit/docs/` for the
+current, fuller picture. Last content refresh of this file: 2026-07-07._

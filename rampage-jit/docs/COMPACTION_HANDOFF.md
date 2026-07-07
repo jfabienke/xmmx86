@@ -23,7 +23,7 @@ one binary**: tier-0 (8088/8086), tier-1 (286), tier-2 (386+). At INIT it JIT-co
 its resident image from only the modules the detected CPU needs (#77), and it places
 **board-conditional, base-0 relocatable "blobs"** (EMS blob, CACHE blob) only when a
 supported expansion board is detected — reclaiming them whole otherwise. Repo:
-`/Users/johnfabienke/Development/xmmx86`; GitHub `jfabienke/xmmx86`; branch
+`$HOME/Development/xmmx86`; GitHub `jfabienke/xmmx86`; branch
 `feat/ems-tier0`. (Renamed 2026-06-22 from XMM286 — some memory-note slugs still say
 `xmm286`; read as XMMx86.)
 
@@ -188,7 +188,7 @@ The hard-won operational knowledge. Read before touching the build or an emulato
 A native arm64 Open Watcom v2 is installed — the DOS target builds locally, no VM. Watcom
 is NOT on PATH and `build_loadhigh.sh` sets neither `WATCOM` nor `INCLUDE`, so prepend:
 ```sh
-export WATCOM=/Users/johnfabienke/Development/macos-open-watcom/open-watcom-v2/rel
+export WATCOM=$HOME/Development/macos-open-watcom/open-watcom-v2/rel
 export PATH="$WATCOM/armo64:/opt/homebrew/bin:$PATH"   # armo64 = native arm64 wcc/wlink/wmake; nasm from brew
 export INCLUDE="$WATCOM/h"                             # REQUIRED — else wcc E1055 "Unable to open 'stdint.h'"
 ```
