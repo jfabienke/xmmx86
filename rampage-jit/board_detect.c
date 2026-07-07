@@ -367,6 +367,12 @@ const board_descriptor_t *bd_detect(int tier)
         &board_boca_ramxt,     /* 86Box `brxt`: high-offset 0x268/D000. Shares base 0x268
                                 * with the consecutive PicoMEM but self-selects by
                                 * decode-attr + frame-backing (D000 vs PicoMEM E000). */
+        &board_boca_ramat,     /* 86Box `brat`: the 16-bit AT sibling, same high-offset
+                                * model + ports as BocaRAM/XT above (isamem routes both
+                                * BRAT and AboveBoard through one case). Electrically
+                                * indistinguishable from the XT by probe, so it sits AFTER
+                                * it -- the 8-bit XT wins auto-detect (as Plus8 precedes
+                                * Plus); BRAT is reached explicitly (boardmap bocaat). */
         &board_ast_rampage286,
         &board_kingston_ktm16at,
         /* C&T 82C631 chipset EMS last: its probe first runs the 0x22/0x23

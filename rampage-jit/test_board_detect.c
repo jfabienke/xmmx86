@@ -119,6 +119,12 @@ int main(void)
     check("BocaRAM/XT (0x268/D000) high-offset -> hit",  bd_probe(&board_boca_ramxt) == 1);
     check("  consecutive PicoMEM (same base) rejected",  bd_probe(&board_picomem_ems) == 0);
     check("bd_detect(0) at 0x268/D000 -> BocaRAM/XT",    bd_detect(0) == &board_boca_ramxt);
+    /* BocaRAM/AT is the 16-bit sibling on the identical port/frame -> its probe also
+     * hits, but auto-detect still resolves to the XT (listed first): the two are
+     * electrically indistinguishable, so BRAT is reached explicitly (boardmap bocaat),
+     * mirroring the Plus8-before-Plus precedent. */
+    check("BocaRAM/AT (same 0x268/D000) probe -> hit",   bd_probe(&board_boca_ramat) == 1);
+    check("  auto-detect still yields the 8-bit XT",     bd_detect(0) == &board_boca_ramxt);
 
     /* --- bd_detect: selects the present high-offset board --- */
     cksim_reset();

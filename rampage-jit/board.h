@@ -103,6 +103,7 @@ extern const board_descriptor_t board_everex_ev159;
  * docs/re/ast-rampagext.md + docs/re/boca-ramxt.md. */
 extern const board_descriptor_t board_ast_rampagext;
 extern const board_descriptor_t board_boca_ramxt;
+extern const board_descriptor_t board_boca_ramat;
 
 /* Program a prog_frame board's page frame at INIT (Everex EV-159 odd-port scheme).
  * A no-op for fixed-frame boards. Idempotent; INIT-only (the frame is a hardware
