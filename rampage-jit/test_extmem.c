@@ -52,6 +52,25 @@ int main(void)
         check("autodetect declines when 0 KB",       mm_extended_autodetect(&none) == MM_UNSUP);
     }
 
+#ifdef DMA_NIC
+    /* Layer 1 hole-honoring clamp (DMANIC): a raw-CMOS size that over-reports past
+     * a 15-16 MB aperture is capped to the E801/88h hole-honoring extent, so the
+     * XMS pool + XDMABUF carve never span the hole. Clamp only; never raises. */
+    printf("\n[hole-honoring size clamp]\n");
+    ext_sim_set_oracles(0UL, 0UL);
+    check("no oracle -> reported passes through",    ext_hole_honoring_kb(15360UL) == 15360UL);
+    ext_sim_set_oracles(14336UL, 0UL);               /* E801 says 14 MB: hole at 15-16 */
+    check("E801 clamps an over-reported CMOS size",  ext_hole_honoring_kb(15360UL) == 14336UL);
+    ext_sim_set_oracles(0UL, 14336UL);               /* 88h stopped at the hole */
+    check("88h clamps too",                          ext_hole_honoring_kb(15360UL) == 14336UL);
+    ext_sim_set_oracles(15360UL, 15360UL);           /* oracles agree: no hole */
+    check("no hole -> size unchanged",               ext_hole_honoring_kb(15360UL) == 15360UL);
+    ext_sim_set_oracles(20000UL, 0UL);               /* larger oracle must not raise */
+    check("clamp never raises the size",             ext_hole_honoring_kb(15360UL) == 15360UL);
+    ext_sim_set_oracles(14336UL, 12288UL);           /* two oracles: take the smaller */
+    check("smaller of E801/88h wins",                ext_hole_honoring_kb(15360UL) == 12288UL);
+#endif
+
     printf("\n--------------------------------------------\n");
     printf("ext-mem host tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

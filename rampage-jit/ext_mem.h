@@ -22,6 +22,16 @@ unsigned long ext_mem_size_kb(void);
 /* Base of extended memory: always 1024 KB (the 1 MB line). */
 unsigned long ext_mem_base_kb(void);
 
+#ifdef DMA_NIC
+/* Clamp a reported extended size (KB) down to a HOLE-HONORING extent, so the
+ * <16 MB pool -- and the XDMABUF carve at its top -- never spans a 15-16 MB
+ * memory hole / ISA aperture. ext_mem_size_kb() uses INT 15h/88h (which stops at
+ * the first hole) but falls back to raw CMOS, which honors no holes; this caps
+ * that against INT 15h/E801 (the 1-16 MB extent, split precisely at the hole) and
+ * 88h. Never RAISES the size. Compiled only under DMANIC (Layer 1 XDMABUF guard). */
+unsigned long ext_hole_honoring_kb(unsigned long reported_kb);
+#endif
+
 /* Size extended memory and, if any is present, build an MM_PROV_EXTENDED
  * provider over it. Returns MM_OK, or MM_UNSUP if there is no extended memory. */
 int mm_extended_autodetect(mm_provider_t *out);
@@ -34,6 +44,10 @@ mm_provider_t *mm_find_extended(void);
 #if !defined(__WATCOMC__)
 /* Host-only: set the simulated extended-memory size (KB) for tests. */
 void ext_sim_set_kb(unsigned long kb);
+#ifdef DMA_NIC
+/* Host-only: inject the E801 / 88h hole-honoring oracles (0 = oracle absent). */
+void ext_sim_set_oracles(unsigned long e801_kb, unsigned long h88_kb);
+#endif
 #endif
 
 #endif /* EXT_MEM_H */
