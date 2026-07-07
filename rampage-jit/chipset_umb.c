@@ -108,8 +108,10 @@ unsigned int chipset_umb_provision(unsigned int excl_seg, unsigned int excl_para
  * ck286_detect + nc_write, the same INIT discipline as chipset_umb_provision --
  * the blob BSS is not zeroed) rather than behind the seg-bounded mm_region_t path,
  * whose 16-bit segment tops out below 1 MB. Returns 1 if marked, 0 if the chipset
- * has no NC control (best-effort: a machine with write-through/absent cache simply
- * needs no marking -- never fatal to the reserve). */
+ * has no NC control (best-effort: no marking is needed on a machine with no cache,
+ * or a cache that snoops DMA and self-invalidates; a NON-snooping cache -- write-
+ * back most acutely, but non-snooping write-through has the same RX read-staleness
+ * -- wants it. A chipset that can't express NC is never fatal to the reserve). */
 unsigned int chipset_umb_dma_noncacheable(unsigned long base_kb, unsigned long size_kb)
 {
     const chipset_ops_t *cs = ck286_detect();
