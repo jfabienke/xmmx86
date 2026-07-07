@@ -126,6 +126,23 @@ int           dma_free(const dma_xmem_buf_t *buf);         /* 0 = ok, -1 = unkno
 void dma_sync_for_device(const dma_xmem_buf_t *buf, int direction);
 void dma_sync_for_cpu(const dma_xmem_buf_t *buf, int direction);
 
+/*--- XDMABUF reserve hardening (dma_nc.c) ----------------------------------
+ * Wired beside dma_pool_init in xms_core.c; see dma_nc.c. Both best-effort.
+ *   dma_mark_noncacheable: program the SCAMP NC window over [base_kb,+size_kb).
+ *     Returns 1 if marked, 0 if not a SCAMP machine / bad params.
+ *   dma_span_is_dram: write/read-back confirm a span is real DRAM (Layer 2 of
+ *     the 15-16 MB hole guard). 1 = DRAM, 0 = open-bus hole. 386+ only (caller
+ *     gates: 286 xmem is LOADALL, which hangs on 86Box). */
+unsigned int dma_mark_noncacheable(unsigned long base_kb, unsigned long size_kb);
+int          dma_span_is_dram(unsigned long base_phys, unsigned long len);
+int          dma_readback_ok(const unsigned int *wrote, const unsigned int *got, int n);
+#if !defined(__WATCOMC__)
+/* host-only sim for the SCAMP register file (test_dma_nc.c) */
+void          dma_nc_sim_reset(void);
+void          dma_nc_sim_scamp(unsigned char sig);   /* present + reg0 = sig */
+unsigned char dma_nc_sim_reg(unsigned char reg);
+#endif
+
 /*--- LOADALL access primitives: bounded, CLI'd, never a live mapping --------
  * Backed by the same 286 LOADALL core as the EMB Move engine. */
 uint16_t xmem_read16(uint32_t phys);

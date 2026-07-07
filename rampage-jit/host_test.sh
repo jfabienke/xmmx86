@@ -289,6 +289,14 @@ trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T9" "$T10" "$T11"'
 "$T11"
 
 echo
+echo "### XDMABUF reserve hardening (dma_nc: SCAMP NC + span DRAM) test ###"
+T11B="$(mktemp -t rampage_dmanc_test.XXXXXX)"
+trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T9" "$T10" "$T11" "$T11B"' EXIT
+"$CC" -Wall -Wextra -std=c89 -DDMA_NIC -o "$T11B" \
+    dma_nc.c test_dma_nc.c
+"$T11B"
+
+echo
 echo "### 286 LOADALL buffer construction test ###"
 T12="$(mktemp -t rampage_loadall_test.XXXXXX)"
 trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T9" "$T10" "$T11" "$T12"' EXIT
