@@ -17,6 +17,13 @@
 #include "gxfer.h"
 #include <string.h>
 
+#ifdef DMA_NIC
+#include "dma.h"           /* XDMABUF out-of-band reservation (opt-in DMANIC=1) */
+#ifndef DMA_NIC_RESERVE_KB
+#define DMA_NIC_RESERVE_KB 128       /* default: 128 KB of DMA-safe packet buffers */
+#endif
+#endif
+
 #if defined(__WATCOMC__)
 #include <dos.h>          /* MK_FP */
 #endif
@@ -367,6 +374,43 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
 
     hma_exists = (can_reach_ext && kb >= 64UL) ? 1 : 0;   /* >=64 KB above 1 MB */
     xms_hma_init(hmamin_kb, hma_exists);
+
+#ifdef DMA_NIC
+    /* Reserve XDMABUF out-of-band from the TOP of the extended pool BEFORE
+     * publishing XMS free, so XMS clients never see it (the keystone of the
+     * DMA-NIC contract). A 286 addresses at most 16 MB, so the pool top is always
+     * <= the ISA ceiling; guard it anyway and only carve when the whole reserved
+     * span stays < 16 MB (a 386+ with >16 MB extended keeps its full XMS pool and
+     * gets no XDMABUF -- the LOADALL fast path is 286-only regardless). Only the
+     * remainder goes to the EMB pool. */
+    /* Layer 1 hole guard: on the raw-CMOS fallback our size can over-report past a
+     * 15-16 MB memory hole / ISA aperture. Clamp to a hole-honoring extent FIRST,
+     * so neither the XDMABUF carve at the top nor the XMS pool below it (kb flows
+     * into xms_emb_init) is ever placed in a non-DRAM hole. Usually a no-op --
+     * INT 15h/88h already stopped at the hole -- but it closes the CMOS path. */
+    kb = ext_hole_honoring_kb(kb);
+    if (kb > (unsigned long) DMA_NIC_RESERVE_KB) {
+        unsigned long top_phys = (ext_mem_base_kb() + kb) * 1024UL;
+        if (top_phys <= DMA_ISA_MAX_PHYS) {
+            unsigned long size    = (unsigned long) DMA_NIC_RESERVE_KB * 1024UL;
+            unsigned long base_ph = top_phys - size;
+            /* Layer 2 of the hole guard (386+ only -- 286 xmem is LOADALL, which
+             * hangs on 86Box; there we trust Layer 1's size clamp): write/read-back
+             * confirm the span is real DRAM, not an open-bus hole the size oracle
+             * missed. Proven-not-DRAM -> skip the carve (the NIC falls back to
+             * conventional/bounce buffers); the pool below stays Layer-1-clamped. */
+            if (caps.cpu < GXFER_CPU_386_PLUS || dma_span_is_dram(base_ph, size)) {
+                dma_pool_init(base_ph, size);
+                /* Mark the reserve non-cacheable on a cached SCAMP so a bus-master
+                 * DMA buffer stays coherent (best-effort; 0/no-op elsewhere). The
+                 * general CHIP-blob NC path is gone by now -- init is lazy. */
+                dma_mark_noncacheable((ext_mem_base_kb() + kb) - DMA_NIC_RESERVE_KB,
+                                      (unsigned long) DMA_NIC_RESERVE_KB);
+                kb -= (unsigned long) DMA_NIC_RESERVE_KB;   /* EMB pool gets the rest */
+            }
+        }
+    }
+#endif
 
     if (kb > 0UL) xms_emb_init(ext_mem_base_kb(), kb, num_handles);
     else          xms_emb_init(1024UL, 0UL, num_handles);

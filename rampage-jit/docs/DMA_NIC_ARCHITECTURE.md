@@ -1,6 +1,6 @@
 # DMA-safe extended memory for ISA bus-master NICs on the 286
 
-_Last updated: 2026-06-20 00:01 CEST_
+_Last updated: 2026-07-05 08:20 CEST_
 
 The contract between the **XMMx86 memory manager** and a co-designed **ISA
 bus-master NIC driver** for a zero-copy-ish 286 network fast path: the NIC DMAs
@@ -10,9 +10,60 @@ addresses < 16 MB), and the CPU reaches those buffers from real mode through
 bounce buffers on the fast path.
 
 The frozen ABI is in [`../dma.h`](../dma.h). This document is the rationale,
-the hardware constraints, and the validation plan. **Status: contract frozen;
-implementation deferred** until the extended-memory pool (sizing → EMB
-allocator) exists to carve from.
+the hardware constraints, and the validation plan.
+
+## Status (2026-07-04): manager side implemented + host-green; NIC side + device-validation pending
+
+The extended-memory pool the earlier "deferred" note waited on now exists (Phase 4),
+so the **memory-manager half of the contract is built and host-tested**:
+
+| Piece | State |
+|---|---|
+| `dma.h` frozen ABI + `DMA_ST_*` selftest codes | ✅ |
+| `dma_alloc.c` — `dma_pool_init` / `dma_alloc` / `dma_free` / constraint enforcement / `dma_sync_*` | ✅ **19 host checks** |
+| `xmem.c` — `xmem_*` / `xpkt_*` LOADALL primitives over the shared Phase-4 `g_xfer` mover | ✅ **5 host checks** |
+| `dma_selftest.c` — MM/CPU-side fast-path gate (pool / A20 / LOADALL round-trip / constraints) | ✅ **4 host checks** |
+| **XDMABUF out-of-band reservation wired into INIT** (`xms_core.c`, before `xms_emb_init`) | ✅ **opt-in `DMANIC=1`** |
+
+The reservation carves `DMA_NIC_RESERVE_KB` (default 128) off the **top** of the
+extended pool before publishing XMS free, then hands the remainder to the EMB pool
+— exactly the keystone below. It is **build-gated (`DMANIC=1`, off by default)** so
+the shipping resident stays byte-identical (21400 B); a `DMANIC=1` build links the
+DMA objects into tiers 1/2 (≈26 KB `.SYS`). `dma_selftest` is **not** auto-run at
+INIT (LOADALL during CONFIG.SYS hangs the boot context — same reason the Move
+self-test is deferred to first use); the NIC fast path calls it at runtime.
+
+**Device-side memory contract PROVEN on 86Box** (2026-07-04, `flopdma.c`): a real device
+(floppy, 8237 ch2, page register) DMAs a sector to physical `0x100000` and the CPU reads it
+back, full `memcmp` MATCH — so DMA lands at ≥1 MB and the "device writes extended, CPU reads
+it" contract holds (details in the Validation section). `dma_selftest` still deliberately does
+not claim gate #4 in-driver; this is the standalone e2e proof of the concern it defers.
+
+**⚠ CPU-side read path — 86Box 286 emulator wall (2026-07-05, `loadtest.c`):** the CPU reaches the
+XDMABUF via **286 LOADALL** windows, and LOADALL **reads** (extended→conventional, `DS.base ≥ 1 MB`)
+**hang the 286 in 86Box** — reproduced identically on a SCAT `deskmaster286` *and* a plain-AT `ibmat`.
+LOADALL **writes** (conv→extended, `ES.base ≥ 1 MB`) work fine and repeatedly (oracle-confirmed). Source
+cause: `opLOADALL` (`x86_ops_misc.h:891`) tracks a `CPU_STATUS_NOTFLATDS`/`NOTFLATSS` slow-path flag but
+has **no `NOTFLATES`**, so an extended **DS** (read source) and an extended **ES** (write target) take
+different core paths — only the DS-read path hangs. Real 286 hardware supports extended-DS reads (the
+documented LOADALL "unreal-mode" technique HIMEM-class movers used), so this is an **emulator limitation,
+not a defect in `loadall.asm`**. **Consequence:** the tier-1 (286) `xmem_*`/`xpkt_*` **read** primitives —
+and any 286 XMS-Move *fetch* — are **host-green but cannot be validated on 86Box** and currently hang there;
+the 386+ unreal mover is unaffected. The **write** half of the fast path (device→extended→…) is solid on
+both 86Box and (by inference) hardware. Real-286 hardware (or an 86Box `opLOADALL` fix) is the gate for the
+286 read path.
+
+**QEMU cross-check (2026-07-05, `movtest.c`):** the read hang is **specific to 86Box's 286 LOADALL** — it does
+*not* reproduce on the 386+ read path. QEMU (no 286 model; 486 floor → the driver's **unreal** mover) runs the
+extended read cleanly: `g_xfer_self_test` (conv→ext→conv round-trip incl. the ext read-back) **PASSes**, an
+explicit `0x100000` read matches its `FFFF:` sentinel, and a `0x400000` round-trip is OK — no hang, correct
+data. QEMU can't exercise 286 LOADALL by construction, so the two are orthogonal: **tier-2 (386+) reads are
+proven on both emulators; only tier-1 (286 LOADALL) reads are broken, and only on 86Box.**
+
+**Still open:** (a) the co-designed **NIC driver** (3C515 / PCnet-ISA) is unwritten; (b) a
+**true card-arbitrated bus master** (not the 8237 path) — with constraint #3's CLI-can't-stop-it
+hazard — still needs real hardware, since 86Box has no ISA bus-master NIC (NE2000 = PIO); (c) the
+286 LOADALL **read** path above.
 
 ---
 
@@ -202,21 +253,36 @@ correctly and not the other:
 - **CPU-side (LOADALL):** can be validated on 86Box (assuming its 286 core
   implements `0F 05` — to be confirmed). Test: synthesize a DS base into the
   XDMABUF pool, write a pattern, read it back; confirm no aliasing below 1 MB.
-- **Device-side (NIC bus-master → extended memory):** **likely a gap on 86Box** —
-  its NIC models appear to be NE2000-family (PIO) plus PCI cards, with no true
-  ISA bus-master NIC (3C515 / PCnet-ISA). To be verified; if confirmed, the
-  device half needs real hardware or a synthetic bus-master test device.
+- **Device-side (DMA → extended memory): the memory contract is now PROVEN on 86Box**
+  (2026-07-04, `flopdma.c`). A real device — the **floppy, 8237 ch2, 24-bit via the
+  page register** — DMAs a sector to physical `0x100000` and the CPU reads it back
+  (sentinel `C3` → sector data; full 512-byte `memcmp` vs an INT 13h golden MATCHes;
+  `0x55AA` present). So 86Box **honors the page register and lands device DMA at ≥1 MB**,
+  and the "device writes extended memory, CPU reads it via a bounded window" contract
+  holds. This is the crack the software-requested 8237 probe could not open (86Box models
+  DMA device-driven — a device must pull the cycle). **Caveat:** this proves the
+  *8237-driven* path (page register), not a *true card-arbitrated bus master* (constraint
+  #3's CLI-can't-stop-it hazard) — 86Box still has no ISA bus-master NIC (NE2000 = PIO), so
+  the true-bus-master half remains real-hardware-gated. The mechanism generalizes to any
+  `<16 MB` page (the 8237 doesn't care about the address); only the CPU-side read-back is
+  address-dependent — `flopdma` used a real-mode `FFFF:` window for the HMA, higher buffers
+  need LOADALL/unreal. (Aside: standalone 286 LOADALL and this BIOS's INT 15h AH=87h both
+  failed as read-back paths on the deskmaster — worth a separate look, but orthogonal to the
+  DMA result, which the HMA read-back settled.)
 
 **Mandatory self-test gate** (`dma_selftest`, fast path enabled only if all
-pass):
+pass). Implementation status (`dma_selftest.c`, host-tested):
 
-1. A20 enabled and non-wrapping.
-2. LOADALL works on this CPU/emulator (and CPU is a 286, not 386+).
-3. Synthetic DS/ES bases can access the XDMABUF pool.
-4. NIC bus mastering can write/read the XDMABUF pool.
-5. No aliasing below 1 MB.
-6. Boundary/alignment constraints honored.
-7. Interrupt-disabled LOADALL copy windows are bounded.
+1. A20 enabled and non-wrapping. — ✅ `DMA_ST_A20` (via `xms_a20_query`).
+2. LOADALL works on this CPU/emulator (and CPU is a 286, not 386+). — ✅ covered by the
+   pool round-trip (rides `g_xfer`, which selects LOADALL vs unreal by CPU).
+3. Synthetic DS/ES bases can access the XDMABUF pool. — ✅ `DMA_ST_ROUNDTRIP`.
+4. NIC bus mastering can write/read the XDMABUF pool. — ⛔ **not covered by `dma_selftest`**
+   (needs the device; the NIC driver's own probe, real-hardware-gated).
+5. No aliasing below 1 MB. — ✅ folded into gate 1 (A20 held) + the distinct-signature round-trip.
+6. Boundary/alignment constraints honored. — ✅ `DMA_ST_CONSTRAINT`.
+7. Interrupt-disabled LOADALL copy windows are bounded. — ✅ structural: the `xmem_*`
+   primitives are CLI'd and ≤ 64 KB by construction, not a runtime variable.
 
 End-to-end check: allocate one RX test buffer → fill with pattern A via LOADALL
 → have the NIC (or loopback) overwrite with pattern B → read back via LOADALL →

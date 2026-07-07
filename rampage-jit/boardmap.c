@@ -147,8 +147,19 @@ int main(int argc, char **argv)
 
     if      (!strcmp(which, "aboveboard")) bd = &board_above_board_plus;
     else if (!strcmp(which, "ems5150"))    bd = &board_ems5150t;
+    else if (!strcmp(which, "ev165a"))     bd = &board_everex_ev165a;
+    else if (!strcmp(which, "ev159"))      bd = &board_everex_ev159;
     else if (!strcmp(which, "ast"))        bd = &board_ast_rampage286;
+    else if (!strcmp(which, "kingston"))   bd = &board_kingston_ktm16at;
+    else if (!strcmp(which, "ctneat"))     bd = &board_ct_neat;
+    else if (!strcmp(which, "rampagext"))  bd = &board_ast_rampagext;
+    else if (!strcmp(which, "bocaxt"))     bd = &board_boca_ramxt;
+    else if (!strcmp(which, "bocaat"))     bd = &board_boca_ramat;
+    else if (!strcmp(which, "headland"))   bd = &board_headland_ht18;
     else                                   bd = &board_lotech_2mb;
+
+    bd_program_frame(bd);    /* prog_frame boards (EV-159): place the frame first  */
+    bd_chipset_enable(bd);   /* chipset_enable boards (C&T 82C631): detect+program+enable */
 
     if (argc > 2 && !strcmp(argv[2], "frags")) {
         /* On-target twin of the host golden tests (docs/JIT_FRAGMENTS.md):

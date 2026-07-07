@@ -64,6 +64,68 @@ int main(void)
     cksim_board_install(0x0218, 1, 4, 127);        /* a board sits at AST's base */
     check("AST family not probed by round-trip",    bd_probe(&board_ast_rampage286) == 0);
 
+    /* --- frame-backing disambiguates same-base boards (EV-165A vs Above Board) ---
+     * Both are high-offset at 0x258, register-indistinguishable; only the fixed
+     * frame tells them apart (EV-165A E000, Above Board Plus 8 C000). */
+    cksim_reset();
+    cksim_board_install(0x0258, 1 /*high-offset*/, 4, 127);
+    cksim_board_set_frame(0xE000);                 /* the card backs E000 -> EV-165A */
+    check("EV-165A (0x258/E000) frame-backed -> hit",    bd_probe(&board_everex_ev165a) == 1);
+    check("Above Board (same base, C000) -> rejected",   bd_probe(&board_above_board_plus8) == 0);
+    check("bd_detect(0) at 0x258/E000 -> EV-165A",       bd_detect(0) == &board_everex_ev165a);
+
+    cksim_reset();
+    cksim_board_install(0x0258, 1, 4, 127);
+    cksim_board_set_frame(0xC000);                 /* same base, backs C000 -> Above Board */
+    check("Above Board (0x258/C000) frame-backed -> hit", bd_probe(&board_above_board_plus8) == 1);
+    check("EV-165A (same base, E000) -> rejected",        bd_probe(&board_everex_ev165a) == 0);
+    check("bd_detect(0) at 0x258/C000 -> Above Board 8",  bd_detect(0) == &board_above_board_plus8);
+
+    /* --- programmable page frame (EV-159): bd_program_frame places the frame ---
+     * The board powers on with its frame at C400; the EV-159 descriptor targets
+     * D000, and bd_program_frame (run inside its probe) drives the odd-port
+     * frame-config to MOVE the frame there. */
+    cksim_reset();
+    cksim_board_install(0x0258, 1 /*high-offset*/, 4, 127);
+    cksim_board_set_frame(0xC400);                 /* power-on frame (frame_val 0) */
+    check("EV-159 programs frame off C400 -> D000 -> hit", bd_probe(&board_everex_ev159) == 1);
+    check("  fixed-E000 descriptor still misses (frame is D000 now)",
+          bd_probe(&board_everex_ev165a) == 0);
+    check("  frame moved: fixed-C000 descriptor now misses too",
+          bd_probe(&board_above_board_plus8) == 0);
+
+    cksim_reset();
+    cksim_board_install(0x0258, 1, 4, 127);
+    cksim_board_set_frame(0xC400);
+    check("bd_detect(0) programmable board -> EV-159", bd_detect(0) == &board_everex_ev159);
+
+    /* --- AST RAMpage/XT (86Box `rampage`): plain high-offset 0x218/E000 ---
+     * The 86Box model is a plain high-offset card (not the absolute-window EEMS of
+     * board_ast_rampage286), so it IS round-trip probed. Unique base 0x218. */
+    cksim_reset();
+    cksim_board_install(0x0218, 1 /*high-offset*/, 4, 127);
+    cksim_board_set_frame(0xE000);
+    check("AST RAMpage/XT (0x218/E000) -> probe hit",  bd_probe(&board_ast_rampagext) == 1);
+    check("bd_detect(0) at 0x218/E000 -> RAMpage/XT",  bd_detect(0) == &board_ast_rampagext);
+    check("  full 2MB RAMpage/XT -> 128 pages",        bd_count_pages(&board_ast_rampagext) == 128u);
+
+    /* --- BocaRAM/XT (86Box `brxt`): HIGH-OFFSET 0x268/D000 (the doc said consecutive) ---
+     * Shares base 0x268 with the consecutive PicoMEM but self-selects: the consecutive
+     * PicoMEM probe writes bit7-clear and reads back mismatched on high-offset hardware,
+     * and its E000 frame isn't backed at D000. */
+    cksim_reset();
+    cksim_board_install(0x0268, 1 /*high-offset*/, 4, 127);
+    cksim_board_set_frame(0xD000);
+    check("BocaRAM/XT (0x268/D000) high-offset -> hit",  bd_probe(&board_boca_ramxt) == 1);
+    check("  consecutive PicoMEM (same base) rejected",  bd_probe(&board_picomem_ems) == 0);
+    check("bd_detect(0) at 0x268/D000 -> BocaRAM/XT",    bd_detect(0) == &board_boca_ramxt);
+    /* BocaRAM/AT is the 16-bit sibling on the identical port/frame -> its probe also
+     * hits, but auto-detect still resolves to the XT (listed first): the two are
+     * electrically indistinguishable, so BRAT is reached explicitly (boardmap bocaat),
+     * mirroring the Plus8-before-Plus precedent. */
+    check("BocaRAM/AT (same 0x268/D000) probe -> hit",   bd_probe(&board_boca_ramat) == 1);
+    check("  auto-detect still yields the 8-bit XT",     bd_detect(0) == &board_boca_ramxt);
+
     /* --- bd_detect: selects the present high-offset board --- */
     cksim_reset();
     cksim_board_install(0x0208, 1, 4, 127);
@@ -144,6 +206,61 @@ int main(void)
     cksim_reset();
     cksim_kingston_install(0x0208);
     check("bd_detect(0) skips Kingston (BUS16_ONLY)", bd_detect(0) == 0);
+
+    /* === C&T 82C631 chipset EMS (bd_chipset_enable): 0x22/0x23 detect+program+enable === */
+
+    /* present: reg 0x6D writable -> detect passes; programs base 0x258/frame D000 -> enable */
+    cksim_reset();
+    cksim_ct_neat_install(1);
+    check("C&T chipset present -> bd_chipset_enable ok", bd_chipset_enable(&board_ct_neat) == 1);
+    check("  reg 0x6D programmed = 0x45 (D000|0x258)",   cksim_get_reg(0x6D) == 0x45);
+    check("  reg 0xB0 enabled (bit7|bit6 set)",          (cksim_get_reg(0xB0) & 0xC0) == 0xC0);
+    check("  Kingston window came up at 0x258",          io_read_byte(0x0258 + 5) != 0xFF);
+
+    /* full probe path: bd_probe(board_ct_neat) runs enable then verifies the window */
+    cksim_reset();
+    cksim_ct_neat_install(1);
+    check("C&T chipset -> bd_probe hit (enable+verify)", bd_probe(&board_ct_neat) == 1);
+
+    /* absent: reg 0x6D floats 0xFF -> detect fails, nothing enabled */
+    cksim_reset();
+    cksim_ct_neat_install(0);
+    check("C&T chipset absent -> bd_chipset_enable 0",   bd_chipset_enable(&board_ct_neat) == 0);
+    check("C&T chipset absent -> bd_probe miss",         bd_probe(&board_ct_neat) == 0);
+
+    /* a non-chipset machine (default reg file) must NOT false-detect the chipset */
+    cksim_reset();
+    check("no chipset (reg 0x6D floats) -> enable 0",    bd_chipset_enable(&board_ct_neat) == 0);
+
+    /* bd_detect on a 286: selects the chipset EMS when it is the one present */
+    cksim_reset();
+    cksim_ct_neat_install(1);
+    check("bd_detect(1) finds C&T chipset EMS",          bd_detect(1) == &board_ct_neat);
+
+    /* === Headland HT12/HT18 chipset EMS (EMIT_INDEX_DATA): CRI enable + MAR/data map === */
+
+    /* present at 0x1EC / frame D000: bd_probe_headland runs the CRI enable, maps
+     * window-0 slot 28, and round-trips a signature through the frame. */
+    cksim_reset();
+    cksim_headland_install(0x01EC, 0xD000, 28u);
+    check("Headland present -> probe hit",               bd_probe(&board_headland_ht18) == 1);
+
+    /* absent -> frame open bus, no hit */
+    cksim_headland_clear();
+    check("no Headland -> probe miss",                   bd_probe(&board_headland_ht18) == 0);
+
+    /* a default (non-Headland) machine must NOT false-detect */
+    cksim_reset();
+    check("no chipset -> Headland probe miss",           bd_probe(&board_headland_ht18) == 0);
+
+    /* BUS16_FALLBACK: eligible on both tier 0 and tier 1 (byte/word I/O window) */
+    check("Headland eligible on tier 0 (BUS16_FALLBACK)",bd_slot_eligible(&board_headland_ht18, 0) == 1);
+
+    /* bd_detect on a 286: selects the Headland chipset EMS when present (last in table,
+     * disjoint 0x1EC-0x1EF ports -> no earlier family false-matches) */
+    cksim_reset();
+    cksim_headland_install(0x01EC, 0xD000, 28u);
+    check("bd_detect(1) finds Headland chipset EMS",     bd_detect(1) == &board_headland_ht18);
 
     printf("\nresult: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

@@ -36,6 +36,9 @@ int mm_register(mm_provider_t *p)
 
 int            mm_provider_count(void) { return g_reg_n; }
 mm_provider_t *mm_provider_at(int idx) { return (idx >= 0 && idx < g_reg_n) ? g_reg[idx] : 0; }
+#ifndef __WATCOMC__
+void           mm_reset(void)          { g_reg_n = 0; }   /* host/test re-init; not in the resident yet */
+#endif
 
 mm_provider_t *mm_find(unsigned int need, unsigned int seg)
 {

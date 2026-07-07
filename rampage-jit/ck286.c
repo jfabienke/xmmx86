@@ -3,9 +3,10 @@
  *
  * Only the chipsets that run on an 80286: C&T CS8221 (NEAT), C&T 82C235 (SCAT),
  * Headland HT12/HT101/HT102, VLSI VL82C100/VL82C311. Detection, A20 control,
- * chipset cache enable, and the documented register layout are kept verbatim;
- * shadow ops remain info-only stubs here (the documented shadow-register
- * locations are noted for the future shadow_set write side).
+ * chipset cache enable, and the documented register layout are kept verbatim.
+ * NEAT and SCAT have REAL shadow/UMB ops (shadow_set drives their shadow-RAM
+ * enable registers to present R/W UMBs); the remaining chipsets keep info-only
+ * shadow stubs (documented register locations noted for a future write side).
  *
  * All use the legacy 0x22/0x23 index/data ports.
  *============================================================================*/
@@ -194,11 +195,49 @@ const chipset_ops_t ops_ct_neat = {
 };
 
 /*============================================================================
- * C&T 82C235 (SCAT) - 286.  ID 0x11 at reg 0x17; cache enable reg 0x14 bit0.
+ * C&T 82C235 (SCAT) / 82C836 (SCATsx) - 286/386SX.  Version/ID at reg 0x40
+ * (82C235 = 01/04, SCATsx = 13; verified on live 86Box); cache enable reg 0x14 bit0.
+ *
+ * Shadow/ROM control (verified: 82C836 datasheet + 86Box scat.c) - the SCAT
+ * family splits what NEAT packs into RB1 across three ICR registers, all via
+ * the 0x22/0x23 index/data pair:
+ *   0x48 SCAT_ROM_ENABLE     : per-32K ROMCS enable, C0000-FFFFF
+ *                              (bit0=C0000..bit7=F8000; 1 = ROM asserted).
+ *   0x49 SCAT_RAM_WRITE_PROT : per-32K write-protect; leave 0 for a R/W UMB, 1
+ *                              for an RO shadow. [layout CONFIRMED vs SCATEMM.SYS
+ *                              RE 2026-07-05, docs/re/vendor-tsr/scatemm-scat.md;
+ *                              the vendor EMS driver never *writes* 0x49.]
+ *   0x4B SCAT_SHEN_CD        : per-16K shadow ENABLE, C0000-DFFFF
+ *                              (bit0=C0000..bit7=DC000).
+ *   0x4C SCAT_SHEN_EF        : per-16K shadow ENABLE, E0000-FFFFF
+ *                              (bit0=E0000..bit7=FC000).
+ * (0x4A shadow-enables A0000-BFFFF = video, excluded from UMB regions -- CONFIRMED
+ *  as shadow-enable-1 of three in SCATEMM's 0x48..0x53 index table @0x6331.)
+ * (0x4E EXTENDED_BOUNDARY is BIOS-SETUP-programmed and SCATEMM only READS it; it is
+ *  NOT on the shadow-writability path -- proven by 86Box scatwr.exe on deskmaster286
+ *  @4MB, 2026-07-05: shadow-enable + 0x4D nibble>=4 gives a R/W block with 0x4E=00.
+ *  The #126 "read-only wall" was a NEAT-register test on a SCAT box, not a real wall.)
+ * => 16 controllable 16K blocks span C0000-FFFFF (regions 0..15), the same
+ * region convention as NEAT.  scat.c's shadow_state_update makes a block RAM
+ * when its shadow-enable bit is set; for a contention-free UMB the ROM bit must
+ * be CLEARED (opposite polarity to NEAT's RB1, where the bit is SET to disable
+ * ROM) - matching the datasheet's "ICR 48H bit stays 0" UMB sequence.
+ *
+ * Prerequisite (assumed set by BIOS, not touched here): SCAT_DRAM_CONFIGURATION
+ * (0x4D) low nibble must be >= 4 or scat.c force-disables shadow - a block that
+ * fails to become RAM is caught by mm_claim_umb's write/read-back VERIFY.
  *============================================================================*/
 
 #define CT_CACHE_REG        0x14
 #define CT_CACHE_ENABLE     0x01
+
+#define SCAT_VERSION        0x40    /* chip version/ID: plain 82C235 = 01/04, SX = 13 */
+#define SCAT_ROM_ENABLE     0x48    /* per-32K ROMCS enable, C0000-FFFFF (1=ROM on) */
+#define SCAT_RAM_WP         0x49    /* per-32K write-protect (1=RO) CONFIRMED SCATEMM */
+#define SCAT_SHEN_CD        0x4B    /* per-16K shadow enable, C0000-DFFFF           */
+#define SCAT_SHEN_EF        0x4C    /* per-16K shadow enable, E0000-FFFFF           */
+#define SCAT_DRAM_CFG       0x4D    /* DRAM config; low nibble >= 4 gates shadow RAM */
+#define SCAT_SHADOW_REGIONS 16      /* 16K blocks across C0000-FFFFF (region 0=C0000) */
 
 static int ct_cache_get(void)
 {
@@ -214,21 +253,156 @@ static int ct_cache_set(int enable)
     return HAL_OK;
 }
 
+/*
+ * SCAT detection, corrected against the LIVE 86Box 82C235 (deskmaster286 dump:
+ * 40=01 48=C0 4D=02) and scat.c. The old "0x17 == 0x11" was WRONG on real
+ * silicon: SCAT has no chip-ID at 0x17, and unlike NEAT its port 0x22 is NOT a
+ * readable index latch (scat_in has no `case 0x22` -> reads float 0xFF), so the
+ * neat_probe latch round-trip cannot be reused. SCAT is identified by its
+ * VERSION register (index 0x40, read via 0x22/0x23): plain 82C235 = 0x01 or
+ * 0x04, SCATsx 82C236 = 0x13. On a non-C&T machine 0x23 floats to 0xFF; on NEAT
+ * index 0x40 is outside its 0x60-0x6E data window and also floats -> both
+ * rejected. Corroborate with the BIOS-programmed ROM-enable (0x48) being a real
+ * (non-float) value so a stray 0x01 on a floating bus can't false-match.
+ * (The earlier probe only "passed" against the cksim register file, which
+ * answered index 0x17 -- the same host-sim trap neat_probe already documents.)
+ */
 static int ct_scat_probe(void)
 {
-    if (!legacy_port_valid(LEGACY_INDEX_PORT, LEGACY_DATA_PORT)) return 0;
-    return (legacy_read_default(0x17) == 0x11) ? 1 : 0;
+    unsigned char ver;
+    /* NB: do NOT gate on legacy_port_valid() here -- it probes index 0x00, which
+     * is not a readable data register on SCAT (floats 0xFF), so it wrongly
+     * rejected every real SCAT (confirmed on live 86Box: detection never ran).
+     * The version+ROM-enable pair below is a sufficient, self-contained signature. */
+    ver = legacy_read_default(SCAT_VERSION);            /* OUT 22h,40h ; IN 23h */
+    if (ver != 0x01 && ver != 0x04 && ver != 0x13) return 0;
+    return (legacy_read_default(SCAT_ROM_ENABLE) != 0xFF) ? 1 : 0;
+}
+
+/* Map a 16K region (0 = C0000, 4 = D0000, 8 = E0000, 12 = F0000) to its 0x48
+ * ROM-enable bit + 0x49 write-protect bit (both per-32K = region>>1) and its
+ * 0x4B/0x4C shadow-enable register + bit (per-16K). */
+static void scat_shadow_bits(int region, int *rom_bit, int *wp_bit,
+                             unsigned char *en_reg, int *en_bit)
+{
+    *rom_bit = region >> 1;                 /* 0x48: 2 regions (32K) share a bit  */
+    *wp_bit  = region >> 1;                 /* 0x49: same per-32K granularity      */
+    if (region < 8) { *en_reg = SCAT_SHEN_CD; *en_bit = region;     }  /* C0000-DFFFF */
+    else            { *en_reg = SCAT_SHEN_EF; *en_bit = region - 8; }  /* E0000-FFFFF */
+}
+
+static int scat_shadow_set(int region, int mode)
+{
+    int rom_bit, wp_bit, en_bit;
+    unsigned char en_reg, rom, wp, en;
+
+    if (region < 0 || region >= SCAT_SHADOW_REGIONS) return HAL_ERR_PARAM;
+
+    /* Shadow RAM is only writable when the DRAM configuration can back it: the
+     * SCAT force-disables shadow (val=0) unless SCAT_DRAM_CFG (0x4D) low nibble
+     * >= 4 -- confirmed vs 86Box scat.c shadow_state_update and PROVEN on live
+     * deskmaster286 (0x4D=0x06 @4MB -> C0000-EFFFF all R/W; a low-DRAM 0x4D=0x02
+     * gives read-only/absent shadow). Refuse to enable shadow the DRAM can't
+     * back so we never hand out a non-writable "UMB"; DISABLED (revert) is always
+     * allowed. The write/read-back VERIFY downstream is the backstop. */
+    if (mode != SHADOW_DISABLED && (legacy_read_default(SCAT_DRAM_CFG) & 0x0F) < 4)
+        return HAL_ERR_UNSUP;
+
+    scat_shadow_bits(region, &rom_bit, &wp_bit, &en_reg, &en_bit);
+
+    rom = legacy_read_default(SCAT_ROM_ENABLE);   /* read-modify-write: keep    */
+    wp  = legacy_read_default(SCAT_RAM_WP);        /* other blocks' bits intact  */
+    en  = legacy_read_default(en_reg);
+
+    switch (mode) {
+    case SHADOW_DISABLED:                          /* ROM visible again */
+        rom |= (unsigned char)(1 << rom_bit);      /* ROMCS asserted (1) */
+        en  &= (unsigned char)~(1 << en_bit);      /* shadow disabled    */
+        break;
+    case SHADOW_RO:                                /* read-only RAM copy */
+        rom &= (unsigned char)~(1 << rom_bit);     /* ROM off (0) -> no contention */
+        wp  |= (unsigned char)(1 << wp_bit);       /* write-protect (1)  */
+        en  |= (unsigned char)(1 << en_bit);       /* shadow enabled     */
+        break;
+    case SHADOW_RW:                                /* read-write UMB */
+        rom &= (unsigned char)~(1 << rom_bit);     /* ROM off (0)        */
+        wp  &= (unsigned char)~(1 << wp_bit);      /* writable (0)       */
+        en  |= (unsigned char)(1 << en_bit);       /* shadow enabled     */
+        break;
+    default:
+        return HAL_ERR_PARAM;
+    }
+
+    legacy_write_default(SCAT_ROM_ENABLE, rom);
+    legacy_write_default(SCAT_RAM_WP, wp);
+    legacy_write_default(en_reg, en);
+    return HAL_OK;
+}
+
+static int scat_shadow_get(int region)
+{
+    int rom_bit, wp_bit, en_bit;
+    unsigned char en_reg, wp, en;
+
+    if (region < 0 || region >= SCAT_SHADOW_REGIONS) return HAL_ERR_PARAM;
+    scat_shadow_bits(region, &rom_bit, &wp_bit, &en_reg, &en_bit);
+
+    wp = legacy_read_default(SCAT_RAM_WP);
+    en = legacy_read_default(en_reg);
+
+    /* scat.c: a shadow-enabled block is internal RAM (our set always clears the
+     * ROM bit with it, so there is no ROM/RAM contention state to disambiguate). */
+    if (!(en & (1 << en_bit))) return SHADOW_DISABLED;
+    return (wp & (1 << wp_bit)) ? SHADOW_RO : SHADOW_RW;
+}
+
+/*--- SCAT non-cacheable BOUNDARY (reg 0x1C, 64 KB units): everything ABOVE the
+ * boundary is non-cacheable (a boundary model, not a base+size window like SCAMP).
+ * Lifted from cache-kit NCCONFIG.C config_nc_boundary. The XDMABUF reserve sits at
+ * the TOP of RAM, so boundary = its base marks exactly the buffer (and nothing
+ * below it) NC. size_kb is unused (the region is open-ended above the boundary).
+ * Base must be 64 KB aligned (cache-kit's constraint). INFERRED from cache-kit +
+ * not software-verifiable -> host-golden + real-iron-gated, best-effort. Note: the
+ * XDMABUF auto-reserve marks NC via the SCAMP-only resident dma_nc.c path, so this
+ * ops-level SCAT NC lights up MM_CAP_NONCACHE / chip_nc_set but is not yet auto-
+ * engaged at reserve time (would need SCAT detection resident). */
+#define SCAT_NC_BOUNDARY  0x1C
+static int scat_nc_write(int idx, unsigned long base_kb, unsigned long size_kb)
+{
+    unsigned long units = base_kb >> 6;            /* 64 KB units */
+    (void) size_kb;                                /* boundary model: NC above base */
+    if (idx != 0) return HAL_ERR_PARAM;
+    if (base_kb & 63UL) return HAL_ERR_PARAM;      /* 64 KB aligned */
+    if (units == 0UL || units > 255UL) return HAL_ERR_PARAM;
+    legacy_write_default(SCAT_NC_BOUNDARY, (unsigned char) units);
+    return HAL_OK;
+}
+static int scat_nc_clear(int idx)
+{
+    if (idx != 0) return HAL_ERR_PARAM;
+    legacy_write_default(SCAT_NC_BOUNDARY, 0xFF);  /* boundary at max -> nothing above -> NC off */
+    return HAL_OK;
+}
+static int scat_nc_read(int idx, nc_region_t *r)
+{
+    unsigned long units;
+    if (idx != 0 || r == 0) return HAL_ERR_PARAM;
+    units = (unsigned long) legacy_read_default(SCAT_NC_BOUNDARY);
+    r->base_kb = units << 6;
+    r->size_kb = 0UL;                              /* open-ended above the boundary */
+    r->active  = (unsigned char) (units != 0xFF && units != 0UL);
+    return HAL_OK;
 }
 
 const chipset_ops_t ops_ct_scat = {
     "C&T 82C235 (SCAT)", "C&T", "C", 55,
     ct_scat_probe,
     ct_cache_get, ct_cache_set, generic_invd_flush, 0,
-    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
-    0, hal_stub_unsupported_i, hal_stub_unsupported_ii,
-    generic_port92_a20_get, generic_port92_a20_set,
+    1, 64, 255UL * 64, scat_nc_read, scat_nc_write, scat_nc_clear,  /* boundary NC @0x1C */
+    SCAT_SHADOW_REGIONS, scat_shadow_get, scat_shadow_set,  /* real shadow/UMB! */
+    generic_port92_a20_get, generic_port92_a20_set,         /* SCAT: fast A20 via port 92 */
     32, 0x00, legacy_reg_read, legacy_reg_write,
-    0, LEGACY_INDEX_PORT, LEGACY_DATA_PORT
+    0, LEGACY_INDEX_PORT, LEGACY_DATA_PORT                  /* controllable now */
 };
 
 /*============================================================================
@@ -380,7 +554,12 @@ const chipset_ops_t ops_vlsi_vl82c311 = {
  * HT12 before HT101/102), so a more-capable match wins.
  *============================================================================*/
 
+#ifdef PCI_CHIP
+#include "ck_pci.h"          /* ops_pci: PCI host-bridge shadow UMBs (PCI=1 build) */
+#endif
+
 static const chipset_ops_t *ck286_table[] = {
+    /* strong, specific signatures first (existing 286 chipsets) */
     &ops_ct_neat,
     &ops_ct_scat,
     &ops_headland_ht12,
@@ -388,6 +567,46 @@ static const chipset_ops_t *ck286_table[] = {
     &ops_vlsi_vl82c100,
     &ops_headland_ht102,
     &ops_headland_ht101,
+    /* lifted UMB_DRVR chipsets (ck_shadow.c); strongest signatures earliest, the
+     * structural-only detectors (OPTi/SiS) last so they can't pre-empt a specific
+     * match. All VERIFY-gated + CHIP-opt-in. */
+    &ops_ct_82c30x,      /* /C=04 reg09 bits2,3=0 && reg0D=0xFF (strong) */
+    &ops_forex_frx36c300,/* /C=03 reg09 & 0xE0 == 0xC0                   */
+    &ops_eteq_82c491,    /* /C=06 reg12 & 0x0A == 0x0A                   */
+    &ops_ct_82c28x,      /* /C=07 reg11 bit3=0 (0x22/0x24)              */
+    &ops_sis_85c401,     /* /C=18 reg00 bits7,6=0                        */
+    &ops_opti_82c496,    /* /C=08 reg32 bit3=0 (structural)             */
+    &ops_opti_82c391,    /* /C=09 reg26 bit6=0 (structural)             */
+    &ops_sis_82c382,     /* /C=14 reg15 bit6=0 (structural, weakest)    */
+    /* Class C: 0xEC/0xED (VLSI SCAMP/TOPCAT + SUNTAC) - own port, strong reg0
+     * signatures; can't collide with the 0x22/0x2x probes above. */
+    &ops_vlsi_scamp,     /* /C=12 reg0 & 0xF8 == 0xD0                   */
+    &ops_vlsi_topcat,    /* /C=13 reg0 & 0xEC == 0xE0                   */
+    &ops_suntac_st62c24x,/* /C=15 reg0 == 0x12|0x20 && reg6 bits1,2=0   */
+    /* /C=16 TI TACT83442: 16-bit WORD bus (address on 0x26, data on 0x24). Strong
+     * multi-point signature (reg0 low-12 clear + 0x00FF I/O base 0x24 + protect-word
+     * test). Ordered AFTER the byte 0x22/0x24 Class B probes so a real Class B chipset
+     * matches first (0x24 is their data port); the word transport + signature makes a
+     * cross-match unlikely, and it's VERIFY-gated + real-iron-only regardless. */
+    &ops_ti_tact83442,   /* /C=16 reg0&0x0FFF==0 && iobase&0xFF==0x24 && (r6|r7)&0x5555==0 */
+    /* /C=02 VLSI 20x: own port 0x9F (8x-arm 16-bit reg), can't collide with any
+     * index/data probe; strong signature (AH==AL, bits1,0 clear, bits7,6 set). */
+    &ops_vlsi_vl82c20x,  /* /C=02 port 0x9F reg AH==AL & 0xC0C0 set & 0x0303 clr */
+    /* /C=10 OPTi 82C682: own EISA nibble bank 0xC36-0xC3F; word-tests + bit1
+     * nibble walk reject the 0xFF float. Unique ports, can't collide. */
+    &ops_opti_82c682,    /* /C=10 5 nibble-pairs, bit1 valid + 0x4444/0x0444 clr */
+    /* Zymos on 0x22/0x23: weak signature (reg46 nibble). */
+    &ops_zymos_e88c311,  /* /C=11 reg46 nibble not in {0,1,2,3,5,0xF}   */
+    /* /C=17 SiS 85C310 DEAD LAST: no chip-ID exists (databook documents none),
+     * so its probe (reg03 b6 clear + 0x83 window responds) is best-effort and must
+     * never pre-empt a real signature above. VERIFY-gated downstream. */
+    &ops_sis_85c310,     /* /C=17 reg03 b6=0 && idx-0x83 config window not floating */
+#ifdef PCI_CHIP
+    /* PCI host-bridge shadow UMBs (INT 1Ah). DEAD LAST: its probe only matches
+     * when a PCI BIOS is present and the host bridge is in the chipset table, so
+     * it can never pre-empt a 286/386 ISA match; VERIFY-gated downstream. */
+    &ops_pci,
+#endif
     0
 };
 

@@ -2,7 +2,12 @@
 
 _Status: **REFERENCE.** A catalog of the ISA expanded-memory boards XMMx86's
 board layer targets, classified for the tier-0 EMS provider (#78) board-
-recognition work. Last updated: 2026-07-02 12:16 CEST._
+recognition work. Last updated: 2026-07-02 22:20 CEST._
+
+> **For the at-a-glance "what does XMMx86 drive, and how" view**, see
+> [`CAPABILITY_MATRIX.md`](CAPABILITY_MATRIX.md) (vendor/model × capability, with
+> validation tiers). This catalog is the wider period survey; the matrix is the
+> supported-board summary.
 
 > **Cross-project synergy (2026-07-02).** The sibling `3com-pktdrv` packet driver
 > plans an XMS-DMA extension (its `docs/09-xms-dma-ext.md`) whose 286 path requires
@@ -101,6 +106,11 @@ stands on validation (per [`BOARD_VALIDATION.md`](BOARD_VALIDATION.md)).
 | `board_above_board_plus` — Intel Above Board Plus | `EMIT_HIGH_OFFSET` | `0x258` | `0xC000` | 4 | 127 | 16 | `BUS16_ONLY` | **86Box ✅** (`iab`) |
 | `board_ast_rampage286` — AST RAMpage 286 | `EMIT_AST_RAMPAGE` | `0x218` | — (UMA-absolute) | 64 | 511 | 16 | `BUS16_ONLY` | golden-vector only; **86Box ⚠️ blocked** (`rampage` models the XT variant) |
 | `board_kingston_ktm16at` — Kingston KTM-16AT | `EMIT_KINGSTON_C631` | `0x208` | `0xE000` (cfg) | 4 | 1023 | 16 | `BUS16_ONLY` | **RE'd from `KTCEMM.SYS`** (map/unmap/probe, gates closed); a Kingston/C&T `base+2/+3/+4` mapper, not high-offset; **now in `bd_detect`** (286+); host-model only — §4.1 |
+| `board_ct_neat` — C&T 82C631 chipset EMS (NEAT) | `chipset_enable` + `EMIT_KINGSTON_C631` | `0x258` (prog) | `0xD000` (prog) | 4 | 1023 | 16 | `BUS16_FALLBACK` | **RE'd from `KTCEMM.SYS` native chipset path**: 0x22/0x23 DETECT (reg 0x6D writable) + PROGRAM (reg 0x6D frame\|base) + ENABLE (reg 0xB0) at INIT (`bd_chipset_enable`); once enabled it presents a Kingston window so the map reuses `EMIT_KINGSTON_C631`. Motherboard-chipset EMS, not an add-in board. **in `bd_detect`** (286+); host-golden only (no 82C631 emulator) — see [`re/ct-neat-82c631.md`](re/ct-neat-82c631.md) |
+| `board_ast_rampagext` — AST RAMpage/XT | `EMIT_HIGH_OFFSET` | `0x218` | `0xE000` | 4 | 127 | 8 | `BUS8` | **86Box `rampage` ✅** — the XT variant 86Box emulates is a PLAIN high-offset card, NOT the absolute-window EEMS of board_ast_rampage286. **Closes the "AST 86Box ⚠️" gap** (validatable AST board). `start=0` config for EMS-only. See [`re/ast-rampagext.md`](re/ast-rampagext.md) |
+| `board_boca_ramxt` — BocaRAM/XT | `EMIT_HIGH_OFFSET` | `0x268` | `0xD000` | 4 | 127 | 8 | `BUS8` | **86Box `brxt` ✅** — RESOLVES a doc discrepancy: high-offset, NOT consecutive (consecutive is Lo-tech-only in isamem.c). Shares base 0x268 with PicoMEM, self-selects by decode-attr + frame-backing. See [`re/boca-ramxt.md`](re/boca-ramxt.md) |
+| `board_boca_ramat` — BocaRAM/AT | `EMIT_HIGH_OFFSET` | `0x268` | `0xD000` | 4 | 127 | 16 | `BUS16_FALLBACK` | host-golden — 16-bit AT sibling of the XT; isamem routes `brat` through the AboveBoard case, so map bytes ≡ `brxt` (86Box-validated). Indistinguishable from the XT by probe → auto-detect yields the XT, `bocaat` selects it. 286 e2e pending. See [`re/boca-ramat.md`](re/boca-ramat.md) |
+| `board_headland_ht18` — Headland HT12/HT18 chipset EMS | **`EMIT_INDEX_DATA`** | `0x1EC` | `0xD000` | 4 | 63 | 16 | `BUS16_FALLBACK` | **The first `EMIT_INDEX_DATA` map primitive**: `OUT 0x1EE,slot` (MAR page-register select) + `OUT 0x1EC,mr` (map-register word, bit9=enable); enabled at INIT via the CRI (`OUT 0x1ED,0`/`OUT 0x1EF,0x02`). Auto-detected by `bd_probe_headland`, **in `bd_detect`** (last; disjoint 0x1EC–0x1EF ports). Motherboard-chipset EMS. RE'd from 86Box `headland.c` + HT12MM.SYS; **86Box `quadt286` ✅** — the shipping emitter maps a page on emulated silicon (full driver e2e HT18-machine-gated). See [`re/headland-ht12.md`](re/headland-ht12.md) |
 
 Notes:
 - **Lo-tech 2MB** and **PicoMEM** are modern (2010s/2020s) retro-recreations, not in the 1989 guide; they implement the classic consecutive-register XT model and are the realistic tier-0 hardware targets.
@@ -116,10 +126,12 @@ The boards a tier-0 8088/8086 EMS provider could encounter. From the COMPUTE!
 
 | Board | Capacity | Advertised EMS | `slot_compat` | Emitter (likely) | Status |
 |---|---|---|---|---|---|
-| **Micro Mainframe EMS-5150T** | 2 MB | 3.2 | `BUS8` | **`EMIT_HIGH_OFFSET`** | **86Box-emulated — the #78 validation target.** Register map pulled ([`86BOX_EMS_CARDS.md`](86BOX_EMS_CARDS.md)): high-offset, base {208,20A,20C,20E}, **fixed D000 frame**. Descriptor ready. |
+| **Micro Mainframe EMS-5150T** | 2 MB | 3.2 | `BUS8` | **`EMIT_HIGH_OFFSET`** | **in `board.c`; 86Box `ems5150` ✅** high-offset, base {208,20A,20C,20E}, fixed D000 frame. |
+| **Everex Maxi Magic EV-165A** | 2 MB | 4.0 | `BUS8` | **`EMIT_HIGH_OFFSET`** | **in `board.c`; 86Box `ev165a` ✅** high-offset twin of the EMS-5150T, base 0x258, **fixed E000 frame**. Register-identical to the Above Board Plus 8 at 0x258 → disambiguated by the frame-backing probe. Validated end-to-end (E5 E0 / E6 80 / EB AA EC 55). See [`re/everex-ev165a.md`](re/everex-ev165a.md). |
+| **Everex EV-159 RAM 3000** | 3 MB | 4.0 | `BUS16_FALLBACK` | **`EMIT_HIGH_OFFSET` + `prog_frame`** | **in `board.c`; 86Box `ev159` ✅** high-offset with a **PROGRAMMABLE frame** (`bd_program_frame` sets it at INIT via odd-port frame-config; capability demo). Single 64KB frame modeled at D000; movement proven on hardware (D000→DC00). Dual-bank + >128pg = open follow-ups. See [`re/everex-ev159.md`](re/everex-ev159.md). |
 | AST Rampage/2 | 2 MB | 4.0 | `BUS8` | likely `EMIT_AST_RAMPAGE` | docs/real-iron gated |
 | ATD 1083 | 2 MB | 4.0 | `BUS8` | `EMIT_CONSECUTIVE` (TBD) | docs/real-iron gated |
-| Boca BOCARAMXT | 2 MB | — | `BUS8` | TBD | docs/real-iron gated |
+| Boca BOCARAMXT | 2 MB | 4.0 | `BUS8` | **`EMIT_HIGH_OFFSET`** | **in `board.c`; 86Box `brxt` ✅** (see modeled table above + `re/boca-ramxt.md`) |
 | DFI MEMO-2000X | 2 MB | 4.0 | `BUS8` | TBD | docs/real-iron gated |
 | Fivestar XT Aboveboard | 2 MB | 4.0 | `BUS8` | likely `EMIT_HIGH_OFFSET` (AB clone) | docs/real-iron gated |
 | Legacy PCEMS | 3 MB | 4.0 | `BUS8` | TBD | docs/real-iron gated |

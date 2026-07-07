@@ -39,22 +39,69 @@ echo "### lifted 286 chipset test ###"
 T3="$(mktemp -t rampage_ck286_test.XXXXXX)"
 T4="$(mktemp -t rampage_chipset_test.XXXXXX)"
 trap 'rm -f "$T1" "$T2" "$T3" "$T4"' EXIT
-"$CC" -Wall -Wextra -std=c89 -o "$T3" ck_io.c ck286.c test_ck286.c
+"$CC" -Wall -Wextra -std=c89 -o "$T3" ck_io.c ck286.c ck_shadow.c test_ck286.c
 "$T3"
+
+echo
+echo "### DMA-reachability probe (dma_probe) test ###"
+TDMA="$(mktemp -t rampage_dma_test.XXXXXX)"
+trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$TDMA"' EXIT
+"$CC" -Wall -Wextra -std=c89 -o "$TDMA" dma_probe.c test_dma_probe.c
+"$TDMA"
+
+echo
+echo "### DMA-reachability gate in chipset_umb_provision (DMAGATE) test ###"
+TDMAG="$(mktemp -t rampage_dmagate_test.XXXXXX)"
+trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$TDMA" "$TDMAG"' EXIT
+"$CC" -Wall -Wextra -std=c89 -DDMA_GATE -o "$TDMAG" \
+    chipset_umb.c ck286.c ck_shadow.c ck_io.c umamap.c uma_io.c dma_probe.c test_dma_gate.c
+"$TDMAG"
+
+echo
+echo "### DMA fast-path gate (dma_selftest) test ###"
+TDMAS="$(mktemp -t rampage_dmaselftest.XXXXXX)"
+trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$TDMA" "$TDMAG" "$TDMAS"' EXIT
+"$CC" -Wall -Wextra -std=c89 -o "$TDMAS" \
+    gxfer.c xmem.c dma_alloc.c dma_selftest.c test_dma_selftest.c
+"$TDMAS"
 
 echo
 echo "### chipset-adapter seam test ###"
 "$CC" -Wall -Wextra -std=c89 -o "$T4" \
-    mm_provider.c mm_adapt_chipset.c mm_adapt_board.c board.c jit.c ck286.c ck_io.c test_chipset.c
+    mm_provider.c mm_adapt_chipset.c mm_adapt_board.c board.c jit.c ck286.c ck_shadow.c ck_io.c test_chipset.c
 "$T4"
+
+echo
+echo "### INIT arbitration (mm_arbitrate) test ###"
+TPLAN="$(mktemp -t rampage_mmplan_test.XXXXXX)"
+"$CC" -Wall -Wextra -std=c89 -o "$TPLAN" \
+    mm_provider.c mm_plan.c mm_adapt_chipset.c mm_adapt_board.c board.c jit.c ck286.c ck_shadow.c ck_io.c test_mm_plan.c
+"$TPLAN"
+rm -f "$TPLAN"
 
 echo
 echo "### UMA scanner test ###"
 T5="$(mktemp -t rampage_umamap_test.XXXXXX)"
 trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5"' EXIT
 "$CC" -Wall -Wextra -std=c89 -o "$T5" \
-    umamap.c uma_io.c mm_provider.c mm_adapt_chipset.c ck286.c ck_io.c test_umamap.c
+    umamap.c uma_io.c mm_provider.c mm_adapt_chipset.c ck286.c ck_shadow.c ck_io.c test_umamap.c
 "$T5"
+
+echo
+echo "### chipset UMB provisioner (chipset_umb_provision) test ###"
+TCUMB="$(mktemp -t rampage_chipumb_test.XXXXXX)"
+"$CC" -Wall -Wextra -std=c89 -o "$TCUMB" \
+    chipset_umb.c umamap.c uma_io.c ck286.c ck_shadow.c ck_io.c test_chipset_umb.c
+"$TCUMB"
+rm -f "$TCUMB"
+
+echo
+echo "### PCI-chipset shadow-UMB provider (ck_pci) test ###"
+TPCI="$(mktemp -t rampage_pci_test.XXXXXX)"
+"$CC" -Wall -Wextra -std=c89 -DPCI_CHIP -o "$TPCI" \
+    chipset_umb.c umamap.c uma_io.c ck286.c ck_shadow.c ck_io.c ck_pci.c test_pci.c
+"$TPCI"
+rm -f "$TPCI"
 
 echo
 echo "### XMS A20 + HMA conformance test ###"
@@ -68,7 +115,7 @@ echo
 echo "### extended-memory sizing + provider test ###"
 T7="$(mktemp -t rampage_extmem_test.XXXXXX)"
 trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7"' EXIT
-"$CC" -Wall -Wextra -std=c89 -o "$T7" \
+"$CC" -Wall -Wextra -std=c89 -DDMA_NIC -o "$T7" \
     ext_mem.c mm_provider.c test_extmem.c
 "$T7"
 
@@ -240,6 +287,14 @@ trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T9" "$T10" "$T11"'
 "$CC" -Wall -Wextra -std=c89 -o "$T11" \
     dma_alloc.c test_dma.c
 "$T11"
+
+echo
+echo "### XDMABUF reserve hardening (dma_nc: SCAMP NC + span DRAM) test ###"
+T11B="$(mktemp -t rampage_dmanc_test.XXXXXX)"
+trap 'rm -f "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T9" "$T10" "$T11" "$T11B"' EXIT
+"$CC" -Wall -Wextra -std=c89 -DDMA_NIC -o "$T11B" \
+    dma_nc.c test_dma_nc.c
+"$T11B"
 
 echo
 echo "### 286 LOADALL buffer construction test ###"

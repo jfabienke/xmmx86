@@ -75,6 +75,20 @@ int main(void)
     chk("mm_a20_set(1) drives port 0x92 (bit1 on, reset off)",
         mm_a20_set(1) == HAL_OK && (cksim_get_p92() & 0x02) != 0 && (cksim_get_p92() & 0x01) == 0);
 
+    /* ---- SCAMP: real NC-region provider (the DMA-safe non-cacheable window) ---- */
+    printf("\n[VLSI SCAMP: NC region]\n");
+    cksim_reset(); cksim_set_ports(0xEC, 0xED);
+    cksim_set_reg(0x00, 0xD0);                       /* reg0 & 0xF8 == 0xD0 -> SCAMP */
+    chk("autodetect SCAMP", mm_chipset_autodetect(&chip) == MM_OK
+                            && chip.name == ops_vlsi_scamp.name);
+    chk("caps has MM_CAP_NONCACHE", (chip.caps & MM_CAP_NONCACHE) != 0);
+    r.seg = 0x4000; r.blocks = 8;                    /* base 256 KB, size 128 KB (64K-aligned) */
+    chk("nc_set(enable) routes to nc_write == MM_OK", chip.nc_set(&chip, r, 1) == MM_OK);
+    chk("  SCAMP base reg 0x0D = 256/64 = 4", cksim_get_reg(0x0D) == 4);
+    chk("  SCAMP size reg 0x0E = 128/64 = 2", cksim_get_reg(0x0E) == 2);
+    chk("nc_set(disable) routes to nc_clear == MM_OK", chip.nc_set(&chip, r, 0) == MM_OK);
+    chk("  disable -> SCAMP size reg 0x0E = 0", cksim_get_reg(0x0E) == 0);
+
     /* ---- composition: chipset UMB wins over board (0-wait motherboard RAM) ---- */
     printf("\n[composition: chipset + board]\n");
     fake_neat();

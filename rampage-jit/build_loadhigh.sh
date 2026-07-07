@@ -24,6 +24,10 @@
 #                                     it verifies, falling back LOW otherwise.
 #   ./build_loadhigh.sh LOADHIGH   -> accepted for compatibility; now a no-op.
 #
+# Chipset shadow-RAM UMB provisioning (#126) is ON BY DEFAULT (verify-gated, INIT-
+# only blob; ~8 KB larger .SYS, 0 resident bytes). Build the lean byte-identical
+# resident with  NOCHIP=1 ./build_loadhigh.sh  (21400 B / sha 1db1a8fad48b3c9f).
+#
 # Requires Open Watcom (wcc/wlink) + NASM on PATH and $WATCOM set.
 # ============================================================================
 set -e
@@ -90,7 +94,7 @@ build_tier() {  # $1=tier  $2=C source list (space)  $3=link objs (comma)  $4=xm
   XC=""
   [ "$V" = "x" ] && XC="-dXMM_CACHE"
   OBJ3=$(echo "$3" | sed "s/\.t$T\.obj/.t$T$V.obj/g")
-  for c in $2; do wcc $CFLAGS -dXMM_TIER=$T $XC -fo=$c.t$T$V.obj $c.c; done
+  for c in $2; do wcc $CFLAGS -dXMM_TIER=$T $XC $DNDEF -fo=$c.t$T$V.obj $c.c; done
   nasm -f obj -dXMM_TIER=$T $XC $4 xmmeng.asm -o xmmeng.t$T$V.obj
   link_eng eng_t$T$V.bin    ""              "op map=eng_t$T$V.map" "$OBJ3"
   link_eng eng_t$T${V}a.bin "OFFSET=0x800"  ""                     "$OBJ3"
@@ -106,6 +110,22 @@ build_tier() {  # $1=tier  $2=C source list (space)  $3=link objs (comma)  $4=xm
 # The blob build itself is below (after the tier engines).
 EMS_STUB=""
 
+# DMANIC=1 (opt-in, composable with tiers 1/2; NOT with CACHE in one build): wire
+# the XDMABUF out-of-band reservation + dma_selftest into the resident XMS engine.
+# xms_core reserves DMA-safe packet memory from the top of the extended pool before
+# publishing XMS free. OFF by default -> tier engines byte-identical. tier 0 (8086)
+# has no extended memory, so the reservation compiles out (XMM_TIER<1) and links no
+# DMA objects. DMA_NIC_RESERVE_KB overridable: `DMANIC=1 RESVKB=256 ./build...`.
+DNDEF=""; DNSRC=""; DNOBJ1=""; DNOBJ2=""
+if [ -n "$DMANIC" ]; then
+  [ -n "$CACHE" ] && { echo "ERROR: DMANIC=1 and CACHE=1 are not composable in one build"; exit 1; }
+  echo "== DMANIC: XDMABUF reservation + dma_selftest into the resident =="
+  DNDEF="-dDMA_NIC${RESVKB:+ -dDMA_NIC_RESERVE_KB=$RESVKB}"
+  DNSRC=" dma_alloc xmem dma_selftest dma_nc"
+  DNOBJ1=",dma_alloc.t1.obj,xmem.t1.obj,dma_selftest.t1.obj,dma_nc.t1.obj"
+  DNOBJ2=",dma_alloc.t2.obj,xmem.t2.obj,dma_selftest.t2.obj,dma_nc.t2.obj"
+fi
+
 echo "== tier 0 (8086): UMB-only =="
 build_tier 0 \
   "xms_core xms_a20 xms_umb mm_provider ck_io" \
@@ -114,14 +134,14 @@ build_tier 0 \
 
 echo "== tier 1 (286): +EMB/HMA/LOADALL =="
 build_tier 1 \
-  "xms_core xms_a20 xms_hma xms_emb xms_umb ext_mem gxfer xms_loadall mm_provider ck_io" \
-  "xmmeng.t1.obj,xms_core.t1.obj,xms_a20.t1.obj,xms_hma.t1.obj,xms_emb.t1.obj,xms_umb.t1.obj,ext_mem.t1.obj,gxfer.t1.obj,xms_loadall.t1.obj,loadall.obj,ckcpu.obj,ckhigh.obj,mm_provider.t1.obj,ck_io.t1.obj" \
+  "xms_core xms_a20 xms_hma xms_emb xms_umb ext_mem gxfer xms_loadall mm_provider ck_io$DNSRC" \
+  "xmmeng.t1.obj,xms_core.t1.obj,xms_a20.t1.obj,xms_hma.t1.obj,xms_emb.t1.obj,xms_umb.t1.obj,ext_mem.t1.obj,gxfer.t1.obj,xms_loadall.t1.obj,loadall.obj,ckcpu.obj,ckhigh.obj,mm_provider.t1.obj,ck_io.t1.obj$DNOBJ1" \
   ""
 
 echo "== tier 2 (386): +super-fns/unreal, -LOADALL =="
 build_tier 2 \
-  "xms_core xms_a20 xms_hma xms_emb xms_umb ext_mem gxfer mm_provider ck_io" \
-  "xmmeng.t2.obj,xms_core.t2.obj,xms_a20.t2.obj,xms_hma.t2.obj,xms_emb.t2.obj,xms_umb.t2.obj,ext_mem.t2.obj,gxfer.t2.obj,unreal.obj,ckcpu.obj,ckhigh.obj,mm_provider.t2.obj,ck_io.t2.obj" \
+  "xms_core xms_a20 xms_hma xms_emb xms_umb ext_mem gxfer mm_provider ck_io$DNSRC" \
+  "xmmeng.t2.obj,xms_core.t2.obj,xms_a20.t2.obj,xms_hma.t2.obj,xms_emb.t2.obj,xms_umb.t2.obj,ext_mem.t2.obj,gxfer.t2.obj,unreal.obj,ckcpu.obj,ckhigh.obj,mm_provider.t2.obj,ck_io.t2.obj$DNOBJ2" \
   ""
 
 # CACHE=1: ALSO build the board-flavored tier-1/2 engines (the x-variants).
@@ -209,6 +229,61 @@ if [ -n "$CACHE" ]; then
   CACHE_STUB="-dCACHE -dENG_END_CACHE=$CACHE_END -dENG_END_CACHE_FULL=$CACHE_ENDFULL"
 fi
 
+# --- the chipset shadow-RAM UMB blob (CHIP=1, #126): a base-0 blob + reloc table
+#     the stub runs IN PLACE at INIT, BEFORE uma_find, on EVERY machine. Detects
+#     the motherboard chipset (ck286) and, if it can shadow UMBs (SCAT/NEAT),
+#     shadow-enables the empty UMA blocks so uma_find claims a bigger writable run.
+#     ck286_detect() no-ops on a machine with no recognized shadow chipset, so the
+#     pre-pass is harmless there. INIT-only: never made resident, reclaimed with
+#     _ITEXT (zero resident bytes). chip_head is linked FIRST so its entry table is
+#     at the blob base. Links ck_io (0x22/0x23 + generic I/O) + umamap/uma_io (the
+#     classifier); no board JIT, no mover -- a tiny, tier-agnostic 8086-safe blob. ---
+# Chipset shadow-RAM UMB provisioning (#126) is ON BY DEFAULT as of 2026-07-05:
+# 86Box-validated that SCAT shadow blocks become genuine R/W UMBs (scatwr.exe on
+# deskmaster286), and the uma_find write/read-back verify below is UNCONDITIONAL,
+# so a wrong/absent shadow map yields 0 extra UMBs, never corruption. ck286_detect
+# no-ops on machines with no recognized shadow chipset, so it is harmless there.
+# The blob is INIT-only (reclaimed, zero resident bytes) but adds ~8 KB to the .SYS
+# file on disk. Build the lean, byte-identical resident (no chipset UMBs) with NOCHIP=1.
+if [ -z "$NOCHIP" ]; then CHIP=1; fi
+CHIP_STUB=""
+if [ -n "$CHIP" ]; then
+  echo "== CHIP: building the chipset shadow-RAM UMB blob (default; NOCHIP=1 to omit) =="
+  # DMAGATE=1 (composable with CHIP): compile the DMA-reachability gate into the
+  # blob so a shadowed block is offered as a UMB only if an 8237 DMA cycle reaches
+  # it (fail-open if untrusted). Off by default -> blob byte-identical.
+  DMAD=""; DMAOBJ=""
+  if [ -n "$DMAGATE" ]; then
+    echo "== DMAGATE: adding the 8237 DMA-reachability gate to the CHIP blob =="
+    DMAD="-dDMA_GATE"
+    wcc $CFLAGS -dXMM_TIER=1 -dDMA_GATE -fo=dma_probe.chip.obj dma_probe.c
+    DMAOBJ=",dma_probe.chip.obj"
+  fi
+  # PCI=1 (composable with CHIP): add the PCI host-bridge shadow-UMB provider
+  # (ck_pci.c, INT 1Ah transport + the generated 284-chipset table) to the blob,
+  # and define PCI_CHIP so ck286_table[] includes ops_pci. Off by default -> the
+  # default CHIP blob stays byte-identical. Extends chipset UMBs to the PCI era.
+  PCID=""; PCIOBJ=""
+  if [ -n "$PCI" ]; then
+    echo "== PCI: adding the PCI host-bridge shadow-UMB provider to the CHIP blob =="
+    PCID="-dPCI_CHIP"
+    wcc $CFLAGS -dXMM_TIER=1 -dPCI_CHIP -fo=ck_pci.chip.obj ck_pci.c
+    PCIOBJ=",ck_pci.chip.obj"
+  fi
+  for c in chipset_umb ck286 ck_shadow ck_io umamap uma_io; do
+    wcc $CFLAGS -dXMM_TIER=1 $DMAD $PCID -fo=$c.chip.obj $c.c
+  done
+  nasm -f obj chip_head.asm -o chip_head.obj
+  CHIPOBJS="chip_head.obj,chipset_umb.chip.obj,ck286.chip.obj,ck_shadow.chip.obj,ck_io.chip.obj,umamap.chip.obj,uma_io.chip.obj${DMAOBJ}${PCIOBJ}"
+  link_eng eng_chip.bin  ""             "op map=eng_chip.map" "$CHIPOBJS"
+  link_eng eng_chipa.bin "OFFSET=0x800"  ""                   "$CHIPOBJS"
+  link_eng eng_chipb.bin "OFFSET=0x1000" ""                   "$CHIPOBJS"
+  derive_reloc eng_chip.bin eng_chipa.bin eng_chipb.bin reloc_chip.bin
+  CHIP_ENDFULL=$(wc -c < eng_chip.bin | tr -d '[:space:]')
+  echo "CHIP blob FULL=$CHIP_ENDFULL bytes (INIT-only, reclaimed)"
+  CHIP_STUB="-dCHIP -dENG_END_CHIP_FULL=$CHIP_ENDFULL"
+fi
+
 # per-tier resident extent = DGROUP size (end of BSS) from each map
 E0=0x$(grep -i '^DGROUP' eng_t0.map | awk '{print $3}')
 E1=0x$(grep -i '^DGROUP' eng_t1.map | awk '{print $3}')
@@ -225,7 +300,7 @@ fi
 HIGH=""                                   # load-high is AUTO since the #73 promotion
 [ -n "$LHTRACE" ] && HIGH="$HIGH -dLHTRACE"
 [ -n "$NASMEXTRA" ] && HIGH="$HIGH $NASMEXTRA"
-nasm -f obj -dENG_END0=$E0 -dENG_END1=$E1 -dENG_END2=$E2 $EMS_STUB $CACHE_STUB $HIGH xmmx86.asm -o xmmx86.obj
+nasm -f obj -dENG_END0=$E0 -dENG_END1=$E1 -dENG_END2=$E2 $EMS_STUB $CACHE_STUB $CHIP_STUB $HIGH xmmx86.asm -o xmmx86.obj
 wlink op quiet ORDER CLNAME CODE CLNAME ITEXT format raw bin name xmmx86.sys file xmmx86.obj
 
 echo "built xmmx86.sys ($(wc -c < xmmx86.sys) bytes)  high=auto${EMS:+  EMS=on}"
@@ -236,3 +311,4 @@ rm -f *.t0.obj *.t1.obj *.t2.obj eng_t0a.bin eng_t0b.bin eng_t1a.bin eng_t1b.bin
 rm -f *.t1x.obj *.t2x.obj eng_t1xa.bin eng_t1xb.bin eng_t2xa.bin eng_t2xb.bin
 rm -f *.ems.obj eng_emsa.bin eng_emsb.bin
 rm -f *.cache.obj eng_cachea.bin eng_cacheb.bin
+rm -f *.chip.obj eng_chipa.bin eng_chipb.bin

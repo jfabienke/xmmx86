@@ -25,8 +25,8 @@ boardmap.obj : boardmap.c board.h rampage.h
 	$(CC) $(CFLAGS) -fo=boardmap.obj boardmap.c
 
 # ---- XMMx86 (XMS for 286) engine + on-86Box validation harness ----
-xmscheck.exe : xmscheck.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj xms_umb_uma.obj ext_mem.obj xms_loadall.obj loadall.obj ckcpu.obj ckhigh.obj gxfer.obj unreal.obj dma_alloc.obj mm_provider.obj mm_adapt_chipset.obj ck286.obj ck_io.obj umamap.obj uma_io.obj
-	$(LINK) name xmscheck.exe system dos op quiet file xmscheck.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,xms_umb_uma.obj,ext_mem.obj,xms_loadall.obj,loadall.obj,ckcpu.obj,ckhigh.obj,gxfer.obj,unreal.obj,dma_alloc.obj,mm_provider.obj,mm_adapt_chipset.obj,ck286.obj,ck_io.obj,umamap.obj,uma_io.obj
+xmscheck.exe : xmscheck.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj xms_umb_uma.obj ext_mem.obj xms_loadall.obj loadall.obj ckcpu.obj ckhigh.obj gxfer.obj unreal.obj dma_alloc.obj mm_provider.obj mm_adapt_chipset.obj ck286.obj ck_shadow.obj ck_io.obj umamap.obj uma_io.obj
+	$(LINK) name xmscheck.exe system dos op quiet file xmscheck.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,xms_umb_uma.obj,ext_mem.obj,xms_loadall.obj,loadall.obj,ckcpu.obj,ckhigh.obj,gxfer.obj,unreal.obj,dma_alloc.obj,mm_provider.obj,mm_adapt_chipset.obj,ck286.obj,ck_shadow.obj,ck_io.obj,umamap.obj,uma_io.obj
 
 xmscheck.obj : xmscheck.c xms.h xms_loadall.h ext_mem.h
 	$(CC) $(CFLAGS) -fo=xmscheck.obj xmscheck.c
@@ -58,14 +58,14 @@ ckhigh.obj : ckhigh.asm
 mmtsr.com : mmtsr.asm
 	$(AS) -f bin mmtsr.asm -o mmtsr.com
 
-umafill.exe : umafill.obj umamap.obj uma_io.obj mm_provider.obj mm_adapt_chipset.obj ck286.obj ck_io.obj
-	$(LINK) name umafill.exe system dos file umafill.obj file umamap.obj file uma_io.obj file mm_provider.obj file mm_adapt_chipset.obj file ck286.obj file ck_io.obj
+umafill.exe : umafill.obj umamap.obj uma_io.obj mm_provider.obj mm_adapt_chipset.obj ck286.obj ck_shadow.obj ck_io.obj
+	$(LINK) name umafill.exe system dos file umafill.obj file umamap.obj file uma_io.obj file mm_provider.obj file mm_adapt_chipset.obj file ck286.obj file ck_shadow.obj file ck_io.obj
 
 umafill.obj : umafill.c umamap.h mm_provider.h
 	$(CC) $(CFLAGS) -fo=umafill.obj umafill.c
 
-shadtest.exe : shadtest.obj umamap.obj uma_io.obj mm_provider.obj mm_adapt_chipset.obj ck286.obj ck_io.obj
-	$(LINK) name shadtest.exe system dos file shadtest.obj file umamap.obj file uma_io.obj file mm_provider.obj file mm_adapt_chipset.obj file ck286.obj file ck_io.obj
+shadtest.exe : shadtest.obj umamap.obj uma_io.obj mm_provider.obj mm_adapt_chipset.obj ck286.obj ck_shadow.obj ck_io.obj
+	$(LINK) name shadtest.exe system dos file shadtest.obj file umamap.obj file uma_io.obj file mm_provider.obj file mm_adapt_chipset.obj file ck286.obj file ck_shadow.obj file ck_io.obj
 
 shadtest.obj : shadtest.c umamap.h mm_provider.h
 	$(CC) $(CFLAGS) -fo=shadtest.obj shadtest.c
@@ -103,8 +103,8 @@ build/board_frags.h : frag/out1.asm frag/out1c.asm frag/king3.asm frag/ast4.asm 
 board.obj : board.c board.h rampage.h build/board_frags.h
 	$(CC) $(CFLAGS) -fo=board.obj board.c
 
-ckdetect.exe : ckdetect.obj ck286.obj ck_io.obj
-	$(LINK) name ckdetect.exe system dos file ckdetect.obj file ck286.obj file ck_io.obj
+ckdetect.exe : ckdetect.obj ck286.obj ck_shadow.obj ck_io.obj
+	$(LINK) name ckdetect.exe system dos file ckdetect.obj file ck286.obj file ck_shadow.obj file ck_io.obj
 
 ckdetect.obj : ckdetect.c ck_hal.h
 	$(CC) $(CFLAGS) -fo=ckdetect.obj ckdetect.c
@@ -112,11 +112,14 @@ ckdetect.obj : ckdetect.c ck_hal.h
 ck286.obj : ck286.c ck_hal.h
 	$(CC) $(CFLAGS) -fo=ck286.obj ck286.c
 
+ck_shadow.obj : ck_shadow.c ck_hal.h
+	$(CC) $(CFLAGS) -fo=ck_shadow.obj ck_shadow.c
+
 ck_io.obj : ck_io.c ck_hal.h
 	$(CC) $(CFLAGS) -fo=ck_io.obj ck_io.c
 
-mmprobe.exe : mmprobe.obj mm_adapt_chipset.obj mm_provider.obj ck286.obj ck_io.obj
-	$(LINK) name mmprobe.exe system dos file mmprobe.obj file mm_adapt_chipset.obj file mm_provider.obj file ck286.obj file ck_io.obj
+mmprobe.exe : mmprobe.obj mm_adapt_chipset.obj mm_provider.obj ck286.obj ck_shadow.obj ck_io.obj
+	$(LINK) name mmprobe.exe system dos file mmprobe.obj file mm_adapt_chipset.obj file mm_provider.obj file ck286.obj file ck_shadow.obj file ck_io.obj
 
 mmprobe.obj : mmprobe.c mm_provider.h
 	$(CC) $(CFLAGS) -fo=mmprobe.obj mmprobe.c

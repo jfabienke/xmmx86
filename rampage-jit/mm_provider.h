@@ -175,6 +175,7 @@ int mm_extended(mm_provider_t *out, const char *name,
 int            mm_register(mm_provider_t *p);          /* after a successful probe()  */
 int            mm_provider_count(void);
 mm_provider_t *mm_provider_at(int idx);
+void           mm_reset(void);                        /* clear the registry (re-init/tests) */
 
 /* First registered provider whose caps include all of `need` AND that can
  * serve `seg` (region_get reports it). NULL if none. */

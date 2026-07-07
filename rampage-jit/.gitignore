@@ -9,3 +9,6 @@ bench_host
 *.lst
 *.com
 build/
+flopdma.exe
+loadtest.exe
+movtest.exe
