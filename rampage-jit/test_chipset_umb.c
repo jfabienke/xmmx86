@@ -92,11 +92,18 @@ int main(void)
     chk("  base reg 0x0D = 8192/64 = 128 (>1 MB, seg path can't express)", cksim_get_reg(0x0D) == 128);
     chk("  size reg 0x0E = 256/64 = 4", cksim_get_reg(0x0E) == 4);
 
-    /* a chipset with no NC control (SCAT, nc_count=0) -> best-effort no-op, returns 0 */
-    printf("\n[SCAT has no NC control: DMA-NC no-op]\n");
+    /* SCAT now also has NC (boundary reg 0x1C, 64 KB units): the general blob path
+     * detects it and programs the boundary = base (15 MB here -> 0x1C = 240). */
+    printf("\n[SCAT DMA non-cacheable: boundary @0x1C]\n");
     cksim_reset();
     cksim_set_reg(0x40, 0x01); cksim_set_reg(0x48, 0xC0); cksim_set_reg(0x4D, 0x06);
-    chk("SCAT DMA-NC -> 0 (no nc_count)", chipset_umb_dma_noncacheable(8192UL, 256UL) == 0);
+    chk("SCAT DMA-NC -> 1 (boundary marked)", chipset_umb_dma_noncacheable(15360UL, 64UL) == 1);
+    chk("  boundary reg 0x1C = 15360/64 = 240", cksim_get_reg(0x1C) == 240);
+
+    /* a machine with NO recognised chipset -> best-effort no-op, returns 0 */
+    printf("\n[no NC-capable chipset: DMA-NC no-op]\n");
+    cksim_reset();                            /* empty bus -> ck286_detect == 0 */
+    chk("no chipset -> DMA-NC returns 0", chipset_umb_dma_noncacheable(15360UL, 64UL) == 0);
 
     /* --- SCAT with too little DRAM (0x4D nibble < 4): shadow can't be R/W, so
      * scat_shadow_set refuses and NO blocks are provisioned (matches scat.c: the

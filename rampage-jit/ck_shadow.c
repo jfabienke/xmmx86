@@ -693,11 +693,46 @@ static int c03_shadow_set(int r, int m)
 }
 static int c03_shadow_get(int r) { return generic_shadow_get(&d_c03, r); }
 
+/*--- Forex FRX36C300 non-cacheable BOUNDARY (reg 0x15, 1 MB units): everything
+ * ABOVE the boundary is non-cacheable. Same boundary model as SCAT but Forex
+ * counts in 1 MB units (cache-kit NCCONFIG.C config_nc_boundary). Base must be
+ * 1 MB aligned -- so this engages only when the XDMABUF reserve happens to be
+ * 1 MB-aligned; otherwise it no-ops (best-effort). INFERRED + real-iron-gated.
+ * ops-level only (auto-reserve NC is SCAMP-specific in dma_nc.c). */
+#define FOREX_NC_BOUNDARY  0x15
+static int forex_nc_write(int idx, unsigned long base_kb, unsigned long size_kb)
+{
+    unsigned long units = base_kb >> 10;           /* 1 MB units (/1024 KB) */
+    (void) size_kb;
+    if (idx != 0) return HAL_ERR_PARAM;
+    if (base_kb & 1023UL) return HAL_ERR_PARAM;    /* 1 MB aligned */
+    if (units == 0UL || units > 255UL) return HAL_ERR_PARAM;
+    reg_write_2223(FOREX_NC_BOUNDARY, (int) units);
+    return HAL_OK;
+}
+static int forex_nc_clear(int idx)
+{
+    if (idx != 0) return HAL_ERR_PARAM;
+    reg_write_2223(FOREX_NC_BOUNDARY, 0xFF);       /* boundary at max -> NC off */
+    return HAL_OK;
+}
+static int forex_nc_read(int idx, nc_region_t *r)
+{
+    int v;
+    if (idx != 0 || r == 0) return HAL_ERR_PARAM;
+    v = reg_read_2223(FOREX_NC_BOUNDARY);
+    if (v < 0) return HAL_ERR_UNSUP;
+    r->base_kb = (unsigned long) (v & 0xFF) << 10;
+    r->size_kb = 0UL;
+    r->active  = (unsigned char) ((v & 0xFF) != 0xFF && (v & 0xFF) != 0);
+    return HAL_OK;
+}
+
 const chipset_ops_t ops_forex_frx36c300 = {
     "Forex FRX36C300", "Forex", "B", 50,
     c03_probe,
     shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
-    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
+    1, 0, 255UL * 1024, forex_nc_read, forex_nc_write, forex_nc_clear,  /* boundary NC @0x15; gran=0: 1 MB doesn't fit the KB byte, forex_nc_write enforces 1 MB align */
     16, c03_shadow_get, c03_shadow_set,
     generic_port92_a20_get, generic_port92_a20_set,
     32, 0x00, reg_read_2223, reg_write_2223,
