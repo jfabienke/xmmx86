@@ -356,11 +356,49 @@ static int scat_shadow_get(int region)
     return (wp & (1 << wp_bit)) ? SHADOW_RO : SHADOW_RW;
 }
 
+/*--- SCAT non-cacheable BOUNDARY (reg 0x1C, 64 KB units): everything ABOVE the
+ * boundary is non-cacheable (a boundary model, not a base+size window like SCAMP).
+ * Lifted from cache-kit NCCONFIG.C config_nc_boundary. The XDMABUF reserve sits at
+ * the TOP of RAM, so boundary = its base marks exactly the buffer (and nothing
+ * below it) NC. size_kb is unused (the region is open-ended above the boundary).
+ * Base must be 64 KB aligned (cache-kit's constraint). INFERRED from cache-kit +
+ * not software-verifiable -> host-golden + real-iron-gated, best-effort. Note: the
+ * XDMABUF auto-reserve marks NC via the SCAMP-only resident dma_nc.c path, so this
+ * ops-level SCAT NC lights up MM_CAP_NONCACHE / chip_nc_set but is not yet auto-
+ * engaged at reserve time (would need SCAT detection resident). */
+#define SCAT_NC_BOUNDARY  0x1C
+static int scat_nc_write(int idx, unsigned long base_kb, unsigned long size_kb)
+{
+    unsigned long units = base_kb >> 6;            /* 64 KB units */
+    (void) size_kb;                                /* boundary model: NC above base */
+    if (idx != 0) return HAL_ERR_PARAM;
+    if (base_kb & 63UL) return HAL_ERR_PARAM;      /* 64 KB aligned */
+    if (units == 0UL || units > 255UL) return HAL_ERR_PARAM;
+    legacy_write_default(SCAT_NC_BOUNDARY, (unsigned char) units);
+    return HAL_OK;
+}
+static int scat_nc_clear(int idx)
+{
+    if (idx != 0) return HAL_ERR_PARAM;
+    legacy_write_default(SCAT_NC_BOUNDARY, 0xFF);  /* boundary at max -> nothing above -> NC off */
+    return HAL_OK;
+}
+static int scat_nc_read(int idx, nc_region_t *r)
+{
+    unsigned long units;
+    if (idx != 0 || r == 0) return HAL_ERR_PARAM;
+    units = (unsigned long) legacy_read_default(SCAT_NC_BOUNDARY);
+    r->base_kb = units << 6;
+    r->size_kb = 0UL;                              /* open-ended above the boundary */
+    r->active  = (unsigned char) (units != 0xFF && units != 0UL);
+    return HAL_OK;
+}
+
 const chipset_ops_t ops_ct_scat = {
     "C&T 82C235 (SCAT)", "C&T", "C", 55,
     ct_scat_probe,
     ct_cache_get, ct_cache_set, generic_invd_flush, 0,
-    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
+    1, 64, 255UL * 64, scat_nc_read, scat_nc_write, scat_nc_clear,  /* boundary NC @0x1C */
     SCAT_SHADOW_REGIONS, scat_shadow_get, scat_shadow_set,  /* real shadow/UMB! */
     generic_port92_a20_get, generic_port92_a20_set,         /* SCAT: fast A20 via port 92 */
     32, 0x00, legacy_reg_read, legacy_reg_write,

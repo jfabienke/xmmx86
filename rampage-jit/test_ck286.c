@@ -110,6 +110,21 @@ int main(void)
     chk("shadow_get(8) == SHADOW_RW", cs->shadow_get(8) == SHADOW_RW);
     chk("shadow_set(16) out of range -> PARAM", cs->shadow_set(16, SHADOW_RW) == HAL_ERR_PARAM);
     chk("SCAT reports 16 shadow regions", cs->shadow_regions == 16);
+
+    /* NC boundary (reg 0x1C, 64 KB units; everything above the boundary is NC) */
+    chk("SCAT advertises 1 NC region", cs->nc_count == 1);
+    chk("SCAT NC granularity 64 KB", cs->nc_granularity == 64);
+    chk("nc_write(0, 15 MB boundary) OK", cs->nc_write(0, 15360UL, 0UL) == HAL_OK);
+    chk("  boundary reg 0x1C = 15360/64 = 240", cksim_get_reg(0x1C) == 240);
+    {
+        nc_region_t nr;
+        chk("nc_read boundary = 15360 KB, active",
+            cs->nc_read(0, &nr) == HAL_OK && nr.base_kb == 15360UL && nr.active);
+    }
+    chk("nc_write rejects non-64K base", cs->nc_write(0, 15360UL + 32UL, 0UL) == HAL_ERR_PARAM);
+    chk("nc_clear -> 0x1C = 0xFF (NC off)",
+        cs->nc_clear(0) == HAL_OK && cksim_get_reg(0x1C) == 0xFF);
+
     /* DRAM gate: 0x4D low nibble < 4 -> shadow not R/W-backable -> refuse enable
      * (but DISABLED/revert still allowed). PROVEN on deskmaster286 (0x4D=0x06 @4MB
      * gave R/W; a low-DRAM 0x4D=0x02 gives no writable shadow). */
@@ -389,6 +404,12 @@ int main(void)
     cs->shadow_set(12, SHADOW_RW);
     chk("region12 (F) -> 0x0B bit6 (64K)", (cksim_get_reg(0x0B) & 0x40) != 0);
     chk("shadow_get(0)==RW", cs->shadow_get(0) == SHADOW_RW);
+    /* NC boundary (reg 0x15, 1 MB units) */
+    chk("Forex advertises 1 NC region", cs->nc_count == 1);
+    chk("nc_write(0, 15 MB) -> 0x15 = 15",
+        cs->nc_write(0, 15360UL, 0UL) == HAL_OK && cksim_get_reg(0x15) == 15);
+    chk("nc_write rejects non-1MB base", cs->nc_write(0, 15360UL + 64UL, 0UL) == HAL_ERR_PARAM);
+    chk("nc_clear -> 0x15 = 0xFF", cs->nc_clear(0) == HAL_OK && cksim_get_reg(0x15) == 0xFF);
 
     printf("\n[Zymos e88C311 /C=11]\n");
     cksim_reset();
