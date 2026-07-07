@@ -204,6 +204,17 @@ int main(void)
     check_emits("Plus8: emits high-offset(W2,P2)", &board_above_board_plus8, 2u, 2u);
 
     /*------------------------------------------------------------------*
+     * BocaRAM/AT: 16-bit AT sibling of BocaRAM/XT, same high-offset model
+     *------------------------------------------------------------------*/
+    ems_board_install(&board_boca_ramat, 0xD000u, 128u);
+    ems_init();
+    check("BocaAT: total 128 pages",
+          ems_page_count(&total, &avail) == EMS_OK && total == 128u);
+    check("BocaAT: alloc 4 -> handle 1", ems_alloc(4u, &h) == EMS_OK && h == 1u);
+    check("BocaAT: map L2->W2 ok", ems_map_page(h, 2u, 2u) == EMS_OK);
+    check_emits("BocaAT: emits high-offset(W2,P2)", &board_boca_ramat, 2u, 2u);
+
+    /*------------------------------------------------------------------*
      * no board bound -> backend reports hardware error
      *------------------------------------------------------------------*/
     ems_board_install(0, 0u, 0u);
@@ -220,6 +231,7 @@ int main(void)
     check_fastpath("fast: ems5150 high-offset(W0,P0) == emitter",  &board_ems5150t,       0u, 0u);
     check_fastpath("fast: ems5150 high-offset(W3,P127) == emitter",&board_ems5150t,       3u, 127u);
     check_fastpath("fast: plus8 high-offset(W2,P2) == emitter",    &board_above_board_plus8, 2u, 2u);
+    check_fastpath("fast: bocaat high-offset(W2,P2) == emitter",   &board_boca_ramat,     2u, 2u);
     check_fastpath("fast: AST declines (needs full emitter)",      &board_ast_rampage286, 0u, 0u);
     /* out-of-range window/page -> decline (matches emitter returning 0) */
     check_fastpath("fast: lotech W4 out-of-range declines",        &board_lotech_2mb,     4u, 0u);

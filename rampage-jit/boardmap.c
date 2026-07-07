@@ -154,6 +154,7 @@ int main(int argc, char **argv)
     else if (!strcmp(which, "ctneat"))     bd = &board_ct_neat;
     else if (!strcmp(which, "rampagext"))  bd = &board_ast_rampagext;
     else if (!strcmp(which, "bocaxt"))     bd = &board_boca_ramxt;
+    else if (!strcmp(which, "bocaat"))     bd = &board_boca_ramat;
     else if (!strcmp(which, "headland"))   bd = &board_headland_ht18;
     else                                   bd = &board_lotech_2mb;
 

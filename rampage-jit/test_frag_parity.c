@@ -107,6 +107,10 @@ int main(void)
     gold_unmap("rampagext unmap golden",    &board_ast_rampagext,    g_rampagext_unmap,   sizeof g_rampagext_unmap);
     gold_map  ("bocaxt map golden",         &board_boca_ramxt,       g_bocaxt_map,        sizeof g_bocaxt_map);
     gold_unmap("bocaxt unmap golden",       &board_boca_ramxt,       g_bocaxt_unmap,      sizeof g_bocaxt_unmap);
+    /* BocaRAM/AT: 16-bit sibling, same 0x268/D000 high-offset model -> identical map
+     * bytes to the XT (bus_width is not an emitter input; cf. Plus8 sharing Plus). */
+    gold_map  ("bocaat map golden",         &board_boca_ramat,       g_bocaxt_map,        sizeof g_bocaxt_map);
+    gold_unmap("bocaat unmap golden",       &board_boca_ramat,       g_bocaxt_unmap,      sizeof g_bocaxt_unmap);
     gold_map  ("headland map golden",       &board_headland_ht18,    g_headland_map,      sizeof g_headland_map);
     gold_unmap("headland unmap golden",     &board_headland_ht18,    g_headland_unmap,    sizeof g_headland_unmap);
 

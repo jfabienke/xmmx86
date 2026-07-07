@@ -221,6 +221,32 @@ const board_descriptor_t board_boca_ramxt = {
     BUS8               /* slot_compat: native 8-bit                          */
 };
 
+/* BocaRAM/AT -- 86Box's `brat` card (isamem.c ISAMEM_BRAT_CARD, DEV_BRANCH). The
+ * 16-bit AT sibling of BocaRAM/XT: isamem.c routes BRAT through the SAME init/map
+ * case as the Intel AboveBoard (@isamem:591), so the page-mapping model is identical
+ * high-offset (base+(W<<14), value = page|0x80, bit7 clear disables, register reads
+ * back) -- ONLY the bus width differs. This is exactly the Above Board Plus / Plus8
+ * relationship (same goldens, bus_width the sole delta), so BRAT reuses BocaRAM/XT's
+ * map bytes verbatim. Same config space as the XT: ports {208,218,258,268} (default
+ * 0x268), frame D000 (default) / E000, but width defaults selectable 8/16 and the
+ * card is a 16-bit AT board. Electrically indistinguishable from BocaRAM/XT by port
+ * probe -- auto-detect yields the 8-bit XT (listed first, as Plus8 precedes Plus);
+ * BRAT is the explicitly-selected 16-bit variant for a 286. See docs/re/boca-ramat.md. */
+const board_descriptor_t board_boca_ramat = {
+    "BocaRAM/AT", EMIT_HIGH_OFFSET,
+    0x0268,            /* io_base (default; {208,218,258,268})               */
+    0xD000,            /* frame_seg (config default D000; E000 also offered)  */
+    4,                 /* window_count (64KB frame)                          */
+    127,               /* max_page (7-bit high-offset page)                   */
+    0,                 /* page_bias                                          */
+    0x80,              /* attr_byte = enable bit OR'd into page              */
+    0x00,              /* unmap_value (bit7 clear disables)                  */
+    COMMIT_NONE, 0,
+    1,                 /* readable (page reg returns page|enable)            */
+    16,                /* bus_width: 16-bit AT card (the only delta vs XT)    */
+    BUS16_FALLBACK     /* slot_compat: 16-bit card, 8-bit fallback           */
+};
+
 /* Kingston KTM-16AT ("ATaboard!"): 16-bit ISA/AT RAM board for 286/386SX, up to
  * 16 MB across two banks of 30-pin parity SIMMs, with a CHIPS & Technologies
  * P82C631 EMS/memory controller giving HARDWARE LIM EMS 4.0 (the 82C631 does the
