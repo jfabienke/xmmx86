@@ -121,9 +121,9 @@ if [ -n "$DMANIC" ]; then
   [ -n "$CACHE" ] && { echo "ERROR: DMANIC=1 and CACHE=1 are not composable in one build"; exit 1; }
   echo "== DMANIC: XDMABUF reservation + dma_selftest into the resident =="
   DNDEF="-dDMA_NIC${RESVKB:+ -dDMA_NIC_RESERVE_KB=$RESVKB}"
-  DNSRC=" dma_alloc xmem dma_selftest"
-  DNOBJ1=",dma_alloc.t1.obj,xmem.t1.obj,dma_selftest.t1.obj"
-  DNOBJ2=",dma_alloc.t2.obj,xmem.t2.obj,dma_selftest.t2.obj"
+  DNSRC=" dma_alloc xmem dma_selftest dma_nc"
+  DNOBJ1=",dma_alloc.t1.obj,xmem.t1.obj,dma_selftest.t1.obj,dma_nc.t1.obj"
+  DNOBJ2=",dma_alloc.t2.obj,xmem.t2.obj,dma_selftest.t2.obj,dma_nc.t2.obj"
 fi
 
 echo "== tier 0 (8086): UMB-only =="

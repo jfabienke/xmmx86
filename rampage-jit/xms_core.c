@@ -392,9 +392,22 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
     if (kb > (unsigned long) DMA_NIC_RESERVE_KB) {
         unsigned long top_phys = (ext_mem_base_kb() + kb) * 1024UL;
         if (top_phys <= DMA_ISA_MAX_PHYS) {
-            unsigned long size = (unsigned long) DMA_NIC_RESERVE_KB * 1024UL;
-            dma_pool_init(top_phys - size, size);
-            kb -= (unsigned long) DMA_NIC_RESERVE_KB;   /* EMB pool gets the rest */
+            unsigned long size    = (unsigned long) DMA_NIC_RESERVE_KB * 1024UL;
+            unsigned long base_ph = top_phys - size;
+            /* Layer 2 of the hole guard (386+ only -- 286 xmem is LOADALL, which
+             * hangs on 86Box; there we trust Layer 1's size clamp): write/read-back
+             * confirm the span is real DRAM, not an open-bus hole the size oracle
+             * missed. Proven-not-DRAM -> skip the carve (the NIC falls back to
+             * conventional/bounce buffers); the pool below stays Layer-1-clamped. */
+            if (caps.cpu < GXFER_CPU_386_PLUS || dma_span_is_dram(base_ph, size)) {
+                dma_pool_init(base_ph, size);
+                /* Mark the reserve non-cacheable on a cached SCAMP so a bus-master
+                 * DMA buffer stays coherent (best-effort; 0/no-op elsewhere). The
+                 * general CHIP-blob NC path is gone by now -- init is lazy. */
+                dma_mark_noncacheable((ext_mem_base_kb() + kb) - DMA_NIC_RESERVE_KB,
+                                      (unsigned long) DMA_NIC_RESERVE_KB);
+                kb -= (unsigned long) DMA_NIC_RESERVE_KB;   /* EMB pool gets the rest */
+            }
         }
     }
 #endif

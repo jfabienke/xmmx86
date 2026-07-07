@@ -100,8 +100,15 @@ unsigned int chipset_umb_provision(unsigned int excl_seg, unsigned int excl_para
     return done;
 }
 
-/* INIT-time DMA-buffer coherency helper (the DMANIC=1 consumer): if the detected
- * motherboard chipset can mark memory non-cacheable (nc_count > 0 -- e.g. VLSI
+/* Driver-INIT-time DMA-buffer coherency helper via the FULL chipset_ops path
+ * (any nc_count>0 chipset, no duplication). NOTE: the XDMABUF auto-reserve does
+ * NOT call this -- it runs lazily at the first XMS call, after this INIT-only
+ * CHIP blob is reclaimed, so the auto-path uses the small resident SCAMP-specific
+ * dma_mark_noncacheable() in dma_nc.c instead. This remains the general entry for
+ * any driver-INIT-time caller (0 resident bytes; host-tested). See dma_nc.c.
+ *
+ * If the detected motherboard chipset can mark memory non-cacheable (nc_count > 0
+ * -- e.g. VLSI
  * SCAMP), mark [base_kb, base_kb+size_kb) non-cacheable so a cached late-286/386
  * keeps a bus-master DMA buffer (the XDMABUF reserve) coherent. base_kb may exceed
  * 1 MB -- the reason this is KB-addressed and lives here (registry-free, direct
