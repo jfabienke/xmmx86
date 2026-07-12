@@ -50,6 +50,20 @@ An **XDMABUF** allocator hands out DMA-reachable buffers in extended memory belo
 
 ---
 
+## CPU support — one binary, three tiers
+
+XMMx86 detects the CPU at INIT and installs the matching engine tier. There are no separate builds: the same `XMMX86.SYS` boots on an XT and on a Pentium, and each tier is a *superset* of the one below.
+
+| CPU | Tier | Resident | What it adds |
+|---|---|---|---|
+| **8088 / 8086** | 0 | 2,885 B | LIM EMS 4.0 JIT engine; chipset- and board-backed UMBs. (No XMS — these machines have no extended memory.) |
+| **80286** | 1 | 7,666 B | **+ XMS 3.0**: HMA, A20 (reference-counted), extended-memory blocks (alloc/lock/move/realloc); the `INT 15h/87h` mover with a **286 LOADALL** fast path, moving in ≤ 64 KB passes. |
+| **386 / 486 / Pentium+** | 2 | 7,878 B | **+ 386 unreal-mode ("big real") mover** — flat 32-bit addressing moves extended memory in a **single pass**, with no LOADALL and no BIOS round-trip; **+ PCI host-bridge shadow UMBs** (24 chipset families / 284 chips, via `INT 1Ah` or `0xCF8`); 32-bit chipset I/O paths; and DMA-span DRAM verification. |
+
+**On 386+ specifically**, that means the fastest extended-memory path (unreal-mode flat moves), the widest UMB coverage (chipset shadow RAM **plus** PCI host bridges — so 486/Pentium boards with Intel PAM / VIA / SiS / ALi bridges get upper memory with no `EMM386` and no V86 mode), and the DMA-safe buffer verification. XMMx86 remains a **real-mode** driver: it never puts the *system* into V86 mode the way `EMM386`/`QEMM` do (unreal-mode setup dips into protected mode only long enough to load a flat descriptor, then returns to real mode). It therefore doesn't take over the machine, and leaves the CPU free for a DOS extender or other client.
+
+---
+
 ## How it works
 
 The conventional EMS stack is three layers deep: application → `INT 67h` → vendor TSR → hardware. XMMx86 collapses it:
