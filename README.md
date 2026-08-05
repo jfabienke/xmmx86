@@ -13,6 +13,28 @@ Every hardware interface it speaks was **reverse-engineered from the original dr
 
 ---
 
+## Download
+
+Prebuilt binaries are on the [**latest release**](https://github.com/jfabienke/xmmx86/releases/latest). Each zip holds `XMMX86.SYS`, install notes, and the license; `SHA256SUMS.txt` covers every asset.
+
+| Download | `XMMX86.SYS` | Contains |
+|---|---|---|
+| [**`xmmx86-default.zip`**](https://github.com/jfabienke/xmmx86/releases/latest/download/xmmx86-v0.1.0-default.zip) | 31,644 B | **Start here.** XMS/HMA/A20 + chipset shadow-RAM UMBs (~20 families) |
+| [`xmmx86-full.zip`](https://github.com/jfabienke/xmmx86/releases/latest/download/xmmx86-v0.1.0-full.zip) | 56,382 B | Default + PCI host-bridge UMBs (24 families / 284 chips) + the LIM EMS 4.0 provider |
+| [`xmmx86-lean.zip`](https://github.com/jfabienke/xmmx86/releases/latest/download/xmmx86-v0.1.0-lean.zip) | 21,400 B | Reference resident, no chipset UMB provider — the reproducible-build gate |
+
+The `.SYS` sizes differ but **the resident footprint does not** — every capability above ships as an INIT-time blob DOS reclaims after install, so resident cost is set by CPU tier alone (`2885 / 7666 / 7878` bytes for 8088 / 286 / 386+).
+
+Install it as the **first** memory driver in `CONFIG.SYS`, ahead of anything that wants XMS or EMS — and don't load `HIMEM.SYS`, `EMM386`, `QEMM`, or a vendor EMS TSR alongside it:
+
+```
+DEVICE=C:\XMMX86.SYS
+```
+
+`DMANIC=1` (XDMABUF DMA-safe reservation) and `CACHE=1` (slow-RAM-board caching) are opt-in and mutually exclusive, so they ship in no prebuilt asset — [build from source](#build) for those.
+
+---
+
 ## Features
 
 ### Extended memory — XMS 3.0 / HMA / A20
@@ -103,6 +125,8 @@ More detail: [`docs/XMMX86_DESIGN.md`](rampage-jit/docs/XMMX86_DESIGN.md), [`doc
 ---
 
 ## Build
+
+Prebuilt binaries are under [Download](#download); build from source to change a knob, or to reproduce the lean resident byte-for-byte.
 
 The driver builds with **Open Watcom C** (16-bit real mode) and **NASM**; the verification harness also builds on a host C compiler (clang/gcc).
 
