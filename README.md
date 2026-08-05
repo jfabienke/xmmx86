@@ -108,15 +108,15 @@ BASE|0x4001 <- 1                   ; commit / enable
                  application / DOS
                         │
      XMS  ┌─────────────┼─────────────┐  EMS
-   (HMA,  │        UMB provider        │  (LIM 4.0)
-   A20,   │  chipset ⇆ PCI ⇆ board     │
+   (HMA,  │        UMB provider       │  (LIM 4.0)
+   A20,   │  chipset ⇆ PCI ⇆ board    │
    EMB)   └─────────────┼─────────────┘
                         │
               bd_synthesize_map()  ──►  JIT emitters
                         │                   │  branchless real-mode OUTs
                         ▼                   ▼
           ┌───────────────────────────────────────┐
-          │  ISA / chipset / PCI register writes   │
+          │  ISA / chipset / PCI register writes  │
           └───────────────────────────────────────┘
 ```
 
