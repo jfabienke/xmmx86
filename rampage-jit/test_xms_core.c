@@ -168,6 +168,43 @@ int main(void)
     r = call(XMS_FN_QUERY_FREE, 0, 0);
     check("DMA_NIC: 384 - 64 HMA - 128 XDMABUF == 192 KB XMS free", r.ax == 192u && r.dx == 192u);
     check("DMA_NIC: XDMABUF pool reserved (128 KB)", dma_pool_free() == 128UL * 1024UL);
+
+    printf("\n[DMA_NIC Layer-2A 15-16 MB aperture guard (N4)]\n");
+    /* 386+ ceiling just above 16 MiB (16,385 KiB) with unverified 15-16 MiB aperture */
+    cksim_reset();
+    ext_sim_set_kb(15361UL);                /* 1024..16385 KB */
+    gxfer_test_force_cpu(GXFER_CPU_386_PLUS);
+    xms_driver_init(0u, 8u);
+    r = call(XMS_FN_QUERY_FREE, 0, 0);
+    check("DMA_NIC N4: 386+ 16385 KB ceiling clamps below 15 MB (14272 KB)", r.ax == 14272u && r.dx == 14272u);
+    check("DMA_NIC N4: no unverified XDMABUF carved", dma_pool_free() == 0UL);
+
+    /* 386+ 32 MiB CMOS fallback with unverified 15-16 MiB aperture */
+    cksim_reset();
+    ext_sim_set_kb(31744UL);                /* 1024..32768 KB */
+    gxfer_test_force_cpu(GXFER_CPU_386_PLUS);
+    xms_driver_init(0u, 8u);
+    r = call(XMS_FN_QUERY_FREE, 0, 0);
+    check("DMA_NIC N4: 386+ 32 MB ceiling clamps below 15 MB (14272 KB)", r.ax == 14272u && r.dx == 14272u);
+    check("DMA_NIC N4: no unverified XDMABUF carved (32 MB)", dma_pool_free() == 0UL);
+
+    /* 286 16 MiB with unverified 15-16 MiB aperture */
+    cksim_reset();
+    ext_sim_set_kb(15360UL);                /* 1024..16384 KB */
+    gxfer_test_force_cpu(GXFER_CPU_286);
+    xms_driver_init(0u, 8u);
+    r = call(XMS_FN_QUERY_FREE, 0, 0);
+    check("DMA_NIC N4: 286 16 MB unverified aperture clamps below 15 MB (14272 KB)", r.ax == 14272u && r.dx == 14272u);
+    check("DMA_NIC N4: 286 no unverified XDMABUF carved", dma_pool_free() == 0UL);
+
+    /* 286 verified DRAM inside 1.5 MB model still carves XDMABUF */
+    cksim_reset();
+    ext_sim_set_kb(384UL);
+    gxfer_test_force_cpu(GXFER_CPU_286);
+    xms_driver_init(0u, 8u);
+    r = call(XMS_FN_QUERY_FREE, 0, 0);
+    check("DMA_NIC N4: 286 verified DRAM carves 128 KB XDMABUF (192 KB free)", r.ax == 192u && r.dx == 192u);
+    check("DMA_NIC N4: 286 XDMABUF pool reserved (128 KB)", dma_pool_free() == 128UL * 1024UL);
 #endif
 
     printf("\n--------------------------------------------\n");

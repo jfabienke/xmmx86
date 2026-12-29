@@ -428,87 +428,133 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
 
 #if defined(__WATCOMC__)
     /* Prove the CPU-native fast mover non-destructively at the TOP of our
-     * verified, hole-clamped, VDISK-excluded extended pool (CR1/N4). Propagate
-     * any A20 restore failure cleanly out of xms_driver_init() (HR3)! */
+     * verified, hole-clamped, VDISK-excluded extended pool (CR1/N4). Under
+     * DMA_NIC, keep the initial scratch below 15 MB whenever the pool spans
+     * into >= 15 MB so we never touch an unverified 15-16 MB aperture first.
+     * Propagate any A20 restore failure cleanly out of xms_driver_init() (HR3)! */
     if (kb > 0UL && !g_fast_tested) {
         unsigned char a20e = 0;
         int saved_a20 = 0;
-        uint32_t top_scratch = (uint32_t)((emb_base + kb) * 1024UL - 16UL);
-        if (!xms_a20_move_enter(&saved_a20, &a20e)) return 0;
+        unsigned long scratch_end_kb = emb_base + kb;
+#ifdef DMA_NIC
+        if (emb_base < 15360UL && scratch_end_kb > 15360UL)
+            scratch_end_kb = 15360UL;
+#endif
         {
-            int proved = g_xfer_self_test(top_scratch);
-            if (!xms_a20_move_leave(saved_a20, &a20e)) {
-                g_fast_tested = 0;
-                return 0;                       /* HR3: never succeed after A20 restore fail */
+            uint32_t top_scratch = (uint32_t)(scratch_end_kb * 1024UL - 16UL);
+            if (!xms_a20_move_enter(&saved_a20, &a20e)) return 0;
+            {
+                int proved = g_xfer_self_test(top_scratch);
+                if (!xms_a20_move_leave(saved_a20, &a20e)) {
+                    g_fast_tested = 0;
+                    return 0;                   /* HR3: never succeed after A20 restore fail */
+                }
+                if (proved) g_fast_tested = 1;
             }
-            if (proved) g_fast_tested = 1;
         }
     }
 #endif
 
 #ifdef DMA_NIC
-    if (kb > 0UL) {
+    dma_pool_init(0UL, 0UL);
+    dma_set_nc_active(0);
+
+    /* Layer 2A — 15-16 MB ISA memory-hole aperture guard (N4):
+     * Decoupled from DMA carving eligibility (top_phys <= 16 MB) and active on
+     * BOTH 286 and 386+. Any contiguous pool intersecting [15360, 16384) KB —
+     * including pools ending >16 MB (e.g. 16,385 KB or 32 MB CMOS fallback
+     * without E801), <=128 KB remnants crossing 16 MB, and 286 systems — must
+     * pass affirmative DRAM verification across the intersecting aperture or
+     * be clamped below 15 MB! */
+    if (kb > 0UL && emb_base < 16384UL &&
+        kb > ((15360UL > emb_base) ? (15360UL - emb_base) : 0UL)) {
+        unsigned long hole_lo = (emb_base > 15360UL) ? emb_base : 15360UL;
+        unsigned long hole_hi = (emb_base + kb < 16384UL) ? (emb_base + kb) : 16384UL;
+        unsigned long h_base  = hole_lo * 1024UL;
+        unsigned long h_size  = (hole_hi - hole_lo) * 1024UL;
+        int aperture_ok = 0;
+        int a20_ok      = 1;
+        unsigned char a20e = 0;
+        int saved_a20 = 0;
+
+        if (xms_a20_move_enter(&saved_a20, &a20e)) {
+#if defined(__WATCOMC__)
+            if (!g_fast_tested && emb_base < 15360UL) {
+                if (g_xfer_self_test((uint32_t)(15360UL * 1024UL - 16UL)))
+                    g_fast_tested = 1;
+            }
+            if (g_xfer_fast()) {
+                aperture_ok = dma_span_is_dram(h_base, h_size);
+            }
+#else
+            if (!g_xfer_fast())
+                g_xfer_self_test((uint32_t)(emb_base * 1024UL));
+            if (g_xfer_fast() &&
+                h_base <= gxfer_test_mem_size() &&
+                h_size <= gxfer_test_mem_size() - h_base) {
+                aperture_ok = dma_span_is_dram(h_base, h_size);
+            }
+#endif
+            a20_ok = xms_a20_move_leave(saved_a20, &a20e);
+        } else {
+            a20_ok = 0;
+        }
+        if (!aperture_ok) {
+            kb = (15360UL > emb_base) ? (15360UL - emb_base) : 0UL;
+        }
+        if (!a20_ok) return 0;                  /* HR3: propagate A20 restore failure */
+    }
+
+    /* Layer 2B — XDMABUF top-of-pool reserve (<= 16 MB ISA bus-master window):
+     * Active uniformly on BOTH 286 and 386+. Requires affirmative DRAM
+     * verification; on open bus OR failed mover proof, never carves XDMABUF
+     * and conservatively excludes the unverified top span from EMBs (N4). */
+    if (kb > (unsigned long) DMA_NIC_RESERVE_KB) {
         unsigned long top_phys = (emb_base + kb) * 1024UL;
-        int can_carve = (kb > (unsigned long) DMA_NIC_RESERVE_KB);
-        if (top_phys <= DMA_ISA_MAX_PHYS && (can_carve || emb_base + kb > 15360UL)) {
-            unsigned long probe_kb = can_carve ? (unsigned long) DMA_NIC_RESERVE_KB : kb;
-            unsigned long size     = probe_kb * 1024UL;
-            unsigned long base_ph  = top_phys - size;
-            int dram_ok   = 1;
+        if (top_phys <= DMA_ISA_MAX_PHYS) {
+            unsigned long size    = (unsigned long) DMA_NIC_RESERVE_KB * 1024UL;
+            unsigned long base_ph = top_phys - size;
+            int dram_ok   = 0;
             int probe_ran = 0;
             int a20_ok    = 1;
-            /* Layer 2 hole guard (386+ only): keep confirmed DRAM verdict
-             * independent of A20 restore status so bad spans stay excluded (N4).
-             * Also covers <=128 KB remnants extending into 15-16 MB! */
-            if (caps.cpu >= GXFER_CPU_386_PLUS) {
-                unsigned char a20e = 0;
-                int saved_a20 = 0;
-                dram_ok = 0;
-                if (xms_a20_move_enter(&saved_a20, &a20e)) {
+            unsigned char a20e = 0;
+            int saved_a20 = 0;
+
+            if (xms_a20_move_enter(&saved_a20, &a20e)) {
 #if defined(__WATCOMC__)
-                    if (!g_fast_tested) {
-                        if (g_xfer_self_test((uint32_t)(top_phys - 16UL)))
-                            g_fast_tested = 1;
-                    }
-                    if (g_xfer_fast()) {
-                        probe_ran = 1;
-                        dram_ok   = dma_span_is_dram(base_ph, size);
-                    }
-#else
-                    if (!g_xfer_fast())
-                        g_xfer_self_test((uint32_t)(emb_base * 1024UL));
-                    if (g_xfer_fast() &&
-                        base_ph <= gxfer_test_mem_size() &&
-                        size <= gxfer_test_mem_size() - base_ph) {
-                        probe_ran = 1;
-                        dram_ok   = dma_span_is_dram(base_ph, size);
-                    }
-#endif
-                    a20_ok = xms_a20_move_leave(saved_a20, &a20e);
-                } else {
-                    a20_ok = 0;
+                if (!g_fast_tested) {
+                    if (g_xfer_self_test((uint32_t)(top_phys - 16UL)))
+                        g_fast_tested = 1;
                 }
+                if (g_xfer_fast()) {
+                    probe_ran = 1;
+                    dram_ok   = dma_span_is_dram(base_ph, size);
+                }
+#else
+                if (!g_xfer_fast())
+                    g_xfer_self_test((uint32_t)(emb_base * 1024UL));
+                if (g_xfer_fast() &&
+                    base_ph <= gxfer_test_mem_size() &&
+                    size <= gxfer_test_mem_size() - base_ph) {
+                    probe_ran = 1;
+                    dram_ok   = dma_span_is_dram(base_ph, size);
+                }
+#endif
+                a20_ok = xms_a20_move_leave(saved_a20, &a20e);
+            } else {
+                a20_ok = 0;
             }
             if (!dram_ok) {
-                /* N4: if top-of-pool extends into the suspect 15-16 MB ISA
-                 * memory hole (15360..16384 KB) and DRAM was NOT verified
-                 * (either open-bus OR failed mover proof), clamp below 15 MB!
-                 * Below 15 MB, exclude the unverified probe span
-                 * (on host, skip only when top_phys > gxfer_test_mem_size()
-                 * for the 4 MB test_xms_core host model). */
-                if (emb_base + kb > 15360UL) {
-                    kb = (15360UL > emb_base) ? (15360UL - emb_base) : 0UL;
-                } else
 #if !defined(__WATCOMC__)
                 if (probe_ran || (base_ph <= gxfer_test_mem_size() &&
                                   size <= gxfer_test_mem_size() - base_ph))
 #endif
                 {
-                    kb = (kb > probe_kb) ? (kb - probe_kb) : 0UL;
+                    kb -= (unsigned long) DMA_NIC_RESERVE_KB;
                 }
             }
             if (!a20_ok) return 0;              /* HR3: propagate A20 restore failure */
-            if (dram_ok && can_carve) {
+            if (dram_ok) {
                 unsigned int nc_ok;
                 dma_pool_init(base_ph, size);
                 nc_ok = dma_mark_noncacheable((emb_base + kb) - DMA_NIC_RESERVE_KB,
