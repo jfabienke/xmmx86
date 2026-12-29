@@ -26,9 +26,14 @@ static unsigned int emb_irq_save_cli(void);
 #pragma aux emb_irq_save_cli = "pushf" "pop ax" "cli" value [ax];
 static void emb_irq_restore(unsigned int f);
 #pragma aux emb_irq_restore = "push ax" "popf" parm [ax];
+#define EMB_LOCK_DECL unsigned int emb_flags
+#define EMB_LOCK()    (emb_flags = emb_irq_save_cli())
+#define EMB_UNLOCK()  emb_irq_restore(emb_flags)
+#else
+#define EMB_LOCK_DECL int emb_flags_unused
+#define EMB_LOCK()    do { (void)emb_flags_unused; } while (0)
+#define EMB_UNLOCK()  do { (void)0; } while (0)
 #endif
-#define EMB_LOCK(f)   do { (void)0; } while (0)
-#define EMB_UNLOCK(f) do { (void)0; } while (0)
 #if !defined(__WATCOMC__) || defined(XMM_CACHE)
 #include "board.h"            /* board_descriptor_t: the resident board bookkeeping (Phase 4) */
 #endif
@@ -42,6 +47,7 @@ static void emb_irq_restore(unsigned int f);
 typedef struct {
     unsigned char used;
     unsigned char lock;
+    unsigned char busy;                /* active Move pin count (CR4 IRQ safety)     */
     unsigned long base_kb;             /* linear KB; 0 (poison) when on_board       */
     unsigned long size_kb;             /* byte size in KB (a multiple of 16 on board)*/
 #if !defined(__WATCOMC__) || defined(XMM_CACHE)   /* XMS-from-EMS-board (Phase 4): host + */
@@ -518,7 +524,8 @@ int xms_emb_query_free(unsigned long *largest_kb, unsigned long *total_kb)
 {
     int i;
     unsigned long largest = 0, total = 0;
-    EMB_LOCK(flags);
+    EMB_LOCK_DECL;
+    EMB_LOCK();
     for (i = 0; i < g_freen; i++) {
         total += g_free[i].size_kb;
         if (g_free[i].size_kb > largest) largest = g_free[i].size_kb;
@@ -527,7 +534,7 @@ int xms_emb_query_free(unsigned long *largest_kb, unsigned long *total_kb)
     total += board_free_total_kb();                 /* bank-switched board capacity */
     if (board_free_largest_kb() > largest) largest = board_free_largest_kb();
 #endif
-    EMB_UNLOCK(flags);
+    EMB_UNLOCK();
     if (largest_kb) *largest_kb = largest;
     if (total_kb)   *total_kb   = total;
     return 1;
@@ -537,19 +544,20 @@ int xms_emb_alloc(unsigned long size_kb, unsigned int *handle, unsigned char *er
 {
     unsigned int i;
     unsigned long base;
-    EMB_LOCK(flags);
+    EMB_LOCK_DECL;
+    EMB_LOCK();
     for (i = 0; i < g_nh; i++) if (!g_h[i].used) break;
     if (i == g_nh) {
-        EMB_UNLOCK(flags);
+        EMB_UNLOCK();
         if (err) *err = XMS_ERR_NO_HANDLES; return 0;   /* 0xA1 */
     }
 
     if (size_kb == 0) {
-        g_h[i].used = 1; g_h[i].lock = 0; g_h[i].base_kb = 0; g_h[i].size_kb = 0;
+        g_h[i].used = 1; g_h[i].lock = 0; g_h[i].busy = 0; g_h[i].base_kb = 0; g_h[i].size_kb = 0;
 #if !defined(__WATCOMC__) || defined(XMM_CACHE)
         g_h[i].on_board = 0;
 #endif
-        EMB_UNLOCK(flags);
+        EMB_UNLOCK();
         if (handle) *handle = i + 1;
         if (err) *err = 0;
         return 1;
@@ -558,18 +566,18 @@ int xms_emb_alloc(unsigned long size_kb, unsigned int *handle, unsigned char *er
     if (base == EMB_NONE) {
 #if !defined(__WATCOMC__) || defined(XMM_CACHE)   /* Phase 4 inc 3: fast-first spill */
         if (g_bfreen > 0) {
-            EMB_UNLOCK(flags);
+            EMB_UNLOCK();
             return xms_emb_alloc_board(size_kb, handle, err);
         }
 #endif
-        EMB_UNLOCK(flags);
+        EMB_UNLOCK();
         if (err) *err = XMS_ERR_NO_EXT_MEM; return 0;                        /* 0xA0 */
     }
-    g_h[i].used = 1; g_h[i].lock = 0; g_h[i].base_kb = base; g_h[i].size_kb = size_kb;
+    g_h[i].used = 1; g_h[i].lock = 0; g_h[i].busy = 0; g_h[i].base_kb = base; g_h[i].size_kb = size_kb;
 #if !defined(__WATCOMC__) || defined(XMM_CACHE)
     g_h[i].on_board = 0;
 #endif
-    EMB_UNLOCK(flags);
+    EMB_UNLOCK();
     if (handle) *handle = i + 1;
     if (err) *err = 0;
     return 1;
@@ -580,6 +588,7 @@ int xms_emb_alloc_board(unsigned long size_kb, unsigned int *handle, unsigned ch
 {
     unsigned int  i, pages, first;
     unsigned long p32;
+    EMB_LOCK_DECL;
     if (size_kb > 0xFFFF0UL) {
         if (err) *err = XMS_ERR_NO_EXT_MEM;
         return 0;
@@ -589,23 +598,23 @@ int xms_emb_alloc_board(unsigned long size_kb, unsigned int *handle, unsigned ch
     if (p32 > 0xFFFEUL) { if (err) *err = XMS_ERR_NO_EXT_MEM; return 0; }
     pages = (unsigned int) p32;
 
-    EMB_LOCK(flags);
+    EMB_LOCK();
     for (i = 0; i < g_nh; i++) if (!g_h[i].used) break;
     if (i == g_nh) {
-        EMB_UNLOCK(flags);
+        EMB_UNLOCK();
         if (err) *err = XMS_ERR_NO_HANDLES; return 0;                        /* 0xA1 */
     }
     first = board_alloc(pages);
     if (first == BOARD_NONE) {
-        EMB_UNLOCK(flags);
+        EMB_UNLOCK();
         if (err) *err = XMS_ERR_NO_EXT_MEM; return 0;                        /* 0xA0 */
     }
 
-    g_h[i].used = 1; g_h[i].lock = 0;
+    g_h[i].used = 1; g_h[i].lock = 0; g_h[i].busy = 0;
     g_h[i].base_kb = 0;                               /* poison: never a linear addr */
     g_h[i].size_kb = (unsigned long) pages * 16UL;    /* rounded-up byte size in KB  */
     g_h[i].on_board = 1; g_h[i].board_page = first;
-    EMB_UNLOCK(flags);
+    EMB_UNLOCK();
     if (handle) *handle = i + 1;
     if (err) *err = 0;
     return 1;
@@ -615,10 +624,11 @@ int xms_emb_alloc_board(unsigned long size_kb, unsigned int *handle, unsigned ch
 int xms_emb_free(unsigned int handle, unsigned char *err)
 {
     emb_handle_t *h;
-    EMB_LOCK(flags);
+    EMB_LOCK_DECL;
+    EMB_LOCK();
     h = handle_get(handle);
-    if (!h)       { EMB_UNLOCK(flags); if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
-    if (h->lock)  { EMB_UNLOCK(flags); if (err) *err = XMS_ERR_LOCKED;         return 0; }  /* 0xAB */
+    if (!h)               { EMB_UNLOCK(); if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
+    if (h->lock || h->busy) { EMB_UNLOCK(); if (err) *err = XMS_ERR_LOCKED;       return 0; }  /* 0xAB */
 #if !defined(__WATCOMC__) || defined(XMM_CACHE)
     if (h->on_board)                                 /* board EMB: return pages, NOT */
         board_free(h->board_page, (unsigned int)(h->size_kb >> 4));  /* a linear extent */
@@ -629,7 +639,7 @@ int xms_emb_free(unsigned int handle, unsigned char *err)
 #if !defined(__WATCOMC__) || defined(XMM_CACHE)
     h->on_board = 0; h->board_page = 0;
 #endif
-    EMB_UNLOCK(flags);
+    EMB_UNLOCK();
     if (err) *err = 0;
     return 1;
 }
@@ -638,10 +648,11 @@ int xms_emb_lock(unsigned int handle, unsigned long *linear, unsigned char *err)
 {
     emb_handle_t *h;
     unsigned long lin_out;
-    EMB_LOCK(flags);
+    EMB_LOCK_DECL;
+    EMB_LOCK();
     h = handle_get(handle);
-    if (!h)              { EMB_UNLOCK(flags); if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
-    if (h->lock == 0xFF) { EMB_UNLOCK(flags); if (err) *err = XMS_ERR_LOCK_OVERFLOW;  return 0; }  /* 0xAC */
+    if (!h)              { EMB_UNLOCK(); if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
+    if (h->lock == 0xFF) { EMB_UNLOCK(); if (err) *err = XMS_ERR_LOCK_OVERFLOW;  return 0; }  /* 0xAC */
 
 #if !defined(__WATCOMC__) || defined(XMM_CACHE)
     if (h->on_board) {
@@ -649,37 +660,38 @@ int xms_emb_lock(unsigned int handle, unsigned long *linear, unsigned char *err)
         unsigned int  bpage = h->board_page;
         unsigned char a20err = 0;
         int           saved_a20 = 0, mrc;
+        if (h->busy) { EMB_UNLOCK(); if (err) *err = XMS_ERR_LOCK_FAIL; return 0; }
         nb = extent_alloc(sz_kb);                         /* a fast linear destination */
-        if (nb == EMB_NONE) { EMB_UNLOCK(flags); if (err) *err = XMS_ERR_LOCK_FAIL; return 0; } /* 0xAD */
+        if (nb == EMB_NONE) { EMB_UNLOCK(); if (err) *err = XMS_ERR_LOCK_FAIL; return 0; } /* 0xAD */
         h->lock++;                                        /* pin handle across copy so IRQ cannot free/resize it */
-        EMB_UNLOCK(flags);
+        EMB_UNLOCK();
         if (!xms_a20_move_enter(&saved_a20, &a20err)) {
-            EMB_LOCK(f2);
+            EMB_LOCK();
             h->lock--;
             extent_free(nb, sz_kb);
-            EMB_UNLOCK(f2);
+            EMB_UNLOCK();
             if (err) *err = XMS_ERR_LOCK_FAIL; return 0;                         /* 0xAD */
         }
         mrc = board_move_dispatch(bpage, 0UL, nb * 1024UL,
                                   0 /*board->ext*/, 1 /*ext*/, bytes);
         if (!xms_a20_move_leave(saved_a20, &a20err)) mrc = -1;
-        EMB_LOCK(f3);
+        EMB_LOCK();
         if (mrc != 0) {
             h->lock--;
             extent_free(nb, sz_kb);
-            EMB_UNLOCK(f3);
+            EMB_UNLOCK();
             if (err) *err = XMS_ERR_LOCK_FAIL; return 0;                         /* 0xAD */
         }
         board_free(bpage, (unsigned int)(sz_kb >> 4));    /* pages back to pool */
         h->on_board = 0; h->board_page = 0; h->base_kb = nb;
         lin_out = h->base_kb * 1024UL;
-        EMB_UNLOCK(f3);
+        EMB_UNLOCK();
         if (linear) *linear = lin_out;
         if (err) *err = 0;
         return 1;
     }
 
-    if (h->lock == 0 && h->size_kb && g_slow_base_kb &&
+    if (h->lock == 0 && !h->busy && h->size_kb && g_slow_base_kb &&
         h->base_kb >= g_slow_base_kb && MIGRATE_WORTHWHILE(g_board_speed_class)) {
         unsigned long sz_kb = h->size_kb, old_base = h->base_kb;
         unsigned long nb = extent_alloc(sz_kb);
@@ -687,18 +699,18 @@ int xms_emb_lock(unsigned int handle, unsigned long *linear, unsigned char *err)
             unsigned char a20err = 0;
             int saved_a20 = 0, rc = -1;
             h->lock++;                                    /* pin handle across copy */
-            EMB_UNLOCK(flags);
+            EMB_UNLOCK();
             if (xms_a20_move_enter(&saved_a20, &a20err)) {
                 rc = g_xfer_copy_lin((uint32_t)(nb * 1024UL),
                                      (uint32_t)(old_base * 1024UL),
                                      (uint32_t)(sz_kb * 1024UL));
                 if (!xms_a20_move_leave(saved_a20, &a20err)) rc = -1;
             }
-            EMB_LOCK(f2);
+            EMB_LOCK();
             if (rc == 0) { extent_free(old_base, sz_kb); h->base_kb = nb; }
             else         { extent_free(nb, sz_kb); }
             lin_out = h->base_kb * 1024UL;
-            EMB_UNLOCK(f2);
+            EMB_UNLOCK();
             if (linear) *linear = lin_out;
             if (err) *err = 0;
             return 1;
@@ -710,7 +722,7 @@ int xms_emb_lock(unsigned int handle, unsigned long *linear, unsigned char *err)
 
     h->lock++;
     lin_out = h->base_kb * 1024UL;
-    EMB_UNLOCK(flags);
+    EMB_UNLOCK();
     if (linear) *linear = lin_out;
     if (err) *err = 0;
     return 1;
@@ -719,12 +731,13 @@ int xms_emb_lock(unsigned int handle, unsigned long *linear, unsigned char *err)
 int xms_emb_unlock(unsigned int handle, unsigned char *err)
 {
     emb_handle_t *h;
-    EMB_LOCK(flags);
+    EMB_LOCK_DECL;
+    EMB_LOCK();
     h = handle_get(handle);
-    if (!h)           { EMB_UNLOCK(flags); if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
-    if (h->lock == 0) { EMB_UNLOCK(flags); if (err) *err = XMS_ERR_NOT_LOCKED;     return 0; }  /* 0xAA */
+    if (!h)           { EMB_UNLOCK(); if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
+    if (h->lock == 0) { EMB_UNLOCK(); if (err) *err = XMS_ERR_NOT_LOCKED;     return 0; }  /* 0xAA */
     h->lock--;
-    EMB_UNLOCK(flags);
+    EMB_UNLOCK();
     if (err) *err = 0;
     return 1;
 }
@@ -736,13 +749,14 @@ int xms_emb_info(unsigned int handle, unsigned char *lock_count,
     unsigned int i, freeh = 0;
     unsigned char lk;
     unsigned long sz;
-    EMB_LOCK(flags);
+    EMB_LOCK_DECL;
+    EMB_LOCK();
     h = handle_get(handle);
-    if (!h) { EMB_UNLOCK(flags); if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
+    if (!h) { EMB_UNLOCK(); if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
     for (i = 0; i < g_nh; i++) if (!g_h[i].used) freeh++;
     lk = h->lock;
     sz = h->size_kb;
-    EMB_UNLOCK(flags);
+    EMB_UNLOCK();
     if (lock_count)   *lock_count   = lk;
     if (free_handles) *free_handles = freeh;
     if (size_kb)      *size_kb      = sz;
@@ -753,18 +767,19 @@ int xms_emb_info(unsigned int handle, unsigned char *lock_count,
 int xms_emb_realloc(unsigned int handle, unsigned long new_kb, unsigned char *err)
 {
     emb_handle_t *h;
-    EMB_LOCK(flags);
+    EMB_LOCK_DECL;
+    EMB_LOCK();
     h = handle_get(handle);
-    if (!h)      { EMB_UNLOCK(flags); if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
-    if (h->lock) { EMB_UNLOCK(flags); if (err) *err = XMS_ERR_LOCKED;         return 0; }  /* 0xAB */
+    if (!h)                 { EMB_UNLOCK(); if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
+    if (h->lock || h->busy) { EMB_UNLOCK(); if (err) *err = XMS_ERR_LOCKED;         return 0; }  /* 0xAB */
 #if !defined(__WATCOMC__) || defined(XMM_CACHE)
     if (h->on_board) {
         unsigned int cur_p = (unsigned int)(h->size_kb >> 4);
-        if (new_kb == h->size_kb) { EMB_UNLOCK(flags); if (err) *err = 0; return 1; }
+        if (new_kb == h->size_kb) { EMB_UNLOCK(); if (err) *err = 0; return 1; }
         if (new_kb == 0UL) {
             board_free(h->board_page, cur_p);
             h->on_board = 0; h->board_page = 0; h->base_kb = 0; h->size_kb = 0;
-            EMB_UNLOCK(flags);
+            EMB_UNLOCK();
             if (err) *err = 0;
             return 1;
         }
@@ -774,17 +789,17 @@ int xms_emb_realloc(unsigned int handle, unsigned long new_kb, unsigned char *er
             if (new_p < cur_p) board_free((unsigned int)(h->board_page + new_p),
                                           (unsigned int)(cur_p - new_p));
             h->size_kb = (unsigned long) new_p * 16UL;
-            EMB_UNLOCK(flags);
+            EMB_UNLOCK();
             if (err) *err = 0;
             return 1;
         }
-        EMB_UNLOCK(flags);
+        EMB_UNLOCK();
         if (err) *err = XMS_ERR_NO_EXT_MEM;
         return 0;
     }
 #endif
 
-    if (new_kb == h->size_kb) { EMB_UNLOCK(flags); if (err) *err = 0; return 1; }
+    if (new_kb == h->size_kb) { EMB_UNLOCK(); if (err) *err = 0; return 1; }
 
     if (new_kb < h->size_kb) {                       /* shrink: return the tail */
         if (new_kb == 0) {
@@ -794,7 +809,7 @@ int xms_emb_realloc(unsigned int handle, unsigned long new_kb, unsigned char *er
             extent_free(h->base_kb + new_kb, h->size_kb - new_kb);
         }
         h->size_kb = new_kb;
-        EMB_UNLOCK(flags);
+        EMB_UNLOCK();
         if (err) *err = 0;
         return 1;
     } else {                                          /* grow */
@@ -810,18 +825,18 @@ int xms_emb_realloc(unsigned int handle, unsigned long new_kb, unsigned char *er
                         if (first != BOARD_NONE) {
                             h->on_board = 1; h->board_page = first;
                             h->base_kb = 0; h->size_kb = p32 * 16UL;
-                            EMB_UNLOCK(flags);
+                            EMB_UNLOCK();
                             if (err) *err = 0;
                             return 1;
                         }
                     }
                 }
 #endif
-                EMB_UNLOCK(flags);
+                EMB_UNLOCK();
                 if (err) *err = XMS_ERR_NO_EXT_MEM; return 0;
             }
             h->base_kb = base; h->size_kb = new_kb;
-            EMB_UNLOCK(flags);
+            EMB_UNLOCK();
             if (err) *err = 0;
             return 1;
         } else {                                      /* extend in place if possible */
@@ -839,13 +854,13 @@ int xms_emb_realloc(unsigned int handle, unsigned long new_kb, unsigned char *er
                             g_freen--;
                         }
                         h->size_kb = new_kb;
-                        EMB_UNLOCK(flags);
+                        EMB_UNLOCK();
                         if (err) *err = 0;
                         return 1;
                     }
                 }
             }
-            EMB_UNLOCK(flags);
+            EMB_UNLOCK();
             if (err) *err = XMS_ERR_NO_EXT_MEM;       /* no compaction in bring-up */
             return 0;
         }
@@ -893,77 +908,135 @@ static int resolve(unsigned int handle, unsigned long offset, unsigned long leng
 int xms_emb_move(const xms_move_t *m, unsigned char *err)
 {
     unsigned long src_lin, dst_lin;
+    emb_handle_t *pin_s = 0, *pin_d = 0;
     if (!m)              { if (err) *err = XMS_ERR_GENERAL; return 0; }
     if (m->length & 1UL) { if (err) *err = XMS_ERR_LENGTH;  return 0; }  /* 0xA7 odd */
     if (m->length == 0)  { if (err) *err = 0; return 1; }                /* no-op */
 
 #if !defined(__WATCOMC__) || defined(XMM_CACHE)   /* Phase 4 windowed Move: host + CACHE target */
-    /* Board-backed endpoint (XMS-from-EMS-board, §8): a bank-switched board has no
-     * linear address, so resolve() can't handle it -- branch to the windowed walk
-     * BEFORE resolve. board<->conventional and board<->extended; board<->board is
-     * still deferred (inc 5). The walk runs here on host, in the blob on target
-     * (board_move_dispatch). */
     {
-        emb_handle_t *hs = (m->src_handle != 0) ? handle_get(m->src_handle) : 0;
-        emb_handle_t *hd = (m->dst_handle != 0) ? handle_get(m->dst_handle) : 0;
-        int src_board = hs && hs->on_board;
-        int dst_board = hd && hd->on_board;
+        emb_handle_t *hs, *hd;
+        int src_board, dst_board;
+#if defined(__WATCOMC__)
+        unsigned int bflags = emb_irq_save_cli();
+#endif
+        hs = (m->src_handle != 0) ? handle_get(m->src_handle) : 0;
+        hd = (m->dst_handle != 0) ? handle_get(m->dst_handle) : 0;
+        src_board = hs && hs->on_board;
+        dst_board = hd && hd->on_board;
         if (src_board || dst_board) {
-            emb_handle_t *hb, *ho;
+            emb_handle_t *hb, *ho = 0;
             unsigned long boff, other_off, other_lin, maxb;
-            unsigned int  other_handle;
-            int           to_board, other_is_ext;
+            unsigned int  other_handle, bpage;
+            int           to_board, other_is_ext, mrc;
 
-            if (src_board && dst_board) { if (err) *err = XMS_ERR_GENERAL; return 0; } /* board<->board: inc 5 */
+            if (src_board && dst_board) {
+#if defined(__WATCOMC__)
+                emb_irq_restore(bflags);
+#endif
+                if (err) *err = XMS_ERR_GENERAL; return 0;
+            }
             if (src_board) { hb = hs; boff = m->src_offset; to_board = 0;
                              other_handle = m->dst_handle; other_off = m->dst_offset; }
             else           { hb = hd; boff = m->dst_offset; to_board = 1;
                              other_handle = m->src_handle; other_off = m->src_offset; }
             maxb = hb->size_kb * 1024UL;
-            if (m->length > maxb || boff > maxb - m->length) {          /* overflow-safe board range check */
+            if (m->length > maxb || boff > maxb - m->length) {
+#if defined(__WATCOMC__)
+                emb_irq_restore(bflags);
+#endif
                 if (err) *err = src_board ? XMS_ERR_SRC_OFFSET : XMS_ERR_DST_OFFSET;
                 return 0;
             }
-            if (other_handle == 0) {                                    /* board <-> conventional/HMA */
+            if (other_handle == 0) {
                 other_lin = ((other_off >> 16) & 0xFFFFUL) * 16UL + (other_off & 0xFFFFUL);
                 if (m->length > 0x10FFF0UL || other_lin > 0x10FFF0UL - m->length) {
+#if defined(__WATCOMC__)
+                    emb_irq_restore(bflags);
+#endif
                     if (err) *err = src_board ? XMS_ERR_DST_OFFSET : XMS_ERR_SRC_OFFSET;
                     return 0;
                 }
-                /* HMA (>= 0x100000) or 1 MB crossing requires A20 + linear mover! */
                 other_is_ext = (other_lin >= 0x100000UL || other_lin + m->length > 0x100000UL) ? 1 : 0;
-            } else {                                                    /* board <-> extended */
-                ho = handle_get(other_handle);                         /* linear (board<->board excluded) */
-                if (!ho) { if (err) *err = src_board ? XMS_ERR_DST_HANDLE : XMS_ERR_SRC_HANDLE; return 0; }
+            } else {
+                ho = handle_get(other_handle);
+                if (!ho) {
+#if defined(__WATCOMC__)
+                    emb_irq_restore(bflags);
+#endif
+                    if (err) *err = src_board ? XMS_ERR_DST_HANDLE : XMS_ERR_SRC_HANDLE;
+                    return 0;
+                }
                 maxb = ho->size_kb * 1024UL;
                 if (m->length > maxb || other_off > maxb - m->length) {
-                    if (err) *err = src_board ? XMS_ERR_DST_OFFSET : XMS_ERR_SRC_OFFSET; return 0;
+#if defined(__WATCOMC__)
+                    emb_irq_restore(bflags);
+#endif
+                    if (err) *err = src_board ? XMS_ERR_DST_OFFSET : XMS_ERR_SRC_OFFSET;
+                    return 0;
                 }
                 other_lin = ho->base_kb * 1024UL + other_off;
                 other_is_ext = 1;
             }
-            {
-                int mrc;
-                if (other_is_ext) {                                    /* >1 MB endpoint: A20 up */
-                    unsigned char a20err = 0;
-                    int saved_a20 = 0;
-                    if (!xms_a20_move_enter(&saved_a20, &a20err)) {
-                        if (err) *err = a20err ? a20err : XMS_ERR_A20;
-                        return 0;
-                    }
-                    mrc = board_move_dispatch(hb->board_page, boff, other_lin, to_board, 1, m->length);
-                    if (!xms_a20_move_leave(saved_a20, &a20err)) {
-                        if (err) *err = a20err ? a20err : XMS_ERR_A20;
-                        return 0;
-                    }
-                } else {
-                    mrc = board_move_dispatch(hb->board_page, boff, other_lin, to_board, 0, m->length);
-                }
-                if (mrc != 0) { if (err) *err = XMS_ERR_GENERAL; return 0; }
+            if (hb->busy == 0xFFu || (ho && ho->busy == 0xFFu)) {
+#if defined(__WATCOMC__)
+                emb_irq_restore(bflags);
+#endif
+                if (err) *err = XMS_ERR_LOCK_OVERFLOW;
+                return 0;
             }
+            hb->busy++;
+            if (ho) ho->busy++;
+            bpage = hb->board_page;
+#if defined(__WATCOMC__)
+            emb_irq_restore(bflags);
+#endif
+            if (other_is_ext) {
+                unsigned char a20err = 0;
+                int saved_a20 = 0;
+                if (!xms_a20_move_enter(&saved_a20, &a20err)) {
+#if defined(__WATCOMC__)
+                    bflags = emb_irq_save_cli();
+#endif
+                    hb->busy--;
+                    if (ho) ho->busy--;
+#if defined(__WATCOMC__)
+                    emb_irq_restore(bflags);
+#endif
+                    if (err) *err = a20err ? a20err : XMS_ERR_A20;
+                    return 0;
+                }
+                mrc = board_move_dispatch(bpage, boff, other_lin, to_board, 1, m->length);
+                if (!xms_a20_move_leave(saved_a20, &a20err)) {
+#if defined(__WATCOMC__)
+                    bflags = emb_irq_save_cli();
+#endif
+                    hb->busy--;
+                    if (ho) ho->busy--;
+#if defined(__WATCOMC__)
+                    emb_irq_restore(bflags);
+#endif
+                    if (err) *err = a20err ? a20err : XMS_ERR_A20;
+                    return 0;
+                }
+            } else {
+                mrc = board_move_dispatch(bpage, boff, other_lin, to_board, 0, m->length);
+            }
+#if defined(__WATCOMC__)
+            bflags = emb_irq_save_cli();
+#endif
+            hb->busy--;
+            if (ho) ho->busy--;
+#if defined(__WATCOMC__)
+            emb_irq_restore(bflags);
+#endif
+            if (mrc != 0) { if (err) *err = XMS_ERR_GENERAL; return 0; }
             if (err) *err = 0;
             return 1;
         }
+#if defined(__WATCOMC__)
+        emb_irq_restore(bflags);
+#endif
     }
 #endif
 
@@ -975,13 +1048,38 @@ int xms_emb_move(const xms_move_t *m, unsigned char *err)
                           XMS_ERR_SRC_HANDLE, XMS_ERR_SRC_OFFSET, err);
         int ok2 = ok1 ? resolve(m->dst_handle, m->dst_offset, m->length, &dst_lin,
                                 XMS_ERR_DST_HANDLE, XMS_ERR_DST_OFFSET, err) : 0;
+        if (ok2) {
+            /* Pin both handles under CLI so an interrupting Free/Realloc/Lock
+             * cannot invalidate resolved addresses mid-copy (CR4). */
+            pin_s = (m->src_handle != 0) ? handle_get(m->src_handle) : 0;
+            pin_d = (m->dst_handle != 0 && m->dst_handle != m->src_handle)
+                    ? handle_get(m->dst_handle) : 0;
+            if ((pin_s && pin_s->busy == 0xFFu) || (pin_d && pin_d->busy == 0xFFu)) {
+                ok2 = 0;
+                if (err) *err = XMS_ERR_LOCK_OVERFLOW;
+            } else {
+                if (pin_s) pin_s->busy++;
+                if (pin_d) pin_d->busy++;
+            }
+        }
 #if defined(__WATCOMC__)
         emb_irq_restore(rflags);
 #endif
         if (!ok2) return 0;
     }
 
-    if (dst_lin == src_lin) { if (err) *err = 0; return 1; }
+    if (dst_lin == src_lin) {
+#if defined(__WATCOMC__)
+        unsigned int uflags = emb_irq_save_cli();
+#endif
+        if (pin_s) pin_s->busy--;
+        if (pin_d) pin_d->busy--;
+#if defined(__WATCOMC__)
+        emb_irq_restore(uflags);
+#endif
+        if (err) *err = 0;
+        return 1;
+    }
 
     /* The move reads/writes extended memory (>=1 MB), so A20 MUST be on for its
      * duration -- and XMS 3.0 Fn 0Bh preserves the caller's physical A20 state
@@ -989,15 +1087,20 @@ int xms_emb_move(const xms_move_t *m, unsigned char *err)
     {
         unsigned char a20err = 0;
         int saved_a20 = 0;
-        int rc = 0;
+        int rc = 0, a20_ok = 1;
         if (!xms_a20_move_enter(&saved_a20, &a20err)) {
+#if defined(__WATCOMC__)
+            unsigned int uflags = emb_irq_save_cli();
+#endif
+            if (pin_s) pin_s->busy--;
+            if (pin_d) pin_d->busy--;
+#if defined(__WATCOMC__)
+            emb_irq_restore(uflags);
+#endif
             if (err) *err = a20err ? a20err : XMS_ERR_A20;
             return 0;
         }
         if (dst_lin > src_lin && (dst_lin - src_lin) < m->length) {
-            /* XMS 3.0 guaranteed overlap direction (src < dst, moving forward in
-             * memory): traverse high-to-low in chunks of at most (dst - src), so
-             * every individual g_xfer_copy_lin slice is strictly non-overlapping. */
             unsigned long delta = dst_lin - src_lin;
             unsigned long rem   = m->length;
             while (rem > 0UL) {
@@ -1011,10 +1114,19 @@ int xms_emb_move(const xms_move_t *m, unsigned char *err)
         } else {
             rc = g_xfer_copy_lin((uint32_t) dst_lin, (uint32_t) src_lin, (uint32_t) m->length);
         }
-        if (!xms_a20_move_leave(saved_a20, &a20err)) {
-            if (err) *err = a20err ? a20err : XMS_ERR_A20;
-            return 0;
+        a20_ok = xms_a20_move_leave(saved_a20, &a20err);
+#if defined(__WATCOMC__)
+        {
+            unsigned int uflags = emb_irq_save_cli();
+            if (pin_s) pin_s->busy--;
+            if (pin_d) pin_d->busy--;
+            emb_irq_restore(uflags);
         }
+#else
+        if (pin_s) pin_s->busy--;
+        if (pin_d) pin_d->busy--;
+#endif
+        if (!a20_ok) { if (err) *err = a20err ? a20err : XMS_ERR_A20; return 0; }
         if (rc != 0) { if (err) *err = XMS_ERR_GENERAL; return 0; }
     }
     if (err) *err = 0;

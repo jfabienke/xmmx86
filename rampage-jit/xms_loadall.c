@@ -49,9 +49,12 @@ static unsigned int la_irq_save_cli(void);
 static void la_irq_restore(unsigned int f);
 #pragma aux la_irq_restore = "push ax" "popf" parm [ax];
 
-/* Static 2-byte odd-tail bounce buffers (safe under CLI and immune to SS != DS). */
+/* Static DGROUP buffers (safe under CLI, removes 134 B from 286 stack frames
+ * so worst-case 286 Move stays well below the 512 B XMS stack slot -- CR2!). */
 static unsigned char la_sb[2];
 static unsigned char la_db[2];
+static unsigned char la_buf[LOADALL_BUF_SIZE];
+static unsigned char la_bounce[32];
 
 static int overlaps_0800(unsigned long base, unsigned long len)
 {
@@ -60,13 +63,15 @@ static int overlaps_0800(unsigned long base, unsigned long len)
 
 static int loadall_xfer_raw(unsigned long dst_lin, unsigned long src_lin, unsigned long len)
 {
-    unsigned char buf[LOADALL_BUF_SIZE];
     while (len >= 2UL) {
-        unsigned long chunk = loadall_chunk_bytes(len) & ~1UL;
+        /* <= 4 KB chunks keep CLI+NMI-mask latency tiny (~20 us on 286, HR4). */
+        unsigned long chunk = (len > 4096UL) ? 4096UL : (len & ~1UL);
         unsigned int  words = (unsigned int)(chunk >> 1);
-        memset(buf, 0, sizeof buf);
-        loadall_build_move(buf, src_lin, dst_lin, words);
-        loadall_move(buf);                          /* asm: overlay ctx, LOADALL, movsw */
+        unsigned int  flags = la_irq_save_cli();
+        memset(la_buf, 0, sizeof la_buf);
+        loadall_build_move(la_buf, src_lin, dst_lin, words);
+        loadall_move(la_buf);                       /* asm: overlay ctx, LOADALL, movsw */
+        la_irq_restore(flags);
         src_lin += chunk;
         dst_lin += chunk;
         len     -= chunk;
@@ -84,16 +89,16 @@ static int loadall_xfer_raw(unsigned long dst_lin, unsigned long src_lin, unsign
                                (unsigned long) FP_OFF((void __far *) la_db);
         unsigned int  flags  = la_irq_save_cli();
 
-        memset(buf, 0, sizeof buf);
-        loadall_build_move(buf, s_base, s_lin, 1u);
-        loadall_move(buf);
-        memset(buf, 0, sizeof buf);
-        loadall_build_move(buf, d_base, d_lin, 1u);
-        loadall_move(buf);
+        memset(la_buf, 0, sizeof la_buf);
+        loadall_build_move(la_buf, s_base, s_lin, 1u);
+        loadall_move(la_buf);
+        memset(la_buf, 0, sizeof la_buf);
+        loadall_build_move(la_buf, d_base, d_lin, 1u);
+        loadall_move(la_buf);
         la_db[d_idx] = la_sb[s_idx];
-        memset(buf, 0, sizeof buf);
-        loadall_build_move(buf, d_lin, d_base, 1u);
-        loadall_move(buf);
+        memset(la_buf, 0, sizeof la_buf);
+        loadall_build_move(la_buf, d_lin, d_base, 1u);
+        loadall_move(la_buf);
         la_irq_restore(flags);
     }
     return 0;
@@ -110,15 +115,14 @@ int loadall_xfer(unsigned long dst_lin, unsigned long src_lin, unsigned long len
 
     /* Physical 0x0800..0x0865 is overwritten during loadall_move() and then
      * restored afterward. If either endpoint overlaps 0x0800..0x0865, bounce
-     * through a small 32-byte stack buffer (stack lives in DGROUP, SS == DS). */
+     * through static DGROUP la_bounce[32] under CLI. */
     if (!overlaps_0800(src_lin, len) && !overlaps_0800(dst_lin, len))
         return loadall_xfer_raw(dst_lin, src_lin, len);
 
     while (len > 0UL) {
-        unsigned char bounce[32];
         unsigned int  n = (len > 32UL) ? 32u : (unsigned int)len;
-        unsigned long b_lin = ((unsigned long) FP_SEG((void __far *) bounce) << 4) +
-                              (unsigned long) FP_OFF((void __far *) bounce);
+        unsigned long b_lin = ((unsigned long) FP_SEG((void __far *) la_bounce) << 4) +
+                              (unsigned long) FP_OFF((void __far *) la_bounce);
         unsigned int  i, flags = la_irq_save_cli();
         int sov = overlaps_0800(src_lin, n);
         int dov = overlaps_0800(dst_lin, n);
@@ -126,14 +130,14 @@ int loadall_xfer(unsigned long dst_lin, unsigned long src_lin, unsigned long len
         if (sov) {
             const unsigned char __far *sp = (const unsigned char __far *)
                 MK_FP((unsigned int)(src_lin >> 4), (unsigned int)(src_lin & 0x0Fu));
-            for (i = 0; i < n; i++) bounce[i] = sp[i];
+            for (i = 0; i < n; i++) la_bounce[i] = sp[i];
         } else {
             loadall_xfer_raw(b_lin, src_lin, n);
         }
         if (dov) {
             unsigned char __far *dp = (unsigned char __far *)
                 MK_FP((unsigned int)(dst_lin >> 4), (unsigned int)(dst_lin & 0x0Fu));
-            for (i = 0; i < n; i++) dp[i] = bounce[i];
+            for (i = 0; i < n; i++) dp[i] = la_bounce[i];
         } else {
             loadall_xfer_raw(dst_lin, b_lin, n);
         }

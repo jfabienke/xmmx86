@@ -4,6 +4,13 @@
 
 #include "mm_provider.h"
 
+#ifdef XMM_ENGINE
+/* Resident XMS engines never register mm_provider_t or A20 hooks; keep only
+ * the two symbols referenced by xms_a20.c so dead registry code stays out. */
+int mm_a20_get(void)       { return MM_UNSUP; }
+int mm_a20_set(int enable) { (void)enable; return MM_UNSUP; }
+#else
+
 /*--- UNSUP stubs -----------------------------------------------------------*/
 int  mm_stub_probe(mm_provider_t *self)            { (void)self; return 0; }
 int  mm_stub_init(mm_provider_t *self)             { (void)self; return MM_OK; }
@@ -95,3 +102,4 @@ void mm_a20_register(int (*get)(void), int (*set)(int), const char *name)
 int         mm_a20_get(void)        { return g_a20_get ? g_a20_get() : MM_UNSUP; }
 int         mm_a20_set(int enable)  { return g_a20_set ? g_a20_set(enable) : MM_UNSUP; }
 const char *mm_a20_name(void)       { return g_a20_name ? g_a20_name : "(none)"; }
+#endif /* !XMM_ENGINE */

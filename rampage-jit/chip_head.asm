@@ -103,18 +103,22 @@ chip_provision_thunk:
 ;----------------------------------------------------------------------------
         segment _BSS
         alignb 2
+; Place chip_init_stack FIRST and saved caller SS/SP/args ABOVE stack top so
+; downward stack growth can NEVER overwrite chip_isave_ss/sp (CR3).
+; PCI BIOS 2.1 §3.1 requires 1024 B net stack; chipset_umb locals live in _BSS
+; (~40 B frame) -> 1280 B leaves >1200 B net headroom for INT 1Ah!
+%ifdef PCI_CHIP
+chip_init_stack:    resb 1280
+%else
+chip_init_stack:    resb 512
+%endif
+chip_init_stack_top:
 chip_excl_seg:      resw 1
 chip_excl_para:     resw 1
 chip_etbl_off:      resw 1
 chip_etbl_cnt:      resw 1
 chip_isave_ss:      resw 1
 chip_isave_sp:      resw 1
-%ifdef PCI_CHIP
-chip_init_stack:    resb 1024                   ; 1 KB PCI BIOS INT 1Ah stack
-%else
-chip_init_stack:    resb 512                    ; pure port I/O (no INT 1Ah PCI BIOS)
-%endif
-chip_init_stack_top:
 
         segment _CTAIL
         dw      0                               ; forces wlink to emit _BSS into eng_chip.bin

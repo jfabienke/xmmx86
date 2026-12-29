@@ -106,12 +106,16 @@ static void dp_irq_restore(unsigned int f);
 
 static int dma_xfer(unsigned long src, unsigned long dst)
 {
+    volatile unsigned char far *dstp = (volatile unsigned char far *)MK_FP((unsigned)(dst >> 4), (unsigned)(dst & 0x0F));
     unsigned int  n = DMA_N - 1;
-    unsigned char st;
     unsigned int  guard, flags;
+    int           done = 0;
 
-    /* Hold CLI across the entire 16-byte probe + TC wait + cleanup (~15 us) so
-     * no concurrent floppy ISR can race on 8237 registers or lose TC status. */
+    /* Hold CLI across the 16-byte probe + completion wait + cleanup.
+     * NEVER read DMA_STAT (port 0x08), which destructively clears terminal-count
+     * flags for ALL four 8237 channels (e.g. floppy ch2 - HR10)! Instead poll
+     * the last destination byte in memory (pre-seeded to ~DMA_SIG by caller)
+     * for a short bounded window (~4096 iterations). */
     flags = dp_irq_save_cli();
     outp(DMA_MASK, 0x04);              /* mask ch0 */
     outp(DMA_MASK, 0x05);              /* mask ch1 */
@@ -131,14 +135,12 @@ static int dma_xfer(unsigned long src, unsigned long dst)
     outp(DMA_CH0_CNT, (unsigned char)((n >> 8) & 0xFF));
     outp(DMA_CH1_CNT, (unsigned char)(n & 0xFF));          /* ch1 count = N-1 (required!) */
     outp(DMA_CH1_CNT, (unsigned char)((n >> 8) & 0xFF));
-    (void)inp(DMA_STAT);               /* clear any stale TC bits before triggering */
     outp(DMA_MASK, 0x00);              /* unmask ch0 */
     outp(DMA_MASK, 0x01);              /* unmask ch1 (required for mem-to-mem TC!) */
     outp(DMA_REQ,  0x04);              /* software request ch0 */
 
-    for (guard = 0; guard < 0xF000u; guard++) {   /* bounded wait for ch1 TC */
-        st = (unsigned char)inp(DMA_STAT);
-        if (st & 0x02) break;          /* ch1 (destination) terminal count */
+    for (guard = 0; guard < 4096u; guard++) {
+        if (dstp[DMA_N - 1] == DMA_SIG) { done = 1; break; }
     }
 
     outp(DMA_REQ,  0x00);              /* explicitly clear software request (incl. timeout!) */
@@ -148,7 +150,7 @@ static int dma_xfer(unsigned long src, unsigned long dst)
     outp(DMA_STAT, 0x00);              /* command: disable mem-to-mem (idle) */
     dp_irq_restore(flags);
 
-    return (guard < 0xF000u) ? 1 : 0;
+    return done;
 }
 
 #else

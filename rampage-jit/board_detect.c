@@ -248,8 +248,7 @@ static int bd_probe_headland(const board_descriptor_t *bd)
         bd_mem_write(frame, 0u, 0xA5u);
         backed = (bd_mem_read(frame, 0u) == 0xA5u);
     }
-    if (backed)
-        bd_mem_write(frame, 0u, save1);                /* restore page 1's original byte */
+    bd_mem_write(frame, 0u, save1);                    /* ALWAYS restore page byte (MR1) */
 
     /* Always unmap window 0 with a full 16-bit word write (0x0000 clears bit 9
      * enable; a byte write leaves the upper byte 0xFF with bit 9 still SET!). */
@@ -277,18 +276,21 @@ static int bd_frame_backed(const board_descriptor_t *bd)
 {
     unsigned int  port  = window0_port(bd);
     unsigned int  frame = bd->frame_seg;
+    unsigned char save;
     int           backed;
 
     if (port == 0 || frame < 0xA000u) return 1;    /* not frame-probeable: don't gate */
     if (bd_frame_excluded(frame))     return 0;    /* honor /EXCLUDE= */
 
     bd_map_window0(bd, 0u);
+    save = bd_mem_read(frame, 0u);
     bd_mem_write(frame, 0u, 0x5Au);
     backed = (bd_mem_read(frame, 0u) == 0x5Au);
     if (backed) {                                  /* second value rejects a stuck line */
         bd_mem_write(frame, 0u, 0xA5u);
         backed = (bd_mem_read(frame, 0u) == 0xA5u);
     }
+    bd_mem_write(frame, 0u, save);                 /* restore original byte */
     io_write_byte(port, bd->unmap_value);          /* leave window 0 unmapped */
     return backed;
 }
@@ -301,6 +303,9 @@ int bd_probe(const board_descriptor_t *bd)
     const unsigned char p1 = 0x01, p2 = 0x02;
 
     if (bd == 0) return 0;
+    /* Honor /EXCLUDE= BEFORE any register write, chipset enable, or frame
+     * mapping (covers Kingston, NEAT, Headland, and conventional boards - HR5). */
+    if (bd_frame_excluded(bd->frame_seg)) return 0;
     if (bd->chipset_enable) {
         int ok;
         if (!bd_chipset_enable(bd)) return 0;

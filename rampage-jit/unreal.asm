@@ -71,18 +71,22 @@ g_xfer_unreal_:
         test    edx, edx
         jz      .ok_nopm
 
-        ; Chunk in <= 64 KB passes so hardware IRQs are serviced between chunks
-        ; (if caller had IF=1), masking NMI during the brief CR0.PE toggle.
+        ; Chunk in <= 4 KB passes so worst-case CLI/NMI-masked latency is tiny.
+        ; NMI stays masked across the ENTIRE protected-mode toggle, 4 KB copy,
+        ; 64 KB hidden-limit restore, and caller 32-bit GDTR restore, so neither
+        ; NMI nor any inter-chunk IRQ ever observes private GDTR or 4 GB limits!
+        ; (Port 70h is write-only on PC/AT/386; 8Fh/0Fh + dummy 71h read is the
+        ; canonical IBM AT NMI mask/unmask leaving CMOS index at safe 0Fh.)
 .chunk:
         mov     ecx, edx
-        cmp     ecx, 00010000h
+        cmp     ecx, 00001000h          ; 4 KB per chunk (HR4)
         jbe     .clen
-        mov     ecx, 00010000h
+        mov     ecx, 00001000h
 .clen:
         sub     edx, ecx
 
         cli
-        mov     al, 8Fh                 ; mask NMI across protected-mode toggle
+        mov     al, 8Fh                 ; mask NMI across PM + copy + restore
         out     70h, al
         in      al, 71h
         o32 lgdt [cs:gdt_ptr]
@@ -98,11 +102,8 @@ g_xfer_unreal_:
         xor     ax, ax                  ; load base=0 selector
         mov     ds, ax
         mov     es, ax
-        mov     al, 0Fh                 ; unmask NMI
-        out     70h, al
-        in      al, 71h
 
-        ; copy ESI -> EDI, ECX bytes, 32-bit addressing, bases = 0
+        ; copy ESI -> EDI, ECX bytes (<= 4 KB), 32-bit addressing, bases = 0
         mov     ebx, ecx
         shr     ecx, 2
         a32 rep movsd
@@ -110,23 +111,8 @@ g_xfer_unreal_:
         and     ecx, 3
         a32 rep movsb
 
-        ; Restore full 32-bit caller GDTR before any brief IRQ window
-        o32 lgdt [bp-6]
-        test    edx, edx
-        jz      .ok
-        test    byte [bp-7], 02h        ; caller had IF=1?
-        jz      .chunk
-        sti
-        nop
-        jmp     .chunk
-
-.ok:
-        ; Restore standard 64 KB real-mode hidden limits on DS/ES before exit
-        cli
-        mov     al, 8Fh                 ; mask NMI
-        out     70h, al
-        in      al, 71h
-        o32 lgdt [cs:gdt_ptr]
+        ; Restore standard 64 KB real-mode hidden limits on DS/ES AND full
+        ; 32-bit caller GDTR BEFORE unmasking NMI or opening the IRQ window!
         mov     eax, cr0
         or      al, 1
         mov     cr0, eax
@@ -136,10 +122,22 @@ g_xfer_unreal_:
         mov     eax, cr0
         and     al, 0FEh
         mov     cr0, eax
-        mov     al, 0Fh                 ; unmask NMI
+        xor     ax, ax                  ; real-mode base=0 with 64 KB limit
+        mov     ds, ax
+        mov     es, ax
+        o32 lgdt [bp-6]                 ; restore full 32-bit caller GDTR
+        mov     al, 0Fh                 ; unmask NMI now that CPU state is normal
         out     70h, al
         in      al, 71h
-        o32 lgdt [bp-6]                 ; restore full 32-bit caller GDTR
+
+        test    edx, edx
+        jz      .ok_nopm
+        test    byte [bp-7], 02h        ; caller had IF=1?
+        jz      .chunk
+        sti
+        nop
+        jmp     .chunk
+
 .ok_nopm:
         pop     edi
         pop     esi

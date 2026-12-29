@@ -96,7 +96,45 @@ xms_entry:
         cmp     byte [cs:g_inited], 1
         je      .ready
 
-        ; --- one-time init (first XMS call): atomic 0 -> 2 -> 1 under CLI ---
+        ; XMS 3.0 (CR5): Get XMS Version (AH=00h) MUST NOT initialize the engine,
+        ; hook INT 15h, or claim extended memory/DMA/CACHE before first real use!
+        test    ah, ah
+        jnz     .need_init
+        pushf                           ; preserve caller IF/DF
+        mov     ax, 0300h               ; XMS_VERSION_BCD
+        mov     bx, 0301h               ; XMS_INTERNAL_REV
+        xor     dx, dx                  ; tier 0: no HMA
+%if XMM_TIER >= 1
+        ; Query live INT 15h AH=88h (>= 64 KB => HMA exists) without hooking it
+        push    ax
+        mov     ah, 88h
+        clc
+        int     15h
+        jnc     .v_got
+        ; CF=1: CMOS fallback 0x17/0x18 under CLI
+        pushf
+        cli
+        mov     al, 17h
+        out     70h, al
+        in      al, 71h
+        mov     ah, al
+        mov     al, 18h
+        out     70h, al
+        in      al, 71h
+        xchg    al, ah
+        popf
+.v_got:
+        cmp     ax, 64
+        jb      .v_nohma
+        mov     dx, 1
+.v_nohma:
+        pop     ax
+%endif
+        popf
+        retf
+.need_init:
+
+        ; --- one-time init (first non-Version XMS call): atomic 0 -> 2 -> 1 under CLI ---
         pushf
         cli
         cld
@@ -426,20 +464,23 @@ cache_peek_thunk_:                      ; far unsigned int(unsigned long phys) (
         pushf
         cli
         cld
+        push    bx                      ; preserve all Watcom callee-saved regs (HR1)
+        push    cx
+        push    dx
+        push    di
         push    bp
         push    si
-        mov     bp, sp                  ; caller SS:BP -> [SI][BP][FLAGS]
+        mov     bp, sp                  ; caller SS:BP -> [SI][BP][DI][DX][CX][BX][FLAGS]
         mov     si, ss                  ; SI = caller SS
         xor     cx, cx
         mov     cl, [cs:g_nest]
         cmp     cl, 4
         jae     .pk_busy
         inc     byte [cs:g_nest]
-        push    bx
         mov     bx, cx
         shl     bx, 1
         mov     cx, [cs:slot_sp+bx]     ; CX = disjoint slot top
-        pop     bx
+        mov     bx, [bp+10]             ; reload caller BX (unused by peek, clean)
         push    cs
         pop     ss
         mov     sp, cx
@@ -448,7 +489,7 @@ cache_peek_thunk_:                      ; far unsigned int(unsigned long phys) (
         push    ds
         push    es
         mov     ds, si
-        mov     cl, [ds:bp+5]           ; caller FLAGS high byte (explicit DS:!)
+        mov     cl, [ds:bp+13]          ; caller FLAGS high byte (explicit DS:!)
         push    cs
         pop     ds
         push    cs
@@ -468,11 +509,19 @@ cache_peek_thunk_:                      ; far unsigned int(unsigned long phys) (
         mov     sp, bp
         pop     si
         pop     bp
+        pop     di
+        pop     dx
+        pop     cx
+        pop     bx
         popf
         retf
 .pk_busy:
         pop     si
         pop     bp
+        pop     di
+        pop     dx
+        pop     cx
+        pop     bx
         xor     ax, ax
         popf
         retf
@@ -481,9 +530,13 @@ cache_poke_thunk_:                      ; far void(unsigned long phys, unsigned 
         pushf
         cli
         cld
+        push    bx                      ; preserve all Watcom callee-saved regs (HR1)
+        push    cx
+        push    dx
+        push    di
         push    bp
         push    si
-        mov     bp, sp                  ; caller SS:BP -> [SI][BP][FLAGS]
+        mov     bp, sp                  ; caller SS:BP -> [SI][BP][DI][DX][CX][BX][FLAGS]
         mov     si, ss
         xor     cx, cx
         mov     cl, [cs:g_nest]
@@ -494,7 +547,7 @@ cache_poke_thunk_:                      ; far void(unsigned long phys, unsigned 
         mov     bx, cx
         shl     bx, 1
         mov     cx, [cs:slot_sp+bx]
-        pop     bx
+        pop     bx                      ; restore val in BX for cache_poke_c_
         push    cs
         pop     ss
         mov     sp, cx
@@ -503,7 +556,7 @@ cache_poke_thunk_:                      ; far void(unsigned long phys, unsigned 
         push    ds
         push    es
         mov     ds, si
-        mov     cl, [ds:bp+5]           ; caller FLAGS high byte (explicit DS:!)
+        mov     cl, [ds:bp+13]          ; caller FLAGS high byte (explicit DS:!)
         push    cs
         pop     ds
         push    cs
@@ -521,34 +574,37 @@ cache_poke_thunk_:                      ; far void(unsigned long phys, unsigned 
         pop     si
         mov     ss, si
         mov     sp, bp
-        pop     si
-        pop     bp
-        popf
-        retf
 .po_busy:
         pop     si
         pop     bp
+        pop     di
+        pop     dx
+        pop     cx
+        pop     bx
         popf
         retf
 
-cache_copy_thunk_:                      ; far void(void) (IF-preserving!)
+cache_copy_thunk_:                      ; far void(void) (IF-preserving, preserves all regs HR1!)
         pushf
         cli
         cld
+        push    ax
+        push    bx
+        push    cx
+        push    dx
+        push    di
         push    bp
         push    si
-        mov     bp, sp                  ; caller SS:BP -> [SI][BP][FLAGS]
+        mov     bp, sp                  ; caller SS:BP -> [SI][BP][DI][DX][CX][BX][AX][FLAGS]
         mov     si, ss
         xor     cx, cx
         mov     cl, [cs:g_nest]
         cmp     cl, 4
         jae     .cp_busy
         inc     byte [cs:g_nest]
-        push    bx
         mov     bx, cx
         shl     bx, 1
         mov     cx, [cs:slot_sp+bx]
-        pop     bx
         push    cs
         pop     ss
         mov     sp, cx
@@ -557,7 +613,7 @@ cache_copy_thunk_:                      ; far void(void) (IF-preserving!)
         push    ds
         push    es
         mov     ds, si
-        mov     cl, [ds:bp+5]           ; caller FLAGS high byte (explicit DS:!)
+        mov     cl, [ds:bp+15]          ; caller FLAGS high byte (explicit DS:!)
         push    cs
         pop     ds
         push    cs
@@ -575,13 +631,14 @@ cache_copy_thunk_:                      ; far void(void) (IF-preserving!)
         pop     si
         mov     ss, si
         mov     sp, bp
-        pop     si
-        pop     bp
-        popf
-        retf
 .cp_busy:
         pop     si
         pop     bp
+        pop     di
+        pop     dx
+        pop     cx
+        pop     bx
+        pop     ax
         popf
         retf
 %endif
@@ -595,7 +652,7 @@ g_inited        db 0                    ; 0=uninit, 1=ready, 2=init in progress
 g_is386         db 0                    ; 1 iff CPU is 386+ (gates the 32-bit super-fns, #70)
 %endif
         align   2
-slot_sp         dw drv_stack + 1536, drv_stack + 1152, drv_stack + 768, drv_stack + 384
+slot_sp         dw drv_stack + 2048, drv_stack + 1536, drv_stack + 1024, drv_stack + 512
 
 ;----------------------------------------------------------------------------
 ; Engine BSS (0xC000-based; zeroed by the one-time init)
@@ -606,7 +663,7 @@ g_nest:         resb 1                  ; active XMS dispatch nesting depth (0..
                 resb 1
 save_ss:        resw 1                  ; one-time INIT stack save only
 save_sp:        resw 1
-drv_stack:      resb 1536               ; 4 disjoint 384-byte reentrant slots
+drv_stack:      resb 2048               ; 4 disjoint 512-byte reentrant slots (CR2)
 drv_stack_top:
 %ifdef XMM_CACHE
 _cseam_peek_fp: resd 1                  ; runtime far ptr to cache_peek_thunk (built in hook)

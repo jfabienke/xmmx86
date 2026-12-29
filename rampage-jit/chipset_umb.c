@@ -93,9 +93,11 @@ static int enable_group(const chipset_ops_t *cs, int region, int *first_out)
         first = 0;
         count = 8;
     } else if (cs == &ops_sis_85c310) {
-        /* c17: C000-CFFF = 64 KB (regions 0..3); D000-DFFF enables C+D = 128 KB (0..7) */
-        first = 0;
-        count = (region >= 4) ? 8 : 4;
+        /* c17: non-overlapping 64 KB groups (0..3 = C, 4..7 = D); D requires
+         * C empty too (enforced by group_all_empty), and D rollback clears
+         * only SIS_R0_128K without disturbing an already-provisioned C group. */
+        first = region & ~3;
+        count = 4;
     } else if (cs == &ops_vlsi_vl82c20x || cs == &ops_ct_neat) {
         /* 64 KB granularity */
         first = region & ~3;
@@ -120,6 +122,10 @@ static int group_all_empty(const chipset_ops_t *cs, const uma_map_t *map, int re
         /* SCAT: per-16K shadow enable, but shared 32K ROMCS (0x48) & WP (0x49) */
         first = region & ~1;
         count = 2;
+    } else if (cs == &ops_sis_85c310 && region >= 4) {
+        /* SiS 85C310 128K mode maps C+D together: never enable D if C has ROM/excl */
+        first = 0;
+        count = 8;
     } else {
         count = enable_group(cs, region, &first);
     }
@@ -154,14 +160,22 @@ static void umb_dma_gate_init(void)
 }
 #endif
 
+/* File-scope buffers keep ~250 B off chip_init_stack so PCI BIOS INT 1Ah
+ * always receives >1,150 B of free stack (PCI BIOS 2.1 s3.1 requires >=1024 B).
+ * All arrays are fully initialized by chipset_umb_provision() before use. */
+static uma_map_t     g_umb_map;
+static unsigned int  g_umb_cand[UMA_BLOCKS];
+static unsigned int  g_umb_excl[UMA_BLOCKS];
+static unsigned char g_umb_visited[16];
+#ifdef PCI_CHIP
+static pci_reg_snap_t g_pci_snap[PCI_GROUP_SNAP_MAX];
+#endif
+
 /* excl_seg/excl_para reserve a live board frame (0/0 = none). Returns the number
  * of 16 KB blocks shadow-enabled (0 => no UMB-capable chipset, nothing changed). */
 unsigned int chipset_umb_provision(unsigned int excl_seg, unsigned int excl_para)
 {
     const chipset_ops_t *cs;
-    uma_map_t     map;
-    unsigned int  cand[UMA_BLOCKS];
-    unsigned int  excl[UMA_BLOCKS];
     int           nexcl = 0, ncand, i;
     unsigned int  done = 0;
 
@@ -171,52 +185,71 @@ unsigned int chipset_umb_provision(unsigned int excl_seg, unsigned int excl_para
 
     /* Expand the reserved board frame AND all user /EXCLUDE= ranges. */
     if (excl_para > 0 && (unsigned long)excl_seg + excl_para <= 0x10000UL)
-        add_excl_range(excl, &nexcl, excl_seg, (unsigned int)(excl_seg + excl_para));
+        add_excl_range(g_umb_excl, &nexcl, excl_seg, (unsigned int)(excl_seg + excl_para));
     for (i = 0; i < g_user_excl_n; i++)
-        add_excl_range(excl, &nexcl, g_user_excl[i].lo, g_user_excl[i].hi);
+        add_excl_range(g_umb_excl, &nexcl, g_user_excl[i].lo, g_user_excl[i].hi);
 
-    uma_scan(&map, excl, nexcl);                        /* classify: skip ROM/video/excl */
-    ncand = uma_umb_candidates(&map, cand, UMA_BLOCKS);
+    uma_scan(&g_umb_map, g_umb_excl, nexcl);            /* classify: skip ROM/video/excl */
+    ncand = uma_umb_candidates(&g_umb_map, g_umb_cand, UMA_BLOCKS);
 
 #ifdef DMA_GATE
     umb_dma_gate_init();                                 /* positive control on conv. RAM */
 #endif
 
     {
-        unsigned char visited[16];
-        for (i = 0; i < 16; i++) visited[i] = 0;
+        for (i = 0; i < 16; i++) g_umb_visited[i] = 0;
 
         /* Process shadow regions transactionally by hardware sharing group:
          * snapshot -> enable group -> verify/DMA-gate entire group -> restore
          * exact snapshot on ANY failure so a rejected sibling is never left
          * enabled (or re-enabled by a later sibling iteration!). */
         for (i = 0; i < ncand; i++) {
-            unsigned int seg = cand[i];
-            int region, first, count, r, ok = 1;
+            unsigned int seg = g_umb_cand[i];
+            int region, first, count, r, enabled_to, ok = 1;
+            int suntac_saved = 0;
+            unsigned char st_r06 = 0, st_r0a = 0, st_r0b = 0;
 #ifdef PCI_CHIP
-            pci_reg_snap_t snap[PCI_GROUP_SNAP_MAX];
             int nsnap = -1;
 #endif
             if (seg < UMA_C0000_SEG) continue;          /* A/B video: not a shadow region */
             region = (int)((seg - UMA_C0000_SEG) / UMA_BLK_PARA);
             if (region >= (int)cs->shadow_regions || region >= 16) continue;
-            if (visited[region]) continue;
+            if (g_umb_visited[region]) continue;
 
             count = enable_group(cs, region, &first);
             if (first < 0 || first + count > (int)cs->shadow_regions || first + count > 16)
                 continue;
-            for (r = first; r < first + count; r++) visited[r] = 1;
-            if (!group_all_empty(cs, &map, region)) continue;
+            for (r = first; r < first + count; r++) g_umb_visited[r] = 1;
+            if (!group_all_empty(cs, &g_umb_map, region)) continue;
 
 #ifdef PCI_CHIP
             if (cs == &ops_pci) {
-                nsnap = pci_group_snapshot(first, count, snap, PCI_GROUP_SNAP_MAX);
+                nsnap = pci_group_snapshot(first, count, g_pci_snap, PCI_GROUP_SNAP_MAX);
                 if (nsnap < 0) continue;
             }
 #endif
+            if (cs == &ops_suntac_st62c24x) {
+                st_r06 = legacy_read_reg(0xEC, 0xED, 0x06);
+                st_r0a = legacy_read_reg(0xEC, 0xED, 0x0A);
+                st_r0b = legacy_read_reg(0xEC, 0xED, 0x0B);
+                suntac_saved = 1;
+            }
+            enabled_to = first;
             for (r = first; r < first + count; r++) {
                 if (cs->shadow_set(r, SHADOW_RW) != HAL_OK) { ok = 0; break; }
+                enabled_to = r + 1;
             }
+#if defined(__WATCOMC__) && !defined(DMA_GATE)
+            /* Even without DMA_GATE, confirm hardware shadow actually yields
+             * writable RAM inside the transaction so dead/wrong-chipset writes
+             * roll back immediately instead of counting unbacked blocks (HR6). */
+            if (ok) {
+                for (r = first; r < first + count; r++) {
+                    unsigned int bseg = UMA_C0000_SEG + (unsigned int)r * UMA_BLK_PARA;
+                    if (!uma_probe_writable(bseg)) { ok = 0; break; }
+                }
+            }
+#endif
 #ifdef DMA_GATE
             if (ok) {
                 for (r = first; r < first + count; r++) {
@@ -231,11 +264,16 @@ unsigned int chipset_umb_provision(unsigned int excl_seg, unsigned int excl_para
             if (!ok) {
 #ifdef PCI_CHIP
                 if (cs == &ops_pci && nsnap >= 0) {
-                    pci_group_restore(snap, nsnap);
+                    if (!pci_group_restore(g_pci_snap, nsnap))
+                        break;                          /* PCI transport failed: stop probing */
                 } else
 #endif
-                {
-                    for (r = first + count - 1; r >= first; r--)
+                if (suntac_saved) {
+                    legacy_write_reg(0xEC, 0xED, 0x0A, st_r0a);
+                    legacy_write_reg(0xEC, 0xED, 0x0B, st_r0b);
+                    legacy_write_reg(0xEC, 0xED, 0x06, st_r06);
+                } else {
+                    for (r = enabled_to - 1; r >= first; r--)
                         (void)cs->shadow_set(r, SHADOW_DISABLED);
                 }
                 continue;

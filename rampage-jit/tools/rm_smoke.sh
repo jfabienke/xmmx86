@@ -1,17 +1,34 @@
 #!/bin/sh
 #============================================================================
-# tools/rm_smoke.sh - Run real-mode 16-bit QEMU smoke test against XMMX86.SYS
+# tools/rm_smoke.sh - Run hardened real-mode QEMU smoke test against XMMX86.SYS
 #
 # Usage: ./tools/rm_smoke.sh [path/to/xmmx86.sys]
 #============================================================================
 set -e
-cd "$(dirname "$0")/.."
 
-SYS="${1:-xmmx86.sys}"
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+if [ $# -ge 1 ]; then
+    SYS_ARG="$1"
+    case "$SYS_ARG" in
+        /*) SYS="$SYS_ARG" ;;
+        *)  SYS="$(pwd)/$SYS_ARG" ;;
+    esac
+else
+    SYS="$REPO_ROOT/xmmx86.sys"
+fi
+
 [ -f "$SYS" ] || { echo "ERROR: $SYS not found"; exit 1; }
+SZ="$(wc -c < "$SYS" | tr -d ' ')"
+if [ "$SZ" -ge 65536 ]; then
+    echo "ERROR: $SYS is $SZ bytes (>= 65536 byte real-mode .SYS limit)"
+    exit 1
+fi
+
 command -v nasm >/dev/null 2>&1 || { echo "ERROR: nasm not found"; exit 1; }
 command -v qemu-system-i386 >/dev/null 2>&1 || { echo "ERROR: qemu-system-i386 not found"; exit 1; }
+command -v python3 >/dev/null 2>&1 || { echo "ERROR: python3 not found"; exit 1; }
 
+cd "$REPO_ROOT"
 TMPDIR="$(mktemp -d -t xmmx86_rm_smoke.XXXXXX)"
 trap 'rm -rf "$TMPDIR"' EXIT
 
@@ -23,18 +40,29 @@ dd if="$SYS" of="$TMPDIR/floppy.img" bs=512 seek=9 conv=notrunc status=none
 
 OUT="$TMPDIR/serial.log"
 set +e
-qemu-system-i386 \
-    -machine pc -cpu 486 -m 8M \
-    -drive format=raw,file="$TMPDIR/floppy.img",if=floppy \
-    -boot a \
-    -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
-    -debugcon file:"$OUT" \
-    -display none -no-reboot
+python3 - "$TMPDIR/floppy.img" "$OUT" <<'PY'
+import subprocess, sys
+cmd = [
+    "qemu-system-i386",
+    "-machine", "pc", "-cpu", "486", "-m", "8M",
+    "-drive", f"format=raw,file={sys.argv[1]},if=floppy",
+    "-boot", "a",
+    "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
+    "-debugcon", f"file:{sys.argv[2]}",
+    "-display", "none", "-no-reboot",
+]
+try:
+    r = subprocess.run(cmd, timeout=15)
+    sys.exit(r.returncode)
+except subprocess.TimeoutExpired:
+    print("ERROR: QEMU smoke test timed out after 15s", file=sys.stderr)
+    sys.exit(124)
+PY
 RC=$?
 set -e
 
-cat "$OUT"
-if grep -q "RESULT: ALL REAL-MODE CHECKS PASSED" "$OUT" && [ "$RC" -eq 1 ]; then
+[ -f "$OUT" ] && cat "$OUT"
+if [ -f "$OUT" ] && grep -q "RESULT: ALL REAL-MODE CHECKS PASSED" "$OUT" && [ "$RC" -eq 1 ]; then
     exit 0
 fi
 echo "ERROR: real-mode smoke test failed (qemu exit=$RC)"

@@ -38,7 +38,7 @@ typedef struct {
 } pci_reg_snap_t;
 #define PCI_GROUP_SNAP_MAX 24
 int  pci_group_snapshot(int first_region, int count, pci_reg_snap_t *snap, int max_snap);
-void pci_group_restore(const pci_reg_snap_t *snap, int n);
+int  pci_group_restore(const pci_reg_snap_t *snap, int n);
 
 /* Low-level PCI BIOS transport (target: INT 1Ah; host: simulated). Exposed for
  * unit tests. bdf = (bus << 8) | (dev << 3) | func, matching PCI BIOS BX. */
@@ -58,6 +58,8 @@ void          pcisim_set(unsigned int bdf, unsigned int reg, unsigned char val);
 void          pcisim_set_mech1(int on);
 /* Model pre-386 CPUs (is386=0) to prove mechanism #1's .386 32-bit I/O is never run. */
 void          pcisim_set_cpu(int is386);
+/* Model PCI BIOS B102h transport errors (AH != 00h/86h) for HR7 testing. */
+void          pcisim_set_find_err(int err);
 #endif
 
 #endif /* CK_PCI_H */

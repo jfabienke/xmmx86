@@ -80,21 +80,23 @@ unsigned int dma_mark_noncacheable(unsigned long base_kb, unsigned long size_kb)
     if (size_kb == 0UL || base_u == 0UL || base_u > 255UL) return 0;
 
     /* C&T SCAT (82C235/82C236): exact versions {0x01, 0x04, 0x13} matching
-     * ck286.c ct_scat_probe() + reg 0x48 != 0xFF -> boundary reg 0x1C (64 KB). */
+     * ck286.c ct_scat_probe() + reg 0x48 != 0xFF -> boundary reg 0x1C (64 KB).
+     * Verify readback matches before reporting success (HR9). */
     r40 = cfg22_rd(0x40);
     r48 = cfg22_rd(0x48);
     if ((r40 == 0x01 || r40 == 0x04 || r40 == 0x13) && r48 != 0xFF) {
         cfg22_wr(0x1C, (unsigned char) base_u);
-        return 1;
+        return (cfg22_rd(0x1C) == (unsigned char) base_u) ? 1u : 0u;
     }
 
-    /* Forex FRX36C300: reg 0x09 & 0xE0 == 0xC0 -> boundary reg 0x15 (1 MB units). */
+    /* Forex FRX36C300: reg 0x09 & 0xE0 == 0xC0 -> boundary reg 0x15 (1 MB units).
+     * Verify readback matches before reporting success (HR9). */
     r09 = cfg22_rd(0x09);
     if (r09 != 0xFF && (r09 & 0xE0) == 0xC0) {
         unsigned long mb = base_kb >> 10;
         if (mb == 0UL || mb > 255UL) return 0;
         cfg22_wr(0x15, (unsigned char) mb);
-        return 1;
+        return (cfg22_rd(0x15) == (unsigned char) mb) ? 1u : 0u;
     }
 
     return 0;

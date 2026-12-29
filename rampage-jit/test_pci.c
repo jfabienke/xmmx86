@@ -160,6 +160,27 @@ int main(void)
     pcisim_add(0x0000, 0x1106, 0x3091);
     pcisim_add(0x0038, 0x1106, 0x0686);
     chk("VIA 3091 + 0686 blacklisted -> probe() == 0", ops_pci.probe() == 0);
+    chk("pci_was_rejected() == 1", pci_was_rejected() == 1);
+
+    /* ---- HR7: BIOS transport error on VIA 3091 companion lookup MUST reject ---- */
+    printf("[HR7: BIOS B102h transport error aborts instead of falling through]\n");
+    pcisim_reset();
+    pcisim_add(0x0000, 0x1106, 0x3091);
+    pcisim_set_find_err(1);
+    chk("VIA 3091 + B102h error -> probe() == 0", ops_pci.probe() == 0);
+    chk("VIA 3091 + B102h error -> pci_was_rejected() == 1", pci_was_rejected() == 1);
+
+    /* ---- MR6: companion shared bits included in pci_region_granularity ---- */
+    printf("[MR6: Intel 430FX E-segment companion bits form 64 KB group]\n");
+    pcisim_reset();
+    pcisim_add(0x0000, 0x8086, 0x122D);
+    pcisim_add(0x0008, 0x8086, 0x122E);
+    chk("probe() matches 430FX", ops_pci.probe() == 1);
+    {
+        int first = -1;
+        int cnt = pci_region_granularity(R_E0000, &first);
+        chk("430FX E0000 granularity == 4 (64 KB shared PIIX 0x4E/0x69)", cnt == 4 && first == 8);
+    }
 
     printf("--------------------------------------------\n");
     printf("ck_pci: %d passed, %d failed\n", g_pass, g_fail);

@@ -223,7 +223,8 @@ fi
 echo
 echo "### INT 67h trampoline + EMMXXXX0 device (NASM assemble check) ###"
 if command -v nasm >/dev/null 2>&1; then
-    nasm -f obj ems67.asm -o /tmp/rampage_ems67.obj && echo "ems67.asm: assembles OK"
+    nasm -f obj ems67.asm -o /tmp/rampage_ems67.obj
+    echo "ems67.asm: assembles OK"
     rm -f /tmp/rampage_ems67.obj
 else
     echo "ems67.asm: skipped (nasm not on PATH)"

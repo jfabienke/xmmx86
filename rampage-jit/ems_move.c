@@ -228,7 +228,15 @@ unsigned char ems_move(const ems_move_t *m, int exchange)
     overlap = regions_overlap(m, &reverse);
     if (overlap && exchange) return EMS_ERR_EXCH_OVERLAP;   /* 97h */
 
+#ifdef __WATCOMC__
+    {
+        unsigned int sflags = emv_irq_save_cli();
+        ems_phys_snapshot(snap);             /* atomic snapshot of caller's mapping (HR2) */
+        emv_irq_restore(sflags);
+    }
+#else
     ems_phys_snapshot(snap);                 /* preserve the caller's mapping */
+#endif
     st = EMS_OK;
 
     if (overlap && reverse) {
@@ -251,8 +259,8 @@ unsigned char ems_move(const ems_move_t *m, int exchange)
             chunk = (unsigned int)room;
 
 #ifdef __WATCOMC__
-            /* Hold CLI across map + bounce so an ISR INT 67h cannot remap our
-             * borrowed physical windows mid-copy (H1). */
+            /* Hold CLI across map + bounce + restore-to-caller-snap so an ISR
+             * firing between chunks NEVER sees our temporary mappings (HR2)! */
             flags = emv_irq_save_cli();
 #endif
             st = map_rev_slice(m->src_type, m->src_handle, sbase + remaining - chunk,
@@ -264,7 +272,9 @@ unsigned char ems_move(const ems_move_t *m, int exchange)
             if (st == EMS_OK)
                 bounce_rev(dseg, doff, sseg, soff, chunk);
 #ifdef __WATCOMC__
+            rst = ems_phys_restore(snap);
             emv_irq_restore(flags);
+            if (st == EMS_OK && rst != EMS_OK) st = rst;
 #endif
             if (st != EMS_OK) break;
             remaining -= chunk;
@@ -297,7 +307,9 @@ unsigned char ems_move(const ems_move_t *m, int exchange)
             if (st == EMS_OK)
                 bounce(dseg, doff, sseg, soff, chunk, exchange);
 #ifdef __WATCOMC__
+            rst = ems_phys_restore(snap);
             emv_irq_restore(flags);
+            if (st == EMS_OK && rst != EMS_OK) st = rst;
 #endif
             if (st != EMS_OK) break;
 
@@ -307,7 +319,15 @@ unsigned char ems_move(const ems_move_t *m, int exchange)
         }
     }
 
+#ifdef __WATCOMC__
+    {
+        unsigned int flags = emv_irq_save_cli();
+        rst = ems_phys_restore(snap);        /* final atomic restore (HR2) */
+        emv_irq_restore(flags);
+    }
+#else
     rst = ems_phys_restore(snap);            /* restore the caller's mapping  */
+#endif
     if (st  != EMS_OK) return st;
     if (rst != EMS_OK) return rst;
     return overlap ? EMS_ERR_MOVE_OVERLAP : EMS_OK;

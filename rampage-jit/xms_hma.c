@@ -21,6 +21,7 @@ static int vdisk_sig_at(unsigned int seg, unsigned int off)
     return (p[0] == 'V' && p[1] == 'D' && p[2] == 'I' && p[3] == 'S' && p[4] == 'K');
 }
 
+/* Returns 1 if VDISK detected, 0 if absent, -1 if A20 failed (fail-closed MR3). */
 static int hma_vdisk_present(void)
 {
     const unsigned int __far *ivt19 = (const unsigned int __far *) MK_FP(0x0000u, 0x0019u * 4u);
@@ -30,10 +31,9 @@ static int hma_vdisk_present(void)
     {
         int saved_a20 = 0;
         unsigned char a20err = 0;
-        if (xms_a20_move_enter(&saved_a20, &a20err)) {
-            if (vdisk_sig_at(0xFFFFu, 0x0023u)) found = 1;
-            (void)xms_a20_move_leave(saved_a20, &a20err);
-        }
+        if (!xms_a20_move_enter(&saved_a20, &a20err)) return -1;
+        if (vdisk_sig_at(0xFFFFu, 0x0023u)) found = 1;
+        if (!xms_a20_move_leave(saved_a20, &a20err)) return -1;
     }
     return found;
 }
@@ -65,7 +65,11 @@ int xms_hma_request(unsigned int bytes, unsigned char *err)
     if (!g_hma_exists) { if (err) *err = XMS_ERR_HMA_NOT_EXIST; return 0; }   /* 0x90 */
     if (g_hma_alloc)   { if (err) *err = XMS_ERR_HMA_IN_USE;    return 0; }   /* 0x91 */
 #if defined(__WATCOMC__)
-    if (hma_vdisk_present()) { if (err) *err = XMS_ERR_VDISK; return 0; }     /* 0x81 */
+    {
+        int vd = hma_vdisk_present();
+        if (vd > 0) { if (err) *err = XMS_ERR_VDISK; return 0; }             /* 0x81 */
+        if (vd < 0) { if (err) *err = XMS_ERR_A20;   return 0; }             /* 0x82 fail-closed */
+    }
 #endif
     if (bytes != XMS_HMA_REQUEST_ALL) {      /* applications are HMAMIN-gated */
         if ((unsigned long) bytes < (unsigned long) g_hmamin_kb * 1024UL) {

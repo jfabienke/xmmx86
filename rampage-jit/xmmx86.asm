@@ -84,9 +84,8 @@ old_2f    dd    0
 old_15    dd    0                        ; chained INT 15h vector (tier >= 1)
 eng_entry dd    0                        ; far ptr to the engine (UMB:0, or low fallback)
 cur_tier  db    0                        ; CPU tier (0=8086, 1=286, 2=386+)
-int15_active db 0                        ; 1 once first non-Version XMS call runs (XMS 3.0)
-boot_ext_ok db  0                        ; 1 iff INT 15h/88h (or CMOS fallback) captured at INIT
-boot_ext_kb_v dw 0                       ; INT 15h AH=88h KB minus any REMP384 teardown
+int15_hooked db 0                        ; 1 once first non-Version XMS call hooked INT 15h (CR5)
+boot_recl_kb dw 0                        ; REMP384/OPTi reclaimed KB at INIT (deducted at first use)
 ; Resident copy of sel_engend: _ITEXT sel_* are clobbered by copy-down, and
 ; finalize_low clobbers AX writing boot_ext_* and calling *_present.
 r_engend     dw 0
@@ -231,9 +230,35 @@ int2f_handler:
         iret
 
 ;----------------------------------------------------------------------------
-; INT 15h handler (resident, hooked on tier >= 1):
-;   - AH=88h: chain to old_15 until first non-Version XMS call (int15_active=1),
-;     per XMS 3.0 contract; once active, report 0 KB (AX=0, CF=0).
+; hook_2f (resident _TEXT): chain + install our INT 2Fh handler ONLY AFTER
+; eng_entry and the engine image are completely populated (HR12). Does NOT
+; hook INT 15h -- XMS 3.0 defers INT 15h hooking to the first non-Version call!
+;----------------------------------------------------------------------------
+hook_2f:
+        push    ax
+        push    bx
+        push    dx
+        push    ds
+        push    es
+        mov     ax, 352Fh
+        int     21h
+        mov     [cs:old_2f], bx
+        mov     [cs:old_2f+2], es
+        mov     ax, cs
+        mov     ds, ax
+        mov     dx, int2f_handler
+        mov     ax, 252Fh
+        int     21h
+        pop     es
+        pop     ds
+        pop     dx
+        pop     bx
+        pop     ax
+        ret
+
+;----------------------------------------------------------------------------
+; INT 15h handler (resident, hooked lazily on first non-Version XMS call, CR5):
+;   - AH=88h: report 0 KB (AX=0, CF=0) since XMS now owns extended memory.
 ;   - AH=87h: preserve physical A20 state across BIOS extended block move.
 ;   - All other functions: chain directly to old_15.
 ;----------------------------------------------------------------------------
@@ -250,8 +275,6 @@ int15_handler:
 .chain15:
         jmp     far [cs:old_15]
 .h88:
-        cmp     byte [cs:int15_active], 0
-        je      .chain_chk              ; XMS 3.0: do not hide ext mem before first non-Ver call
         xor     ax, ax
         push    bp
         mov     bp, sp
@@ -293,7 +316,8 @@ int15_handler:
         add     sp, 6                   ; drop [BIOS_FLAGS][a20_pre][orig_AX]
         iret
 
-; Read-only physical A20 check (0000:0000 vs FFFF:0010, 32 words). Returns AL=1 on, 0 off.
+; Physical A20 check (0000:0000 vs FFFF:0010, 32 words + CLI tie-breaker if
+; all 32 words happen to match identically, HR3). Returns AL=1 on, 0 off.
 stub_a20_test:
         push    cx
         push    si
@@ -309,8 +333,19 @@ stub_a20_test:
         mov     cx, 32
         cld
         repe    cmpsw
+        jne     .sat_on
+        ; All 32 words equal: brief CLI tie-breaker on 0000:0000 (never writes FFFF:0010)
+        pushf
+        cli
+        mov     ax, [ds:0]
+        not     word [ds:0]
+        mov     cx, [ds:0]
+        cmp     [es:0010h], cx
+        mov     [ds:0], ax
+        popf
         mov     al, 0
-        je      .sat_ret
+        je      .sat_ret                ; mirrored -> wrapped -> A20 off
+.sat_on:
         mov     al, 1
 .sat_ret:
         pop     es
@@ -366,6 +401,13 @@ stub_a20_set:
         or      al, 02h
 .sas_p92_wr:
         out     92h, al
+        ; Bounded settle/verify loop for Port 92h A20 transition (HR3)
+        mov     cx, 64
+.sas_p92_vfy:
+        call    stub_a20_test
+        cmp     al, dl
+        je      .sas_done
+        loop    .sas_p92_vfy
 .sas_done:
         pop     dx
         pop     cx
@@ -403,12 +445,64 @@ xms_entry_tramp:
         nop
         nop
 .xms_go:
-        ; Activate INT 15h AH=88h interception on the first non-Version XMS call
+        ; XMS 3.0 (CR5): capture live INT 15h AH=88h and hook IVT 15h ONLY on the
+        ; FIRST non-Version (AH != 00h) XMS call, never at DEVICE= INIT!
         pushf
+        cmp     byte [cs:int15_hooked], 0
+        jne     .xms_go_done
         test    ah, ah
-        jz      .xms_ver
-        mov     byte [cs:int15_active], 1
-.xms_ver:
+        jz      .xms_go_done
+        cli
+        cmp     byte [cs:int15_hooked], 0
+        jne     .xms_go_done
+        mov     byte [cs:int15_hooked], 1
+        cmp     byte [cs:cur_tier], 1
+        jb      .xms_go_done
+        push    ax
+        push    bx
+        push    dx
+        push    es
+        ; Query LIVE INT 15h AH=88h (after any post-CONFIG.SYS legacy drivers!)
+        mov     ah, 88h
+        clc
+        int     15h
+        jnc     .x15_got
+        ; CF=1: read CMOS extended memory KB (reg 0x17 lo, 0x18 hi) under CLI
+        mov     al, 17h
+        out     70h, al
+        in      al, 71h
+        mov     ah, al
+        mov     al, 18h
+        out     70h, al
+        in      al, 71h
+        xchg    al, ah
+.x15_got:
+        ; Deduct any CHIP REMP384/OPTi reclaimed KB
+        mov     dx, [cs:boot_recl_kb]
+        cmp     ax, dx
+        jae     .x15_sub
+        xor     ax, ax
+        jmp     short .x15_wr
+.x15_sub:
+        sub     ax, dx
+.x15_wr:
+        les     bx, [cs:eng_entry]
+        mov     [es:bx+8], ax           ; engine boot_ext_kb
+        mov     word [es:bx+10], 1      ; engine boot_ext_valid = 1
+        ; Hook IVT 15h directly under CLI (DOS INT 21h is not reentrant here)
+        xor     ax, ax
+        mov     es, ax
+        mov     ax, [es:15h*4]
+        mov     [cs:old_15], ax
+        mov     ax, [es:15h*4+2]
+        mov     [cs:old_15+2], ax
+        mov     word [es:15h*4], int15_handler
+        mov     [es:15h*4+2], cs
+        pop     es
+        pop     dx
+        pop     bx
+        pop     ax
+.xms_go_done:
         popf
         jmp     far [cs:eng_entry]
 
@@ -712,19 +806,15 @@ finalize_low:
         pop     es
         mov     word [cs:eng_entry], init_base
         mov     [cs:eng_entry+2], cs
-        ; Pass DEVICE= INIT INT 15h AH=88h capture into engine boot header (offsets 8,10)
-        mov     ax, [cs:boot_ext_kb_v]
-        mov     [cs:init_base+8], ax
-        xor     ax, ax
-        mov     al, [cs:boot_ext_ok]
-        mov     [cs:init_base+10], ax
+        ; Engine and eng_entry are now live: safe to advertise INT 2Fh (HR12)!
+        call    hook_2f
 %ifdef EMS
         call    ems_present             ; tier-0: place + probe the EMS blob (sets ems_kept + r_ems_end)
 %endif
 %ifdef CACHE
         call    cache_present           ; tier-1/2: place + probe the caching blob (sets cache_kept)
 %endif
-        mov     ax, [cs:r_engend]       ; reload: header pokes and *_present clobbered AX
+        mov     ax, [cs:r_engend]       ; reload: *_present clobbered AX
 %ifdef EMS
         cmp     byte [cs:ems_kept], 0
         je      .resend
@@ -776,34 +866,8 @@ do_init:
 %endif
         call    detect_tier             ; AL = 0 (8086) / 1 (286) / 2 (386+)
         mov     [cs:cur_tier], al       ; remember tier (gates INT 15h, CHIP, EMS, CACHE)
-        ; Capture BIOS INT 15h AH=88h extended memory NOW (before CHIP REMP384
-        ; teardown and before hooking INT 15h). If BIOS returns CF=1 (unsupported),
-        ; fall back to CMOS 0x17/0x18 right here so REMP384 deduction applies and
-        ; our own INT 15h hook never blocks the CMOS fallback! Tier 1/2 only.
-        cmp     al, 1
-        jb      .no15cap
-        push    ax
-        mov     ah, 88h
-        clc
-        int     15h
-        jnc     .got15
-        ; CF=1: read CMOS extended memory KB (reg 0x17 lo, 0x18 hi) under CLI
-        pushf
-        cli
-        mov     al, 17h
-        out     70h, al
-        in      al, 71h
-        mov     ah, al                  ; save lo byte in AH temporarily
-        mov     al, 18h
-        out     70h, al
-        in      al, 71h
-        xchg    al, ah                  ; AX = (reg18 << 8) | reg17
-        popf
-.got15:
-        mov     [cs:boot_ext_kb_v], ax
-        mov     byte [cs:boot_ext_ok], 1
-        pop     ax
-.no15cap:
+        ; Note (CR5): INT 15h AH=88h capture and IVT 15h hook are deferred to the
+        ; first non-Version XMS call (xms_entry_tramp) per XMS 3.0 spec!
 %ifdef CACHE
         ; Skip CACHE UMA/board probing when user opted out via /CLAIM=0-0 (H11).
         cmp     al, 1
@@ -975,18 +1039,9 @@ do_init:
         call    far [cs:chip_prov_ptr]  ; -> DX:AX = (reclaimed_kb<<16)|blocks
         pop     es
         pop     ds
-        ; Deduct any REMP384 teardown KB from boot_ext_kb_v so XMS never hands
-        ; out the vanished top 384 KB as open-bus extended memory.
-        test    dx, dx
-        jz      .nochip
-        cmp     byte [cs:boot_ext_ok], 0
-        je      .nochip
-        cmp     [cs:boot_ext_kb_v], dx
-        jae     .sub_remp
-        mov     word [cs:boot_ext_kb_v], 0
-        jmp     .nochip
-.sub_remp:
-        sub     [cs:boot_ext_kb_v], dx
+        ; Record any REMP384/OPTi reclaimed KB so xms_entry_tramp deducts it from
+        ; the live INT 15h AH=88h size captured on first non-Version XMS call.
+        mov     [cs:boot_recl_kb], dx
 .nochip:
 %endif
         mov     ax, [cs:sel_engpara]
@@ -1021,16 +1076,10 @@ do_init:
         rep     movsb
         pop     ds
 
-        ; --- eng_entry -> UMB:0, pass boot INT 15h capture into header ---
+        ; --- eng_entry -> UMB:0 (boot_ext_* populated lazily on first non-Version call) ---
         mov     ax, [cs:umb_seg]
         mov     word [cs:eng_entry], 0
         mov     [cs:eng_entry+2], ax
-        mov     es, ax
-        mov     ax, [cs:boot_ext_kb_v]
-        mov     [es:8], ax              ; boot_ext_kb
-        xor     ax, ax
-        mov     al, [cs:boot_ext_ok]
-        mov     [es:10], ax             ; boot_ext_valid
 
 %ifdef LHTRACE
         mov     al, 06Ah                ; stage: high-placed, INT 2Fh next
@@ -1103,11 +1152,10 @@ do_init:
         add     si, 2
         loop    .pf
 .relocdone:
-        call    hook_2f                 ; hook while _ITEXT (incl. hook_2f) is intact
         mov     si, [cs:sel_blob]       ; source for the copy-down
         mov     cx, [cs:sel_size]       ; byte count
         mov     ax, [cs:sel_engend]     ; resident-end = init_base + this
-        jmp     finalize_low            ; -> resident _TEXT (clobbers _ITEXT)
+        jmp     finalize_low            ; -> resident _TEXT (copies down, then hooks INT 2Fh)
 
 ;----------------------------------------------------------------------------
 ; detect_tier: AL = 0 (8086/88) / 1 (286) / 2 (386+). FLAGS bits 12-15 behaviour
@@ -1208,32 +1256,7 @@ sel_rcount  dw  0
 sel_engend  dw  0
 sel_engpara dw  0
 
-;----------------------------------------------------------------------------
-; hook_2f: chain + install our INT 2Fh handler (and INT 15h AH=88h on tier >= 1)
-;----------------------------------------------------------------------------
-hook_2f:
-        mov     ax, 352Fh
-        int     21h
-        mov     [cs:old_2f], bx
-        mov     [cs:old_2f+2], es
-        push    ds
-        mov     ax, cs
-        mov     ds, ax
-        mov     dx, int2f_handler
-        mov     ax, 252Fh
-        int     21h
-        cmp     byte [cs:cur_tier], 1
-        jb      .no15hook
-        mov     ax, 3515h
-        int     21h
-        mov     [cs:old_15], bx
-        mov     [cs:old_15+2], es
-        mov     dx, int15_handler
-        mov     ax, 2515h
-        int     21h
-.no15hook:
-        pop     ds
-        ret
+; (hook_2f moved to resident _TEXT so finalize_low calls it AFTER copy-down, HR12)
 
 ;----------------------------------------------------------------------------
 ; uma_find: scan UMA_LO..UMA_HI for [cs:eng_para] contiguous RAM paragraphs,
@@ -1442,7 +1465,7 @@ parse_opts:
         cmp     cx, 0A000h
         jb      .scan                   ; below UMA -> invalid, ignore
         cmp     dx, cx
-        jb      .scan                   ; inverted range -> invalid, ignore
+        jbe     .scan                   ; empty or inverted range -> invalid, ignore (MR2)
 .o_claim_ok:
         mov     [cs:uma_lo], cx
         mov     [cs:uma_hi], dx
@@ -1556,6 +1579,7 @@ parse_range:
         ret
 
 ; parse_hex4: ds:si -> 1..4 hex digits -> bx, CF=1 if ok, si advanced.
+; Rejects >4 hex digits (e.g. D000-E0000) instead of silently truncating (MR2).
 parse_hex4:
         push    cx
         xor     cx, cx                  ; digit count (1..4)
@@ -1573,12 +1597,18 @@ parse_hex4:
         inc     cx
         cmp     cx, 4
         jb      .h4
+        ; Reject 5th consecutive hex digit (oversized segment value)
+        mov     al, [si]
+        call    hexval
+        jc      .h4bad_pop
 .h4end:
         test    cx, cx
         pop     cx
         jz      .h4bad
         stc
         ret
+.h4bad_pop:
+        pop     cx
 .h4bad:
         clc
         ret

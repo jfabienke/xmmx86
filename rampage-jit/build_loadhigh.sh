@@ -38,6 +38,10 @@ for tool in wcc wlink nasm python3; do
   command -v "$tool" >/dev/null 2>&1 || { echo "ERROR: required tool '$tool' not found on PATH"; exit 1; }
 done
 [ -n "${WATCOM:-}" ] && [ -d "$WATCOM/lib286/dos" ] || { echo "ERROR: WATCOM env var must point to Open Watcom root (missing \$WATCOM/lib286/dos)"; exit 1; }
+if [ -n "$NOCHIP" ] && { [ -n "$PCI" ] || [ -n "$DMAGATE" ]; }; then
+  echo "ERROR: NOCHIP=1 cannot be combined with PCI=1 or DMAGATE=1" >&2
+  exit 1
+fi
 
 # Purge stale per-flavor objects/blobs so build knobs never mix silently
 rm -f xmmx86.sys xmmx86.obj *.t*.obj *.ems.obj *.cache.obj *.chip.obj \
@@ -109,7 +113,7 @@ build_tier() {  # $1=tier  $2=C source list (space)  $3=link objs (comma)  $4=xm
   XC=""
   [ "$V" = "x" ] && XC="-dXMM_CACHE"
   OBJ3=$(echo "$3" | sed "s/\.t$T\.obj/.t$T$V.obj/g")
-  for c in $2; do wcc $CFLAGS -dXMM_TIER=$T $XC $DNDEF -fo=$c.t$T$V.obj $c.c; done
+  for c in $2; do wcc $CFLAGS -dXMM_TIER=$T -dXMM_ENGINE $XC $DNDEF -fo=$c.t$T$V.obj $c.c; done
   nasm -f obj -dXMM_TIER=$T $XC $4 xmmeng.asm -o xmmeng.t$T$V.obj
   link_eng eng_t$T$V.bin    ""              "op map=eng_t$T$V.map" "$OBJ3"
   link_eng eng_t$T${V}a.bin "OFFSET=0x800"  ""                     "$OBJ3"
@@ -260,10 +264,6 @@ fi
 # no-ops on machines with no recognized shadow chipset, so it is harmless there.
 # The blob is INIT-only (reclaimed, zero resident bytes) but adds ~8 KB to the .SYS
 # file on disk. Build the lean, byte-identical resident (no chipset UMBs) with NOCHIP=1.
-if [ -n "$NOCHIP" ] && { [ -n "$PCI" ] || [ -n "$DMAGATE" ]; }; then
-  echo "ERROR: NOCHIP=1 cannot be combined with PCI=1 or DMAGATE=1" >&2
-  exit 1
-fi
 if [ -n "$PCI" ] || [ -n "$DMAGATE" ]; then CHIP=1; fi
 if [ -z "$NOCHIP" ] && [ -z "$CACHE" ]; then CHIP=1; fi
 CHIP_STUB=""
@@ -287,11 +287,11 @@ if [ -n "$CHIP" ]; then
   if [ -n "$PCI" ]; then
     echo "== PCI: adding the PCI host-bridge shadow-UMB provider to the CHIP blob =="
     PCID="-dPCI_CHIP"
-    wcc $CFLAGS -dXMM_TIER=1 -dPCI_CHIP -fo=ck_pci.chip.obj ck_pci.c
+    wcc $CFLAGS -dXMM_TIER=1 -dCHIP_MIN -dPCI_CHIP -fo=ck_pci.chip.obj ck_pci.c
     PCIOBJ=",ck_pci.chip.obj"
   fi
   for c in chipset_umb ck286 ck_shadow ck_io umamap uma_io; do
-    wcc $CFLAGS -dXMM_TIER=1 -dCHIP_BLOB $DMAD $PCID -fo=$c.chip.obj $c.c
+    wcc $CFLAGS -dXMM_TIER=1 -dCHIP_BLOB -dCHIP_MIN $DMAD $PCID -fo=$c.chip.obj $c.c
   done
   nasm -f obj $PCID chip_head.asm -o chip_head.obj
   CHIPOBJS="chip_head.obj,chipset_umb.chip.obj,ck286.chip.obj,ck_shadow.chip.obj,ck_io.chip.obj,umamap.chip.obj,uma_io.chip.obj${DMAOBJ}${PCIOBJ}"

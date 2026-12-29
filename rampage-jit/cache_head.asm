@@ -141,14 +141,22 @@ cache_umapin_thunk:
         retf                            ; DX:AX = (pool_pages << 16) | claim_seg
 
 cache_seed_entry:
+        ; Preserve ALL Watcom callee-saved regs (BX/CX/DX/SI/DI/BP/DS/ES, HR1)
         pushf
         cli
         cld
-        push    bp                      ; preserve Watcom callee-saved BP
+        push    bx
+        push    cx
+        push    dx
+        push    si
+        push    di
+        push    bp
+        push    ds
+        push    es
         mov     [cs:cache_isave_ss], ss
         mov     [cs:cache_isave_sp], sp
         mov     bp, sp
-        mov     dx, [bp+2]              ; saved caller FLAGS (above pushed BP)
+        mov     dx, [bp+16]             ; saved caller FLAGS (above 8 pushed regs)
         mov     ax, cs
         mov     ss, ax
         mov     sp, cache_init_stack_top
@@ -162,27 +170,41 @@ cache_seed_entry:
         cli
         mov     ss, [cache_isave_ss]
         mov     sp, [cache_isave_sp]
+        pop     es
+        pop     ds
         pop     bp
+        pop     di
+        pop     si
+        pop     dx
+        pop     cx
+        pop     bx
         popf
         retf
 
 ;----------------------------------------------------------------------------
 ; cache_move_entry: runtime windowed XMS Move over the bank-switched board.
-; Preserves Watcom callee-saved BP and caller IF/DF, and rejects nested moves
-; so cache_init_stack_top and g_cache_cfg are never overwritten by re-entry.
+; Preserves ALL Watcom callee-saved regs (BX/CX/DX/SI/DI/BP/DS/ES, HR1) and
+; caller IF/DF, and rejects nested moves so stack/cfg are never overwritten.
 ;----------------------------------------------------------------------------
 cache_move_entry:
         pushf
         cli
         cld
-        push    bp                      ; preserve Watcom callee-saved BP
+        push    bx
+        push    cx
+        push    dx
+        push    si
+        push    di
+        push    bp
+        push    ds
+        push    es
         cmp     byte [cs:g_cache_mv_busy], 0
         jne     .mv_busy
         mov     byte [cs:g_cache_mv_busy], 1
         mov     bx, ss
         mov     dx, sp
         mov     bp, sp
-        mov     cx, [bp+2]              ; saved caller FLAGS (above pushed BP)
+        mov     cx, [bp+16]             ; saved caller FLAGS (above 8 pushed regs)
         mov     ax, cs
         mov     ss, ax
         mov     sp, cache_init_stack_top
@@ -201,11 +223,15 @@ cache_move_entry:
         pop     bx
         mov     ss, bx
         mov     sp, dx
-        pop     bp
-        popf
-        retf
 .mv_busy:
+        pop     es
+        pop     ds
         pop     bp
+        pop     di
+        pop     si
+        pop     dx
+        pop     cx
+        pop     bx
         popf
         retf
 

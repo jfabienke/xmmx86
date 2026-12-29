@@ -77,30 +77,31 @@ static void ok_fail(xms_regs_t *r, int ok, unsigned char err)
 #if defined(__WATCOMC__) && XMM_TIER >= 1
 static int g_fast_tested = 0;
 
-static void fast_path_ensure(unsigned long fallback_lin)
+static unsigned int xc_irq_save_cli(void);
+#pragma aux xc_irq_save_cli = "pushf" "pop ax" "cli" value [ax];
+static void xc_irq_restore(unsigned int f);
+#pragma aux xc_irq_restore = "push ax" "popf" parm [ax];
+
+/* Retryable fallback ONLY if xms_driver_init() could not enable A20 at lazy
+ * init time. Runs under CLI (CR4) and NEVER touches client Move buffers (CR1). */
+static void fast_path_ensure(void)
 {
     unsigned int  sh;
     unsigned char e   = 0;
     unsigned long lin = 0;
+    unsigned int  flags;
 
     if (g_fast_tested) return;
-
-    /* Prefer a 1 KB throwaway EMB from the free pool. Only mark g_fast_tested=1
-     * once g_xfer_self_test() actually runs, so a temporary pool/handle shortage
-     * never permanently disables the native mover. If pool/handles are full on
-     * the first Move, fall back to fallback_lin (an extended Move destination
-     * >= 16 bytes that the caller is about to overwrite anyway). */
-    if (xms_emb_alloc(1UL, &sh, &e)) {
+    flags = xc_irq_save_cli();
+    if (!g_fast_tested && xms_emb_alloc(1UL, &sh, &e)) {
         if (xms_emb_lock(sh, &lin, &e)) {
             g_fast_tested = 1;
             g_xfer_self_test((uint32_t) lin);       /* sets g_fast iff proven */
             xms_emb_unlock(sh, &e);
         }
         xms_emb_free(sh, &e);
-    } else if (fallback_lin >= 0x100000UL) {
-        g_fast_tested = 1;
-        g_xfer_self_test((uint32_t) fallback_lin);
     }
+    xc_irq_restore(flags);
 }
 #endif
 
@@ -174,25 +175,17 @@ void xms_dispatch(xms_regs_t *r)
         xms_move_t mv;
         load_move_desc(r->ds, r->si, &mv);
 #if defined(__WATCOMC__)
-        /* One-time deferred self-test of the CPU-native mover before the first
-         * move (preserves caller's physical A20 state). If the pool/handles are
-         * full, pass an extended destination >= 16 bytes as fallback scratch. */
+        /* Rare retry only if xms_driver_init() could not prove g_fast (e.g.
+         * A20 unavailable at lazy init). Never touches client Move buffers! */
         if (!g_fast_tested) {
             unsigned char a20e = 0;
             int saved_a20 = 0;
-            unsigned long fb = 0UL;
-            if (mv.dst_handle != 0u && mv.length >= 16UL) {
-                unsigned long dlin = 0UL;
-                unsigned char le = 0;
-                if (xms_emb_lock(mv.dst_handle, &dlin, &le)) {
-                    if (dlin >= 0x100000UL && mv.dst_offset <= 0xFFFFFFFFUL - dlin)
-                        fb = dlin + mv.dst_offset;
-                    xms_emb_unlock(mv.dst_handle, &le);
-                }
-            }
             if (xms_a20_move_enter(&saved_a20, &a20e)) {
-                fast_path_ensure(fb);
-                (void)xms_a20_move_leave(saved_a20, &a20e);
+                fast_path_ensure();
+                if (!xms_a20_move_leave(saved_a20, &a20e)) {
+                    ok_fail(r, 0, a20e ? a20e : XMS_ERR_A20);
+                    break;
+                }
             }
         }
 #endif
@@ -401,6 +394,22 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
         emb_base += 64UL;
         kb       -= 64UL;
     }
+
+#if defined(__WATCOMC__)
+    /* Prove the CPU-native fast mover NOW during lazy post-boot init (first
+     * non-Version XMS call), while [emb_base, emb_base+kb) is 100% unallocated
+     * driver-owned RAM -- zero client handles exist yet, eliminating both
+     * client-memory corruption (CR1) and first-Move full-pool failures (H6)! */
+    if (kb > 0UL && !g_fast_tested) {
+        unsigned char a20e = 0;
+        int saved_a20 = 0;
+        if (xms_a20_move_enter(&saved_a20, &a20e)) {
+            g_fast_tested = 1;
+            g_xfer_self_test((uint32_t)(emb_base * 1024UL));
+            (void)xms_a20_move_leave(saved_a20, &a20e);
+        }
+    }
+#endif
 
 #ifdef DMA_NIC
     /* Layer 1 hole guard: clamp total extended memory (HMA + EMB) to a

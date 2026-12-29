@@ -28,6 +28,7 @@ static void legacy_write_default(unsigned char reg, unsigned char val)
     legacy_write_22_23(reg, val);
 }
 
+#ifndef CHIP_MIN
 static int legacy_reg_read(int reg)
 {
     if (reg < 0 || reg > 0xFF) return -1;
@@ -40,6 +41,7 @@ static int legacy_reg_write(int reg, int val)
     legacy_write_default((unsigned char)reg, (unsigned char)val);
     return HAL_OK;
 }
+#endif
 
 /*============================================================================
  * C&T CS8221 (NEAT) - 286.  A20 in RB12 (0x6F) GA20 bit (bit1, inverted:
@@ -100,6 +102,7 @@ static int neat_probe(void)
     return (win_out == 0xFF && win_in != 0xFF);
 }
 
+#ifndef CHIP_MIN
 static int neat_a20_get(void)
 {
     /* A20 is enabled when the GA20 gate bit is CLEAR (RB12; cf. 86Box neat.c
@@ -118,6 +121,7 @@ static int neat_a20_set(int enable)
 
 /* 286 chipsets have no CPU L2 cache to control: report "enabled". */
 static int neat_cache_get(void) { return CACHE_ENABLED; }
+#endif
 
 /* Map a 16K shadow region (0 = C0000, 4 = D0000, 8 = E0000, 12 = F0000) to its
  * RB1 ROM/WP bits (per 64K segment) and RB4/RB5 enable bit (per 16K). */
@@ -166,6 +170,7 @@ static int neat_shadow_set(int region, int mode)
     return HAL_OK;
 }
 
+#ifndef CHIP_MIN
 static int neat_shadow_get(int region)
 {
     int rom_bit, wp_bit, en_bit;
@@ -182,8 +187,13 @@ static int neat_shadow_get(int region)
         return SHADOW_DISABLED;
     return (rb1 & (1 << wp_bit)) ? SHADOW_RO : SHADOW_RW;
 }
+#endif
 
 const chipset_ops_t ops_ct_neat = {
+#ifdef CHIP_MIN
+    0, 0, 0, 0, neat_probe, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    NEAT_SHADOW_REGIONS, 0, neat_shadow_set, 0, 0, 0, 0, 0, 0, 0, 0, 0
+#else
     "C&T CS8221 (NEAT)", "C&T", "B", 72,
     neat_probe,
     neat_cache_get, hal_stub_unsupported_i, generic_invd_flush, 0,
@@ -192,6 +202,7 @@ const chipset_ops_t ops_ct_neat = {
     neat_a20_get, neat_a20_set,                             /* direct A20 control */
     32, 0x00, legacy_reg_read, legacy_reg_write,
     0, LEGACY_INDEX_PORT, LEGACY_DATA_PORT                  /* controllable now */
+#endif
 };
 
 /*============================================================================
@@ -239,6 +250,7 @@ const chipset_ops_t ops_ct_neat = {
 #define SCAT_DRAM_CFG       0x4D    /* DRAM config; low nibble >= 4 gates shadow RAM */
 #define SCAT_SHADOW_REGIONS 16      /* 16K blocks across C0000-FFFFF (region 0=C0000) */
 
+#ifndef CHIP_MIN
 static int ct_cache_get(void)
 {
     return (legacy_read_default(CT_CACHE_REG) & CT_CACHE_ENABLE) ? CACHE_ENABLED : CACHE_DISABLED;
@@ -252,6 +264,7 @@ static int ct_cache_set(int enable)
     legacy_write_default(CT_CACHE_REG, val);
     return HAL_OK;
 }
+#endif
 
 /*
  * SCAT detection, corrected against the LIVE 86Box 82C235 (deskmaster286 dump:
@@ -341,6 +354,7 @@ static int scat_shadow_set(int region, int mode)
     return HAL_OK;
 }
 
+#ifndef CHIP_MIN
 static int scat_shadow_get(int region)
 {
     int rom_bit, wp_bit, en_bit;
@@ -395,8 +409,13 @@ static int scat_nc_read(int idx, nc_region_t *r)
     r->active  = (unsigned char) (units != 0xFF && units != 0UL);
     return HAL_OK;
 }
+#endif
 
 const chipset_ops_t ops_ct_scat = {
+#ifdef CHIP_MIN
+    0, 0, 0, 0, ct_scat_probe, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    SCAT_SHADOW_REGIONS, 0, scat_shadow_set, 0, 0, 0, 0, 0, 0, 0, 0, 0
+#else
     "C&T 82C235 (SCAT)", "C&T", "C", 55,
     ct_scat_probe,
     ct_cache_get, ct_cache_set, generic_invd_flush, 0,
@@ -405,6 +424,7 @@ const chipset_ops_t ops_ct_scat = {
     generic_port92_a20_get, generic_port92_a20_set,         /* SCAT: fast A20 via port 92 */
     32, 0x00, legacy_reg_read, legacy_reg_write,
     0, LEGACY_INDEX_PORT, LEGACY_DATA_PORT                  /* controllable now */
+#endif
 };
 
 /*============================================================================
@@ -423,6 +443,7 @@ static int headland_ht12_probe(void)
     return ((id & 0xF0) == 0x10) ? 1 : 0;
 }
 
+#ifndef CHIP_MIN
 static int headland_cache_get(void)
 {
     return (legacy_read_default(HEADLAND_CACHE_REG) & HEADLAND_CACHE_ENABLE) ? CACHE_ENABLED : CACHE_DISABLED;
@@ -436,8 +457,12 @@ static int headland_cache_set(int enable)
     legacy_write_default(HEADLAND_CACHE_REG, val);
     return HAL_OK;
 }
+#endif
 
 const chipset_ops_t ops_headland_ht12 = {
+#ifdef CHIP_MIN
+    0, 0, 0, 0, headland_ht12_probe, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+#else
     "Headland HT12", "Headland", "B", 72,
     headland_ht12_probe,
     headland_cache_get, headland_cache_set, generic_invd_flush, 0,
@@ -446,6 +471,7 @@ const chipset_ops_t ops_headland_ht12 = {
     generic_port92_a20_get, generic_port92_a20_set,
     32, 0x00, legacy_reg_read, legacy_reg_write,
     0, LEGACY_INDEX_PORT, LEGACY_DATA_PORT
+#endif
 };
 
 /*============================================================================
@@ -461,6 +487,9 @@ static int headland_ht101_probe(void)
 }
 
 const chipset_ops_t ops_headland_ht101 = {
+#ifdef CHIP_MIN
+    0, 0, 0, 0, headland_ht101_probe, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0
+#else
     "Headland HT101", "Headland", "I", 30,
     headland_ht101_probe,
     neat_cache_get, hal_stub_unsupported_i, generic_invd_flush, 0,
@@ -469,6 +498,7 @@ const chipset_ops_t ops_headland_ht101 = {
     generic_port92_a20_get, generic_port92_a20_set,
     32, 0x00, legacy_reg_read, legacy_reg_write,
     1, LEGACY_INDEX_PORT, LEGACY_DATA_PORT
+#endif
 };
 
 static int headland_ht102_probe(void)
@@ -480,6 +510,9 @@ static int headland_ht102_probe(void)
 }
 
 const chipset_ops_t ops_headland_ht102 = {
+#ifdef CHIP_MIN
+    0, 0, 0, 0, headland_ht102_probe, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0
+#else
     "Headland HT102", "Headland", "I", 30,
     headland_ht102_probe,
     neat_cache_get, hal_stub_unsupported_i, generic_invd_flush, 0,
@@ -488,6 +521,7 @@ const chipset_ops_t ops_headland_ht102 = {
     generic_port92_a20_get, generic_port92_a20_set,
     32, 0x00, legacy_reg_read, legacy_reg_write,
     1, LEGACY_INDEX_PORT, LEGACY_DATA_PORT
+#endif
 };
 
 /*============================================================================
@@ -499,6 +533,7 @@ const chipset_ops_t ops_headland_ht102 = {
 #define VLSI_CACHE_REG      0x12
 #define VLSI_CACHE_ENABLE   0x01
 
+#ifndef CHIP_MIN
 static int vlsi_cache_get(void)
 {
     return (legacy_read_default(VLSI_CACHE_REG) & VLSI_CACHE_ENABLE) ? CACHE_ENABLED : CACHE_DISABLED;
@@ -512,6 +547,7 @@ static int vlsi_cache_set(int enable)
     legacy_write_default(VLSI_CACHE_REG, val);
     return HAL_OK;
 }
+#endif
 
 static int vlsi_probe(void)
 {
@@ -530,6 +566,9 @@ static int vlsi_311_probe(void)
 }
 
 const chipset_ops_t ops_vlsi_vl82c100 = {
+#ifdef CHIP_MIN
+    0, 0, 0, 0, vlsi_probe, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0
+#else
     "VLSI VL82C100", "VLSI", "I", 30,
     vlsi_probe,
     vlsi_cache_get, vlsi_cache_set, generic_invd_flush, 0,
@@ -538,9 +577,13 @@ const chipset_ops_t ops_vlsi_vl82c100 = {
     generic_port92_a20_get, generic_port92_a20_set,
     32, 0x00, legacy_reg_read, legacy_reg_write,
     1, LEGACY_INDEX_PORT, LEGACY_DATA_PORT
+#endif
 };
 
 const chipset_ops_t ops_vlsi_vl82c311 = {
+#ifdef CHIP_MIN
+    0, 0, 0, 0, vlsi_311_probe, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+#else
     "VLSI VL82C311", "VLSI", "B", 70,
     vlsi_311_probe,
     vlsi_cache_get, vlsi_cache_set, generic_invd_flush, 0,
@@ -549,6 +592,7 @@ const chipset_ops_t ops_vlsi_vl82c311 = {
     generic_port92_a20_get, generic_port92_a20_set,
     32, 0x00, legacy_reg_read, legacy_reg_write,
     0, LEGACY_INDEX_PORT, LEGACY_DATA_PORT
+#endif
 };
 
 /*============================================================================

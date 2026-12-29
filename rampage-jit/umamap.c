@@ -9,6 +9,7 @@ unsigned int uma_block_seg(int idx)
     return UMA_FIRST_SEG + (unsigned int)idx * UMA_BLOCK_PARA;
 }
 
+#ifndef CHIP_MIN
 const char *uma_class_name(uma_class_t c)
 {
     switch (c) {
@@ -21,6 +22,7 @@ const char *uma_class_name(uma_class_t c)
     default:             return "?";
     }
 }
+#endif
 
 static int seg_to_idx(unsigned int seg)
 {
@@ -85,9 +87,15 @@ void uma_scan(uma_map_t *m, const unsigned int *excludes, int n_excludes)
                                        & ~((unsigned long)UMA_BLOCK_PARA - 1UL);
                 unsigned long s, nextseg;
                 int hits_excl = 0;
-                for (s = (unsigned long)seg; s < endseg && s < 0xF000UL; s += UMA_BLOCK_PARA) {
-                    int xi = seg_to_idx((unsigned int)s);
-                    if (xi >= 0 && m->cls[xi] == UMA_EXCLUDED) { hits_excl = 1; break; }
+                /* Reject declared lengths exceeding 1 MB (prevents 16-bit seg wrap)
+                 * and check exclusions across the FULL span up to 0x10000 (HR5). */
+                if ((unsigned long)seg + paras > 0x10000UL) {
+                    hits_excl = 1;
+                } else {
+                    for (s = (unsigned long)seg; s < endseg && s < 0x10000UL; s += UMA_BLOCK_PARA) {
+                        int xi = seg_to_idx((unsigned int)s);
+                        if (xi >= 0 && m->cls[xi] == UMA_EXCLUDED) { hits_excl = 1; break; }
+                    }
                 }
                 if (!hits_excl && rom_checksum_ok(seg, len512)) {
                     for (s = (unsigned long)seg; s < endseg && s < 0xF000UL; s += UMA_BLOCK_PARA)

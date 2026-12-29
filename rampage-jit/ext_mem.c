@@ -121,6 +121,7 @@ unsigned long ext_hole_honoring_kb(unsigned long reported_kb)
 
 unsigned long ext_mem_base_kb(void) { return 1024UL; }   /* extended memory starts at 1 MB */
 
+#ifndef XMM_ENGINE
 /*--- MM_PROV_EXTENDED provider ---------------------------------------------*/
 typedef struct {
     unsigned long base_kb;
@@ -194,3 +195,4 @@ mm_provider_t *mm_find_extended(void)
     }
     return 0;
 }
+#endif /* !XMM_ENGINE */

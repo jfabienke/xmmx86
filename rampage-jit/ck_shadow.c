@@ -52,6 +52,7 @@ int ck_eisa_present(void)
  * These 386/486-class chipsets have a real L2 cache, but UMB_DRVR does not touch
  * it and we model no cache regs -> report ENABLED (a safe no-op, as the 286 ops
  * do). reg_read/write_* back the ops-struct reg_read/reg_write for diagnostics. */
+#ifndef CHIP_MIN
 static int shadow_cache_stub(void) { return CACHE_ENABLED; }
 
 static int reg_read_2223(int reg)
@@ -76,6 +77,17 @@ static int reg_write_2224(int reg, int val)
     legacy_write_reg(0x22, 0x24, (unsigned char)reg, (unsigned char)val);
     return HAL_OK;
 }
+#endif
+
+#ifdef CHIP_MIN
+#define SHADOW_OPS(nm,vn,tr,sc,pr,nr,sg,ss,rc,rr,rw,ip,dp) \
+    { 0,0,0,0, pr, 0,0,0,0, 0,0,0,0,0,0, nr, 0, ss, 0,0, 0,0,0,0, 0,0,0 }
+#else
+#define SHADOW_OPS(nm,vn,tr,sc,pr,nr,sg,ss,rc,rr,rw,ip,dp) \
+    { nm,vn,tr,sc, pr, shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0, \
+      0,0,0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i, \
+      nr, sg, ss, generic_port92_a20_get, generic_port92_a20_set, rc, 0x00, rr, rw, 0, ip, dp }
+#endif
 
 /*--- generic per-region shadow engine --------------------------------------*/
 
@@ -129,6 +141,7 @@ static int generic_shadow_set(const shadow_desc_t *d, int region, int mode)
     return HAL_OK;
 }
 
+#ifndef CHIP_MIN
 static int generic_shadow_get(const shadow_desc_t *d, int region)
 {
     unsigned char rom_reg, wp_reg, en_reg, v;
@@ -154,6 +167,7 @@ static int generic_shadow_get(const shadow_desc_t *d, int region)
     if (!d->wp_protect_sets) ro = !ro;
     return ro ? SHADOW_RO : SHADOW_RW;
 }
+#endif
 
 /* Common ops-struct tail (cache/nc/a20/reg fields) is filled per descriptor
  * below; these helpers come from ck_io.c / ck286.c. */
@@ -184,18 +198,13 @@ static int c04_probe(void)
     return (legacy_read_reg(0x22, 0x23, 0x0D) == 0xFF) ? 1 : 0;
 }
 static int c04_shadow_set(int r, int m) { return generic_shadow_set(&d_c04, r, m); }
+#ifndef CHIP_MIN
 static int c04_shadow_get(int r)        { return generic_shadow_get(&d_c04, r); }
+#endif
 
-const chipset_ops_t ops_ct_82c30x = {
-    "C&T 82C30x (386)", "C&T", "B", 60,
-    c04_probe,
-    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
-    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
-    12, c04_shadow_get, c04_shadow_set,
-    generic_port92_a20_get, generic_port92_a20_set,
-    32, 0x00, reg_read_2223, reg_write_2223,
-    0, 0x22, 0x23
-};
+const chipset_ops_t ops_ct_82c30x = SHADOW_OPS(
+    "C&T 82C30x (386)", "C&T", "B", 60, c04_probe, 12,
+    c04_shadow_get, c04_shadow_set, 32, reg_read_2223, reg_write_2223, 0x22, 0x23);
 
 /*--- /C=06  ETEQ 82C491 "Cougar II" (386DX/486) ----------------------------
  * Detect: reg 0x12 bits1,3 set (0x0A). Force-open writes 0x13=0xFF, 0x14=0x0F ->
@@ -218,18 +227,13 @@ static int c06_probe(void)
     return ((r12 & 0x0A) == 0x0A) ? 1 : 0;
 }
 static int c06_shadow_set(int r, int m) { return generic_shadow_set(&d_c06, r, m); }
+#ifndef CHIP_MIN
 static int c06_shadow_get(int r)        { return generic_shadow_get(&d_c06, r); }
+#endif
 
-const chipset_ops_t ops_eteq_82c491 = {
-    "ETEQ 82C491 (Cougar)", "ETEQ", "B", 58,
-    c06_probe,
-    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
-    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
-    12, c06_shadow_get, c06_shadow_set,
-    generic_port92_a20_get, generic_port92_a20_set,
-    32, 0x00, reg_read_2223, reg_write_2223,
-    0, 0x22, 0x23
-};
+const chipset_ops_t ops_eteq_82c491 = SHADOW_OPS(
+    "ETEQ 82C491 (Cougar)", "ETEQ", "B", 58, c06_probe, 12,
+    c06_shadow_get, c06_shadow_set, 32, reg_read_2223, reg_write_2223, 0x22, 0x23);
 
 /*--- /C=18  SiS 85C401 (486) -----------------------------------------------
  * Detect: reg 0x00 bits7,6 clear. Enable reg 0x63 = per-32K bitmap, six 32K
@@ -254,18 +258,13 @@ static int c18_probe(void)
     return (r0 & 0xC0) ? 0 : 1;
 }
 static int c18_shadow_set(int r, int m) { return generic_shadow_set(&d_c18, r, m); }
+#ifndef CHIP_MIN
 static int c18_shadow_get(int r)        { return generic_shadow_get(&d_c18, r); }
+#endif
 
-const chipset_ops_t ops_sis_85c401 = {
-    "SiS 85C401 (486)", "SiS", "B", 55,
-    c18_probe,
-    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
-    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
-    12, c18_shadow_get, c18_shadow_set,
-    generic_port92_a20_get, generic_port92_a20_set,
-    32, 0x00, reg_read_2223, reg_write_2223,
-    0, 0x22, 0x23
-};
+const chipset_ops_t ops_sis_85c401 = SHADOW_OPS(
+    "SiS 85C401 (486)", "SiS", "B", 55, c18_probe, 12,
+    c18_shadow_get, c18_shadow_set, 32, reg_read_2223, reg_write_2223, 0x22, 0x23);
 
 /*============================================================================
  * Class B: 0x22 index / 0x24 data  (OPTi / C&T-28x / SiS)
@@ -283,29 +282,43 @@ static void sh_irq_restore(unsigned int f);
 #pragma aux sh_irq_restore = "push ax" "popf" parm [ax];
 #endif
 
-static unsigned int g_remp384_reclaimed_kb = 0;
+static unsigned int  g_remp384_reclaimed_kb = 0;
+static unsigned char g_c08_claimed_de       = 0;
 unsigned int ck_shadow_reclaimed_kb(void)   { return g_remp384_reclaimed_kb; }
-void         ck_shadow_reset_reclaimed(void){ g_remp384_reclaimed_kb = 0; }
+void         ck_shadow_reset_reclaimed(void){ g_remp384_reclaimed_kb = 0; g_c08_claimed_de = 0; }
 
+/* Race-free Master 8259A PIC alias check (HR8):
+ * Never relies on IRR (port 0x20), which can change asynchronously from external
+ * IRQ inputs even with IF=0. Instead, under CLI, checks if port 0x25 mirrors a
+ * temporary 1-bit toggle on Master PIC IMR (port 0x21, a pure CPU R/W latch),
+ * preferring to MASK an already-unmasked bit, and immediately restores 0x21.
+ * Never writes port 0x24 (never issues ICW1). */
 static int pic_port24_aliased(void)
 {
-    unsigned char imr, p25, p20, p24;
+    unsigned char imr, p25, test_imr, r21, r25;
 #if defined(__WATCOMC__)
     unsigned int flags = sh_irq_save_cli();
 #endif
     imr = io_read_byte(0x21);
     p25 = io_read_byte(0x25);
-    p20 = io_read_byte(0x20);
-    p24 = io_read_byte(0x24);
+    if (p25 != imr) {
+#if defined(__WATCOMC__)
+        sh_irq_restore(flags);
+#endif
+        return 0;
+    }
+    if (imr != 0xFFu)
+        test_imr = (unsigned char)(imr | (unsigned char)(~imr & (unsigned char)(imr + 1u)));
+    else
+        test_imr = 0x7Fu;
+    io_write_byte(0x21, test_imr);
+    r21 = io_read_byte(0x21);
+    r25 = io_read_byte(0x25);
+    io_write_byte(0x21, imr);
 #if defined(__WATCOMC__)
     sh_irq_restore(flags);
 #endif
-    /* Under CLI, IRR (0x20) is stable between consecutive reads. Even when
-     * IMR == 0xFF (all IRQs masked), a real PIC's IRR (0x20) is != 0xFF while
-     * an unmapped bus floats 0xFF on both 0x20/0x21. */
-    if (p25 == imr && p24 == p20 && (imr != 0xFFu || p20 != 0xFFu))
-        return 1;
-    return 0;
+    return (r21 == test_imr && r25 == test_imr) ? 1 : 0;
 }
 
 /*--- /C=07  C&T 82C281/282/283 (386SX) -------------------------------------*/
@@ -326,18 +339,13 @@ static int c07_probe(void)
     return (r11 & 0x08) ? 0 : 1;
 }
 static int c07_shadow_set(int r, int m) { return generic_shadow_set(&d_c07, r, m); }
+#ifndef CHIP_MIN
 static int c07_shadow_get(int r)        { return generic_shadow_get(&d_c07, r); }
+#endif
 
-const chipset_ops_t ops_ct_82c28x = {
-    "C&T 82C28x (386SX)", "C&T", "B", 56,
-    c07_probe,
-    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
-    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
-    12, c07_shadow_get, c07_shadow_set,
-    generic_port92_a20_get, generic_port92_a20_set,
-    32, 0x00, reg_read_2224, reg_write_2224,
-    0, 0x22, 0x24
-};
+const chipset_ops_t ops_ct_82c28x = SHADOW_OPS(
+    "C&T 82C28x (386SX)", "C&T", "B", 56, c07_probe, 12,
+    c07_shadow_get, c07_shadow_set, 32, reg_read_2224, reg_write_2224, 0x22, 0x24);
 
 /*--- /C=08  OPTi 82C496 (386DX/486) ----------------------------------------
  * Detect: reg 0x32 bit3 clear. Force-open 0x33=0xFF, 0x34=0xF0 -> enable reg
@@ -362,26 +370,34 @@ static int c08_probe(void)
 }
 static int c08_shadow_set(int r, int m)
 {
+    int had_de = ((legacy_read_reg(0x22, 0x24, 0x33) & 0xF0u) != 0) ||
+                 ((legacy_read_reg(0x22, 0x24, 0x34) & 0xF0u) != 0);
     int rc = generic_shadow_set(&d_c08, r, m);
-    /* Shadowing D/E on OPTi 82C496 tears down a 256 KB top-of-RAM remap:
-     * report reclaimed KB so the stub deducts it from boot_ext_kb_v! */
-    if (rc == HAL_OK && r >= 4 && (m == SHADOW_RW || m == SHADOW_RO)) {
-        if (g_remp384_reclaimed_kb < 256u) g_remp384_reclaimed_kb = 256u;
+    if (rc == HAL_OK && r >= 4) {
+        if (m == SHADOW_RW || m == SHADOW_RO) {
+            /* Only report 256 KB remap teardown when transitioning D/E from
+             * previously all-disabled to enabled (MR4). */
+            if (!had_de) {
+                g_c08_claimed_de = 1;
+                if (g_remp384_reclaimed_kb < 256u) g_remp384_reclaimed_kb = 256u;
+            }
+        } else if (m == SHADOW_DISABLED && g_c08_claimed_de) {
+            if ((legacy_read_reg(0x22, 0x24, 0x33) & 0xF0u) == 0 &&
+                (legacy_read_reg(0x22, 0x24, 0x34) & 0xF0u) == 0) {
+                g_c08_claimed_de = 0;
+                if (g_remp384_reclaimed_kb == 256u) g_remp384_reclaimed_kb = 0u;
+            }
+        }
     }
     return rc;
 }
+#ifndef CHIP_MIN
 static int c08_shadow_get(int r)        { return generic_shadow_get(&d_c08, r); }
+#endif
 
-const chipset_ops_t ops_opti_82c496 = {
-    "OPTi 82C496", "OPTi", "B", 54,
-    c08_probe,
-    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
-    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
-    12, c08_shadow_get, c08_shadow_set,
-    generic_port92_a20_get, generic_port92_a20_set,
-    32, 0x00, reg_read_2224, reg_write_2224,
-    0, 0x22, 0x24
-};
+const chipset_ops_t ops_opti_82c496 = SHADOW_OPS(
+    "OPTi 82C496", "OPTi", "B", 54, c08_probe, 12,
+    c08_shadow_get, c08_shadow_set, 32, reg_read_2224, reg_write_2224, 0x22, 0x24);
 
 /*--- /C=09  OPTi 82C391/493 (386DX/486) ------------------------------------
  * Detect: reg 0x26 bit6 clear. Force-open 0x23=0xFF -> enable reg 0x23 = per-16K
@@ -403,18 +419,13 @@ static int c09_probe(void)
     return (r26 & 0x40) ? 0 : 1;
 }
 static int c09_shadow_set(int r, int m) { return generic_shadow_set(&d_c09, r, m); }
+#ifndef CHIP_MIN
 static int c09_shadow_get(int r)        { return generic_shadow_get(&d_c09, r); }
+#endif
 
-const chipset_ops_t ops_opti_82c391 = {
-    "OPTi 82C391/493", "OPTi", "B", 52,
-    c09_probe,
-    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
-    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
-    8, c09_shadow_get, c09_shadow_set,
-    generic_port92_a20_get, generic_port92_a20_set,
-    32, 0x00, reg_read_2224, reg_write_2224,
-    0, 0x22, 0x24
-};
+const chipset_ops_t ops_opti_82c391 = SHADOW_OPS(
+    "OPTi 82C391/493", "OPTi", "B", 52, c09_probe, 8,
+    c09_shadow_get, c09_shadow_set, 32, reg_read_2224, reg_write_2224, 0x22, 0x24);
 
 /*--- /C=14  SiS 82C382/482 (386DX/486) -------------------------------------
  * Detect: reg 0x15 bit6 clear (structural - weak, ordered last). Force-open
@@ -437,18 +448,13 @@ static int c14_probe(void)
     return (r15 & 0x40) ? 0 : 1;
 }
 static int c14_shadow_set(int r, int m) { return generic_shadow_set(&d_c14, r, m); }
+#ifndef CHIP_MIN
 static int c14_shadow_get(int r)        { return generic_shadow_get(&d_c14, r); }
+#endif
 
-const chipset_ops_t ops_sis_82c382 = {
-    "SiS 82C382/482", "SiS", "B", 50,
-    c14_probe,
-    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
-    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
-    12, c14_shadow_get, c14_shadow_set,
-    generic_port92_a20_get, generic_port92_a20_set,
-    32, 0x00, reg_read_2224, reg_write_2224,
-    0, 0x22, 0x24
-};
+const chipset_ops_t ops_sis_82c382 = SHADOW_OPS(
+    "SiS 82C382/482", "SiS", "B", 50, c14_probe, 12,
+    c14_shadow_get, c14_shadow_set, 32, reg_read_2224, reg_write_2224, 0x22, 0x24);
 
 /*============================================================================
  * Class C: 0xEC index / 0xED data  (VLSI SCAMP/TOPCAT + SUNTAC)
@@ -462,6 +468,7 @@ const chipset_ops_t ops_sis_82c382 = {
  * dedicated 0xEC/0xED helper.
  *============================================================================*/
 
+#ifndef CHIP_MIN
 static int reg_read_ecED(int reg)
 {
     if (reg < 0 || reg > 0xFF) return -1;
@@ -473,6 +480,7 @@ static int reg_write_ecED(int reg, int val)
     legacy_write_reg(0xEC, 0xED, (unsigned char)reg, (unsigned char)val);
     return HAL_OK;
 }
+#endif
 
 /*--- 2-bit-per-16K packed shadow map (VLSI SCAMP/TOPCAT + Zymos) --------------
  * regions 0-3 live in base_reg (2 bits each), regions 4-7 in base_reg+1, ...
@@ -518,6 +526,7 @@ static int packed2_set(const packed2_desc_t *p, int region, int mode)
     legacy_write_reg(p->idx, p->data, reg, v);
     return HAL_OK;
 }
+#ifndef CHIP_MIN
 static int packed2_get(const packed2_desc_t *p, int region)
 {
     int field = p->field_base + region;
@@ -532,6 +541,7 @@ static int packed2_get(const packed2_desc_t *p, int region)
     if (!(f & 1)) return SHADOW_DISABLED;          /* legacy: map bit clear          */
     return (f & 2) ? SHADOW_RO : SHADOW_RW;        /* WP bit                         */
 }
+#endif
 
 /* C0000 = field 4 on SCAMP (A/B occupy the first 4 32K fields), field 8 on TOPCAT
  * (16K-uniform, A/B = 8 fields). Both restricted to the CONFIRMED 16K C/D window
@@ -562,7 +572,6 @@ static const packed2_desc_t d_topcat = { 0xEC, 0xED, 0x0F, 8, P2_ENC_WRRD };
 static void scamp_ungate_remap(void)
 {
     unsigned char v = legacy_read_reg(0xEC, 0xED, SCAMP_RAMMAP);
-    if (v & SCAMP_REMP384)
     if (v & SCAMP_REMP384) {
         legacy_write_reg(0xEC, 0xED, SCAMP_RAMMAP, (unsigned char)(v & ~SCAMP_REMP384));
         g_remp384_reclaimed_kb = 384u;     /* notify stub to deduct 384 KB from ext_mem! */
@@ -580,21 +589,16 @@ static int c12_shadow_set(int r, int m)
     if (m == SHADOW_RW || m == SHADOW_RO) scamp_ungate_remap();
     return packed2_set(&d_scamp, r, m);
 }
+#ifndef CHIP_MIN
 static int c12_shadow_get(int r)        { return packed2_get(&d_scamp, r); }
+#endif
 
 /* NOTE: SCAMP 0xEC/0xED index 0x0E is ABAXS (A0000-BFFFF VGA shadow access)!
  * Writing an inferred NC size to 0x0E remaps VGA graphics RAM to shadow DRAM
  * and blacks out video. SCAMP is a cacheless 286/386SX chipset -> nc_count = 0. */
-const chipset_ops_t ops_vlsi_scamp = {
-    "VLSI SCAMP (VL82C31x)", "VLSI", "B", 64,
-    c12_probe,
-    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
-    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
-    8, c12_shadow_get, c12_shadow_set,     /* C/D 16K window (C0000-DFFFF) */
-    generic_port92_a20_get, generic_port92_a20_set,
-    32, 0x00, reg_read_ecED, reg_write_ecED,
-    0, 0xEC, 0xED
-};
+const chipset_ops_t ops_vlsi_scamp = SHADOW_OPS(
+    "VLSI SCAMP (VL82C31x)", "VLSI", "B", 64, c12_probe, 8,
+    c12_shadow_get, c12_shadow_set, 32, reg_read_ecED, reg_write_ecED, 0xEC, 0xED);
 
 static int c13_probe(void)
 {
@@ -607,18 +611,13 @@ static int c13_shadow_set(int r, int m)
     if (m == SHADOW_RW || m == SHADOW_RO) scamp_ungate_remap();   /* same RAMMAP gate */
     return packed2_set(&d_topcat, r, m);
 }
+#ifndef CHIP_MIN
 static int c13_shadow_get(int r)        { return packed2_get(&d_topcat, r); }
+#endif
 
-const chipset_ops_t ops_vlsi_topcat = {
-    "VLSI TOPCAT (VL82C32x)", "VLSI", "B", 62,
-    c13_probe,
-    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
-    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
-    8, c13_shadow_get, c13_shadow_set,
-    generic_port92_a20_get, generic_port92_a20_set,
-    32, 0x00, reg_read_ecED, reg_write_ecED,
-    0, 0xEC, 0xED
-};
+const chipset_ops_t ops_vlsi_topcat = SHADOW_OPS(
+    "VLSI TOPCAT (VL82C32x)", "VLSI", "B", 62, c13_probe, 8,
+    c13_shadow_get, c13_shadow_set, 32, reg_read_ecED, reg_write_ecED, 0xEC, 0xED);
 
 /*--- SUNTAC ST62C241/251 (/C=15) -------------------------------------------
  * Detect: reg0 == 0x12 (241) or 0x20 (251), AND reg 0x06 bits1,2 clear (chip in
@@ -666,6 +665,7 @@ static int c15_shadow_set(int region, int mode)
     }
     return HAL_OK;
 }
+#ifndef CHIP_MIN
 static int c15_shadow_get(int region)
 {
     unsigned char v;
@@ -676,17 +676,11 @@ static int c15_shadow_get(int region)
     wp_bit = region & 3;
     return ((v >> wp_bit) & 1) ? SHADOW_RO : SHADOW_RW;
 }
+#endif
 
-const chipset_ops_t ops_suntac_st62c24x = {
-    "SUNTAC ST62C24x", "SUNTAC", "B", 60,
-    c15_probe,
-    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
-    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
-    8, c15_shadow_get, c15_shadow_set,
-    generic_port92_a20_get, generic_port92_a20_set,
-    32, 0x00, reg_read_ecED, reg_write_ecED,
-    0, 0xEC, 0xED
-};
+const chipset_ops_t ops_suntac_st62c24x = SHADOW_OPS(
+    "SUNTAC ST62C24x", "SUNTAC", "B", 60, c15_probe, 8,
+    c15_shadow_get, c15_shadow_set, 32, reg_read_ecED, reg_write_ecED, 0xEC, 0xED);
 
 /*============================================================================
  * Class A stragglers: Forex (mixed granularity + global open) and Zymos
@@ -721,14 +715,9 @@ static int c03_shadow_set(int r, int m)
     }
     return generic_shadow_set(&d_c03, r, m);
 }
+#ifndef CHIP_MIN
 static int c03_shadow_get(int r) { return generic_shadow_get(&d_c03, r); }
 
-/*--- Forex FRX36C300 non-cacheable BOUNDARY (reg 0x15, 1 MB units): everything
- * ABOVE the boundary is non-cacheable. Same boundary model as SCAT but Forex
- * counts in 1 MB units (cache-kit NCCONFIG.C config_nc_boundary). Base must be
- * 1 MB aligned -- so this engages only when the XDMABUF reserve happens to be
- * 1 MB-aligned; otherwise it no-ops (best-effort). INFERRED + real-iron-gated.
- * ops-level only (auto-reserve NC is SCAMP-specific in dma_nc.c). */
 #define FOREX_NC_BOUNDARY  0x15
 static int forex_nc_write(int idx, unsigned long base_kb, unsigned long size_kb)
 {
@@ -757,16 +746,22 @@ static int forex_nc_read(int idx, nc_region_t *r)
     r->active  = (unsigned char) ((v & 0xFF) != 0xFF && (v & 0xFF) != 0);
     return HAL_OK;
 }
+#endif
 
 const chipset_ops_t ops_forex_frx36c300 = {
+#ifdef CHIP_MIN
+    0, 0, 0, 0, c03_probe, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    16, 0, c03_shadow_set, 0, 0, 0, 0, 0, 0, 0, 0, 0
+#else
     "Forex FRX36C300", "Forex", "B", 50,
     c03_probe,
     shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
-    1, 0, 255UL * 1024, forex_nc_read, forex_nc_write, forex_nc_clear,  /* boundary NC @0x15; gran=0: 1 MB doesn't fit the KB byte, forex_nc_write enforces 1 MB align */
+    1, 0, 255UL * 1024, forex_nc_read, forex_nc_write, forex_nc_clear,
     16, c03_shadow_get, c03_shadow_set,
     generic_port92_a20_get, generic_port92_a20_set,
     32, 0x00, reg_read_2223, reg_write_2223,
     0, 0x22, 0x23
+#endif
 };
 
 /*--- /C=11  Zymos/ELT e88C311/411 (386DX/486) ------------------------------
@@ -796,18 +791,13 @@ static int c11_shadow_set(int r, int m)
     legacy_write_reg(0x22, 0x23, 0x10, 0x01);   /* re-lock */
     return rc;
 }
+#ifndef CHIP_MIN
 static int c11_shadow_get(int r) { return packed2_get(&d_zymos, r); }
+#endif
 
-const chipset_ops_t ops_zymos_e88c311 = {
-    "Zymos e88C311/411", "Zymos", "I", 44,
-    c11_probe,
-    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
-    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
-    16, c11_shadow_get, c11_shadow_set,
-    generic_port92_a20_get, generic_port92_a20_set,
-    32, 0x00, reg_read_2223, reg_write_2223,
-    0, 0x22, 0x23
-};
+const chipset_ops_t ops_zymos_e88c311 = SHADOW_OPS(
+    "Zymos e88C311/411", "Zymos", "I", 44, c11_probe, 16,
+    c11_shadow_get, c11_shadow_set, 32, reg_read_2223, reg_write_2223, 0x22, 0x23);
 
 /*--- /C=02  VLSI VL82C201/202/203/204 (286 / 386SX) ---------------------------
  * ONE 16-bit config register behind port 0x9F, reached by the VLSI "write the
@@ -889,6 +879,7 @@ static int c02_shadow_set(int region, int mode)
     vl20x_write16(((unsigned int)en << 8) | wp);   /* AH first -> RER, AL second -> WPR */
     return HAL_OK;
 }
+#ifndef CHIP_MIN
 static int c02_shadow_get(int region)
 {
     unsigned int ax; int seg;
@@ -912,17 +903,11 @@ static int c02_reg_write(int reg, int val)
     vl20x_write16(ax);
     return HAL_OK;
 }
+#endif
 
-const chipset_ops_t ops_vlsi_vl82c20x = {
-    "VLSI VL82C20x", "VLSI", "B", 45,
-    c02_probe,
-    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
-    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
-    8, c02_shadow_get, c02_shadow_set,
-    generic_port92_a20_get, generic_port92_a20_set,
-    2, 0x00, c02_reg_read, c02_reg_write,   /* single 16-bit reg exposed as AH/AL */
-    0, 0x9F, 0x9F
-};
+const chipset_ops_t ops_vlsi_vl82c20x = SHADOW_OPS(
+    "VLSI VL82C20x", "VLSI", "B", 45, c02_probe, 8,
+    c02_shadow_get, c02_shadow_set, 2, c02_reg_read, c02_reg_write, 0x9F, 0x9F);
 
 /*--- /C=10  OPTi 82C682 (386DX / 486WB, EISA) ---------------------------------
  * EISA nibble-paired port bank 0xC36-0xC3F: 10 ports, each latching one 4-bit
@@ -975,6 +960,7 @@ static int c10_shadow_set(int region, int mode)
     io_write_byte(0xC36 + region, nib);      /* region r's own nibble port */
     return HAL_OK;
 }
+#ifndef CHIP_MIN
 static int c10_shadow_get(int region)
 {
     unsigned char nib;
@@ -996,17 +982,11 @@ static int c10_reg_write(int reg, int val)
     io_write_byte(0xC37 + 2*reg, (unsigned char)((val >> 4) & 0x0F));
     return HAL_OK;
 }
+#endif
 
-const chipset_ops_t ops_opti_82c682 = {
-    "OPTi 82C682", "OPTi", "B", 42,
-    c10_probe,
-    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
-    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
-    8, c10_shadow_get, c10_shadow_set,
-    generic_port92_a20_get, generic_port92_a20_set,
-    5, 0x00, c10_reg_read, c10_reg_write,   /* 5 config bytes at 0xC36..0xC3F */
-    0, 0xC36, 0xC37
-};
+const chipset_ops_t ops_opti_82c682 = SHADOW_OPS(
+    "OPTi 82C682", "OPTi", "B", 42, c10_probe, 8,
+    c10_shadow_get, c10_shadow_set, 5, c10_reg_read, c10_reg_write, 0xC36, 0xC37);
 
 /*--- /C=17  SiS 85C310 (386DX) ------------------------------------------------
  * Shadow config via index 0x83 (OUT 0x22,0x83) then TWO contiguous accesses to
@@ -1086,6 +1066,7 @@ static int c17_shadow_set(int region, int mode)
     c17_write2(r0, r1);
     return HAL_OK;
 }
+#ifndef CHIP_MIN
 static int c17_shadow_get(int region)
 {
     unsigned char r0, r1; int en;
@@ -1113,17 +1094,11 @@ static int c17_reg_write(int reg, int val)
     c17_write2(r0, r1);
     return HAL_OK;
 }
+#endif
 
-const chipset_ops_t ops_sis_85c310 = {
-    "SiS 85C310", "SiS", "D", 40,
-    c17_probe,
-    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
-    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
-    8, c17_shadow_get, c17_shadow_set,
-    generic_port92_a20_get, generic_port92_a20_set,
-    2, 0x00, c17_reg_read, c17_reg_write,   /* Reg00 / Reg01 via the 0x83 window */
-    0, 0x22, 0x23
-};
+const chipset_ops_t ops_sis_85c310 = SHADOW_OPS(
+    "SiS 85C310", "SiS", "D", 40, c17_probe, 8,
+    c17_shadow_get, c17_shadow_set, 2, c17_reg_read, c17_reg_write, 0x22, 0x23);
 
 /*============================================================================
  * Class F (16-bit WORD bus): TI TACT83442 / TACT83000 "Tiger" (386SX/DX/486)
@@ -1239,6 +1214,7 @@ static int c16_shadow_set(int region, int mode)
     return HAL_OK;
 }
 
+#ifndef CHIP_MIN
 static int c16_shadow_get(int region)
 {
     unsigned int slot, d, prot;
@@ -1262,14 +1238,8 @@ static int c16_reg_write(int reg, int val)
     tact_write16((unsigned int)reg, (unsigned int)(val & 0xFFFF));
     return HAL_OK;
 }
+#endif
 
-const chipset_ops_t ops_ti_tact83442 = {
-    "TI TACT83442 (Tiger)", "TI", "F", 48,
-    c16_probe,
-    shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
-    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
-    12, c16_shadow_get, c16_shadow_set,        /* C0000-EFFFF, 16K x 12 */
-    generic_port92_a20_get, generic_port92_a20_set,
-    16, 0x00, c16_reg_read, c16_reg_write,     /* config words 0x00-0x0F (diagnostic) */
-    0, 0x26, 0x24
-};
+const chipset_ops_t ops_ti_tact83442 = SHADOW_OPS(
+    "TI TACT83442 (Tiger)", "TI", "F", 48, c16_probe, 12,
+    c16_shadow_get, c16_shadow_set, 16, c16_reg_read, c16_reg_write, 0x26, 0x24);

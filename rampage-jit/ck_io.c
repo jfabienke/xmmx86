@@ -551,19 +551,24 @@ int legacy_port_valid(unsigned int index_port, unsigned int data_port)
 
 /*--- generic helpers ---*/
 
+#ifndef CHIP_MIN
 /* 286 has no CPU cache instruction; CPU-level flush is a safe no-op. */
 int generic_invd_flush(void) { return HAL_OK; }
+#endif
 #endif /* !__WATCOMC__ || CHIP_BLOB */
 
+#ifndef CHIP_MIN
 #define PORT_92        0x92
 #define PORT_92_RESET  0x01
 #define PORT_92_A20    0x02
 
+#ifndef XMM_ENGINE
 int generic_port92_a20_get(void)
 {
     unsigned char val = io_read_byte(PORT_92);
     return (val & PORT_92_A20) ? 1 : 0;
 }
+#endif
 
 int generic_port92_a20_set(int enable)
 {
@@ -604,6 +609,7 @@ static int kbc_wait(unsigned char mask, unsigned char want)
     return 1;
 }
 
+#ifndef XMM_ENGINE
 int generic_kbc_a20_get(void)
 {
     unsigned char v = 0;
@@ -621,6 +627,7 @@ done:
 #endif
     return (v & KBC_OUT_A20) ? 1 : 0;
 }
+#endif
 
 int generic_kbc_a20_set(int enable)
 {
@@ -650,8 +657,8 @@ done:
     return rc;
 }
 
-/*--- unsupported-op stubs (CHIP blob & host only) ---*/
-#if !defined(__WATCOMC__) || defined(CHIP_BLOB)
+/*--- unsupported-op stubs (CHIP blob & host only, omitted in CHIP_MIN) ---*/
+#if !defined(__WATCOMC__) || (defined(CHIP_BLOB) && !defined(CHIP_MIN))
 int hal_stub_unsupported_i(int x)                          { (void)x; return HAL_ERR_UNSUP; }
 int hal_stub_unsupported_ii(int x, int y)                  { (void)x; (void)y; return HAL_ERR_UNSUP; }
 int hal_stub_unsupported_iull(int x, unsigned long y, unsigned long z)
@@ -662,4 +669,5 @@ int hal_stub_nc_read(int idx, nc_region_t *r)
     if (r) { r->base_kb = 0; r->size_kb = 0; r->active = 0; }
     return HAL_ERR_UNSUP;
 }
-#endif /* !__WATCOMC__ || CHIP_BLOB */
+#endif /* !__WATCOMC__ || (CHIP_BLOB && !CHIP_MIN) */
+#endif /* !CHIP_MIN */

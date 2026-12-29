@@ -1,29 +1,35 @@
 ;============================================================================
-; tools/rm_smoke.asm - Real-mode 16-bit QEMU execution test for XMMX86.SYS
+; tools/rm_smoke.asm - Hardened real-mode 16-bit QEMU test for XMMX86.SYS
 ;
 ; Boots directly as a raw 1.44 MB floppy image in `qemu-system-i386`:
-;   Sector 0 (512 B): boot sector loads this harness to 0000:8000 and the
-;                     built XMMX86.SYS to 2000:0000 (up to 64 KB = 128 secs).
-;   Harness (0000:8000) with caller SS=5000h (!= driver CS=2000h!):
-;     1. Installs minimal INT 21h (AH=25h/35h) for driver vector hooks.
-;     2. Invokes XMMX86.SYS strategy+interrupt with /CLAIM=0-0 (low install).
-;     3. Verifies resident-end offset >= 2000h (catches C2!).
-;     4. Verifies INT 2Fh 4300h/4310h + EB 03 90 90 90 hookable header.
-;     5. Verifies INT 15h AH=88h still chains BEFORE first non-Version call (H4).
-;     6. Calls XMS AH=00h with SS=5000h != CS=2000h (catches C1!), verifies
-;        INT 15h AH=88h STILL chains after Version-only call (H4).
-;     7. Calls XMS AH=08h, verifies INT 15h AH=88h now returns 0 (H4).
-;     8. Calls XMS 32-bit super-fn AH=88h (.d32, SS!=CS, DI=BEEFh preserved).
-;     9. Calls XMS AH=09h (Alloc 64 KB) & AH=0Ch (Lock >= 0x110000).
-;    10. Sets 32-bit GDTR base=0x01234560, runs XMS AH=0Bh conv->ext->conv
-;        through unreal.asm, verifies bytes AND full 32-bit GDTR base (H9!).
-;    11. Runs XMS 3.0 overlapping Move (src < dst: off 0 -> off 16, 32 B)
-;        and verifies byte-for-byte preservation (H5!).
-;    12. Calls XMS AH=00h with IF=0 and verifies IF stays 0 on return (C1!).
-;    13. Calls XMS AH=0Dh (Unlock) & AH=0Ah (Free), checks BP preserved.
-;    14. Verifies short-hex /CLAIM=D00-E000 is rejected (never overwrites 0D00:0, C6!).
+;   Sector 0 (512 B): loads stage-2 harness to 0000:7E00 and XMMX86.SYS to
+;                     2000:0000 (up to 64 KB = 128 sectors).
+;   Harness (0000:7E00) with caller SS=5000h (!= driver CS=2000h!):
+;     1. Saves original BIOS IVT 15h & 2Fh, installs minimal INT 21h (25h/35h).
+;     2. C6 + MR2: Runs isolated copy at 3000:0000 with bad /CLAIM= variants
+;        (short-hex D00-E000, 5-digit D000-E0000, empty D000-D000), verifies
+;        0D00:0000 untouched, then RESTORES original BIOS IVT 15h & 2Fh!
+;     3. Main low-load install at 2000:0000 with /CLAIM=0-0.
+;     4. C2 + reclaim poison: Verifies rh_end_seg==2000h, rh_end_off>=3500h,
+;        and POISONS [2000:rh_end_off .. 2000:FFFF] with 0xCC (INT 3) before
+;        any XMS call to prove nothing ever jumps into reclaimed _ITEXT!
+;     5. ABI: Verifies INT 2Fh 4300h/4310h returns ES == 2000h + EB 03 90 90 90;
+;        aborts immediately on failure (never jumps through bad pointer).
+;     6. CR5: Verifies IVT 15h vector is STILL untouched BIOS orig_15 after
+;        DEVICE= INIT AND after XMS AH=00h (SS!=CS, BP/SI/DI canaries kept)!
+;     7. CR1 + H5 + CR5: Allocates ALL 32 handles (triggering lazy init + IVT
+;        15h hook!), verifies IVT 15h now points to seg 2000h and INT 15h/88h
+;        returns AX=0, CF=0. Then with ALL 32 handles occupied and ZERO prior
+;        Moves (cold first-Move!):
+;          - Tests out-of-bounds Move to H1:1024 len 16 -> must fail BL=A6h
+;            without clobbering adjacent H2:0!
+;          - Runs overlapping Move H1:0 -> H1:16 len 32 -> byte-exact!
+;     8. C1 + H9: Tests 32-bit super-fn AH=88h (.d32, DI/BP canaries), IF=0
+;        preservation across AH=08h (metadata call, not just Version), Lock
+;        (>=0x110000), 32-bit GDTR (0x01234560) across unreal Move, and Unlock+
+;        Free with BP/SI/DI canaries verified after each!
 ;
-; Outputs PASS/FAIL lines to COM1 (0x3F8) and exits QEMU via isa-debug-exit (0xF4).
+; Outputs PASS/FAIL lines to QEMU debugcon (0xE9) and exits via 0xF4.
 ;============================================================================
         bits 16
         cpu  386
@@ -39,10 +45,10 @@ boot_start:
         mov     [boot_drv], dl
         sti
 
-        ; Load 8 sectors (4 KB) of harness from LBA 1 -> 0000:7E00 (right after boot sector!)
-        mov     ax, 0x0208              ; AH=02 read, AL=8 sectors
-        mov     cx, 0x0002              ; cyl 0, sec 2
-        mov     dh, 0                   ; head 0
+        ; Load 8 sectors (4 KB) of harness from LBA 1 -> 0000:7E00
+        mov     ax, 0x0208
+        mov     cx, 0x0002
+        mov     dh, 0
         mov     dl, [boot_drv]
         mov     bx, 0x7E00
         int     13h
@@ -58,21 +64,21 @@ boot_start:
         mov     ax, [cur_lba]
         xor     dx, dx
         mov     bx, 18
-        div     bx                      ; AX = track, DX = sec0 (0..17)
+        div     bx
         mov     cl, dl
-        inc     cl                      ; sector 1..18
+        inc     cl
         mov     dh, al
-        and     dh, 1                   ; head = track & 1
-        shr     ax, 1                   ; cyl  = track >> 1
+        and     dh, 1
+        shr     ax, 1
         mov     ch, al
         mov     dl, [boot_drv]
         mov     es, [cur_seg]
         xor     bx, bx
-        mov     ax, 0x0201              ; read 1 sector (always safe across track/64K)
+        mov     ax, 0x0201
         int     13h
         jc      boot_err
         inc     word [cur_lba]
-        add     word [cur_seg], 0x0020  ; +512 bytes = +32 paragraphs
+        add     word [cur_seg], 0x0020
         dec     word [rem_sec]
         jmp     .ld_lp
 .ld_done:
@@ -104,23 +110,32 @@ harness_start:
         xor     ax, ax
         mov     ds, ax
         mov     es, ax
-        ; CRITICAL: Caller SS = 0x5000 != Driver CS = 0x2000 (tests C1!)
+        ; Caller SS = 0x5000 != Driver CS = 0x2000 (tests C1!)
         mov     ax, 0x5000
         mov     ss, ax
         mov     sp, 0xFF00
+
+        ; Save original BIOS IVT 15h & 2Fh before ANY driver runs (MR7!)
+        mov     ax, [0x15*4]
+        mov     [orig_15], ax
+        mov     ax, [0x15*4+2]
+        mov     [orig_15+2], ax
+        mov     ax, [0x2F*4]
+        mov     [orig_2f], ax
+        mov     ax, [0x2F*4+2]
+        mov     [orig_2f+2], ax
+
+        ; Install minimal INT 21h (AH=25h/35h) and INT 3 trap (catches poisoned _ITEXT!)
+        mov     word [0x21*4], int21_shim
+        mov     word [0x21*4+2], 0
+        mov     word [0x03*4], int3_trap
+        mov     word [0x03*4+2], 0
         sti
 
-        call    ser_init
         mov     si, msg_banner
         call    ser_puts
 
-        ; Install minimal INT 21h (AH=25h Set Vector, AH=35h Get Vector)
-        cli
-        mov     word [0x21*4], int21_shim
-        mov     word [0x21*4+2], 0
-        sti
-
-        ; Copy loaded XMMX86.SYS (2000:0000, 64 KB) to backup 3000:0000 for C6 test
+        ; Copy loaded XMMX86.SYS (2000:0000, 64 KB) to scratch 3000:0000 for C6/MR2
         push    ds
         push    es
         mov     ax, 0x2000
@@ -135,13 +150,12 @@ harness_start:
         pop     es
         pop     ds
 
-        ; --- TEST 1: C6 short-hex /CLAIM=D00-E000 must NOT touch 0D00:0000 ---
+        ; --- TEST 1: C6 + MR2 malformed /CLAIM= args must NOT touch 0D00:0000 ---
         push    es
         mov     ax, 0x0D00
         mov     es, ax
         mov     word [es:0], 0xCAFE
         pop     es
-        ; Run driver copy at 3000:0000 with /CLAIM=D00-E000 (must ignore invalid claim)
         mov     word [rh_cmd_off], cmd_bad_claim
         mov     word [rh_cmd_seg], 0
         mov     word [rh_end_off], 0
@@ -164,11 +178,19 @@ harness_start:
         inc     word [fail_cnt]
 
 .t2:
-        ; Restore clean INT 2Fh / INT 15h before main low-load test
-        ; (Actually the first init hooked INT 2Fh/15h to 3000h; restore BIOS vectors!)
-        ; Wait: save original BIOS 2Fh/15h first? Better: run main test FIRST at 2000h!
-        ; Let's verify 2000h init cleanly on top (chaining is fine, or reset vectors below).
-        ; Even cleaner: test 2000h low-load with /CLAIM=0-0!
+        ; Restore original BIOS IVT 15h & 2Fh cleanly before main 2000h test (MR7!)
+        cli
+        mov     ax, [orig_15]
+        mov     [0x15*4], ax
+        mov     ax, [orig_15+2]
+        mov     [0x15*4+2], ax
+        mov     ax, [orig_2f]
+        mov     [0x2F*4], ax
+        mov     ax, [orig_2f+2]
+        mov     [0x2F*4+2], ax
+        sti
+
+        ; --- Main low-load install at 2000:0000 with /CLAIM=0-0 ---
         mov     word [rh_cmd_off], cmd_low
         mov     word [rh_cmd_seg], 0
         mov     word [rh_end_off], 0
@@ -176,11 +198,22 @@ harness_start:
         mov     ax, 0x2000
         call    call_driver_init
 
-        ; --- TEST 2: C2 resident-end address after low install ---
+        ; --- TEST 2: C2 resident-end >= 3500h + poison reclaimed tail with 0xCC ---
         cmp     word [rh_end_seg], 0x2000
         jne     .c2_fail
-        cmp     word [rh_end_off], 0x2000   ; tier-2 ENG_END ~0x34D8 + init_base > 0x2000
+        cmp     word [rh_end_off], 0x3500
         jb      .c2_fail
+        ; Simulate DOS reclaiming [2000:rh_end_off .. 2000:FFFF] by filling 0xCC (INT 3)
+        push    es
+        mov     ax, 0x2000
+        mov     es, ax
+        mov     di, [rh_end_off]
+        xor     cx, cx
+        sub     cx, di                  ; 65536 - rh_end_off bytes
+        mov     al, 0xCC
+        cld
+        rep     stosb
+        pop     es
         mov     si, msg_c2_ok
         call    ser_puts
         jmp     .t3
@@ -188,9 +221,10 @@ harness_start:
         mov     si, msg_c2_fail
         call    ser_puts
         inc     word [fail_cnt]
+        jmp     .done                   ; fatal: cannot trust resident image
 
 .t3:
-        ; --- TEST 3: INT 2Fh 4300h/4310h + EB 03 90 90 90 hook header ---
+        ; --- TEST 3: INT 2Fh 4300h/4310h MUST return ES == 2000h + EB 03 90 90 90 ---
         mov     ax, 0x4300
         int     2Fh
         cmp     al, 0x80
@@ -199,11 +233,14 @@ harness_start:
         int     2Fh
         mov     [xms_fp], bx
         mov     [xms_fp+2], es
-        cmp     word [es:bx], 0x03EB        ; jmp short $+5
+        mov     ax, es
+        cmp     ax, 0x2000              ; MUST be 2000h (not stale 3000h!)
         jne     .abi_fail
-        cmp     word [es:bx+2], 0x9090      ; nop; nop
+        cmp     word [es:bx], 0x03EB
         jne     .abi_fail
-        cmp     byte [es:bx+4], 0x90        ; nop
+        cmp     word [es:bx+2], 0x9090
+        jne     .abi_fail
+        cmp     byte [es:bx+4], 0x90
         jne     .abi_fail
         mov     si, msg_abi_ok
         call    ser_puts
@@ -212,63 +249,202 @@ harness_start:
         mov     si, msg_abi_fail
         call    ser_puts
         inc     word [fail_cnt]
+        jmp     .done                   ; abort immediately (MR7: never call bad xms_fp!)
 
 .t4:
-        ; --- TEST 4: H4 INT 15h AH=88h still chains BEFORE non-Version XMS call ---
-        mov     ah, 0x88
-        clc
-        int     15h
-        jc      .h4pre_fail
-        test    ax, ax
-        jz      .h4pre_fail
-        ; Call XMS AH=00h (Get Version) with SS=5000h != CS=2000h & BP=1234h (C1!)
+        ; --- TEST 4: CR5 IVT 15h untouched after INIT AND after XMS AH=00h ---
+        mov     ax, [0x15*4]
+        cmp     ax, [orig_15]
+        jne     .cr5pre_fail
+        mov     ax, [0x15*4+2]
+        cmp     ax, [orig_15+2]
+        jne     .cr5pre_fail
+        ; Call XMS AH=00h with SS=5000 != CS=2000 + BP/SI/DI canaries
         mov     bp, 0x1234
+        mov     si, 0x2345
+        mov     di, 0x3456
         mov     ah, 0x00
         call    far [xms_fp]
         cmp     ax, 0x0300
-        jne     .h4pre_fail
+        jne     .cr5pre_fail
         cmp     bp, 0x1234
-        jne     .h4pre_fail
-        ; INT 15h AH=88h must STILL chain after Version-only call!
+        jne     .cr5pre_fail
+        cmp     si, 0x2345
+        jne     .cr5pre_fail
+        cmp     di, 0x3456
+        jne     .cr5pre_fail
+        ; IVT 15h MUST STILL be unhooked after Version-only call (CR5!)
+        mov     ax, [0x15*4]
+        cmp     ax, [orig_15]
+        jne     .cr5pre_fail
+        mov     ax, [0x15*4+2]
+        cmp     ax, [orig_15+2]
+        jne     .cr5pre_fail
         mov     ah, 0x88
         clc
         int     15h
-        jc      .h4pre_fail
+        jc      .cr5pre_fail
         test    ax, ax
-        jz      .h4pre_fail
-        mov     si, msg_c1_h4pre_ok
+        jz      .cr5pre_fail
+        mov     si, msg_cr5pre_ok
         call    ser_puts
         jmp     .t5
-.h4pre_fail:
-        mov     si, msg_c1_h4pre_fail
+.cr5pre_fail:
+        mov     si, msg_cr5pre_fail
         call    ser_puts
         inc     word [fail_cnt]
 
 .t5:
-        ; --- TEST 5: C1 XMS AH=08h (Query Free) with SS!=CS + H4 INT 15h -> 0 ---
-        mov     ah, 0x08
+        ; --- TEST 5: CR1 + CR5 + H5 COLD first-Move with ALL 32 handles allocated ---
+        ; Allocate all 32 handles (1 KB each) -> triggers lazy init & hooks IVT 15h!
+        xor     cx, cx
+.alloc_all:
+        push    cx
+        mov     ah, 0x09
+        mov     dx, 1                   ; 1 KB per handle
         call    far [xms_fp]
-        test    ax, ax
-        jz      .qfree_fail
-        test    dx, dx
-        jz      .qfree_fail
-        ; Now INT 15h AH=88h MUST return AX=0, CF=0!
+        pop     cx
+        cmp     ax, 1
+        jne     .cr1_fail
+        mov     bx, cx
+        shl     bx, 1
+        mov     [handles+bx], dx
+        inc     cx
+        cmp     cx, 32
+        jb      .alloc_all
+
+        ; Verify IVT 15h is NOW hooked to seg 2000h and INT 15h/88h returns 0 (CR5!)
+        cmp     word [0x15*4+2], 0x2000
+        jne     .cr5post_fail
         mov     ah, 0x88
         stc
         int     15h
-        jc      .qfree_fail
+        jc      .cr5post_fail
         test    ax, ax
-        jnz     .qfree_fail
-        mov     si, msg_h4post_ok
+        jnz     .cr5post_fail
+        mov     si, msg_cr5post_ok
+        call    ser_puts
+
+        ; Confirm 33rd alloc fails with BL=A1h (all 32 handles genuinely occupied!)
+        mov     ah, 0x09
+        mov     dx, 1
+        call    far [xms_fp]
+        test    ax, ax
+        jnz     .cr1_fail
+        cmp     bl, 0xA1
+        jne     .cr1_fail
+
+        ; Seed H2[0..15] = 0x77..0x77? Wait: do NOT run any Move before the cold test!
+        ; First Move EVER with all 32 handles occupied:
+        ;   (a) Invalid OOB Move to H1:1024 len 16 -> MUST return AX=0, BL=A6h!
+        mov     dword [mv_len], 16
+        mov     word  [mv_sh], 0
+        mov     word  [mv_so], conv_src
+        mov     word  [mv_so+2], 0
+        mov     ax, [handles+0]         ; H1
+        mov     word  [mv_dh], ax
+        mov     dword [mv_do], 1024     ; OOB (H1 is 1024 B!)
+        mov     si, mv_len
+        mov     ah, 0x0B
+        call    far [xms_fp]
+        test    ax, ax
+        jnz     .cr1_fail
+        cmp     bl, 0xA6
+        jne     .cr1_fail
+
+        ;   (b) Fill conv_src[0..63] = 0x30+i, Move conv_src -> H1:0 (len 64)
+        mov     cx, 64
+        xor     bx, bx
+.fill1:
+        mov     al, bl
+        add     al, 0x30
+        mov     [conv_src+bx], al
+        mov     byte [conv_dst+bx], 0
+        inc     bx
+        loop    .fill1
+
+        mov     dword [mv_len], 64
+        mov     word  [mv_sh], 0
+        mov     word  [mv_so], conv_src
+        mov     word  [mv_so+2], 0
+        mov     ax, [handles+0]
+        mov     word  [mv_dh], ax
+        mov     dword [mv_do], 0
+        mov     si, mv_len
+        mov     ah, 0x0B
+        call    far [xms_fp]
+        cmp     ax, 1
+        jne     .cr1_fail
+
+        ;   (c) Overlapping Move H1:0 -> H1:16 len 32 with ALL 32 handles occupied!
+        mov     dword [mv_len], 32
+        mov     ax, [handles+0]
+        mov     word  [mv_sh], ax
+        mov     dword [mv_so], 0
+        mov     word  [mv_dh], ax
+        mov     dword [mv_do], 16
+        mov     si, mv_len
+        mov     ah, 0x0B
+        call    far [xms_fp]
+        cmp     ax, 1
+        jne     .cr1_fail
+
+        ; Read back H1:16..47 -> conv_dst[0..31] and verify == 0x30..0x4F!
+        mov     dword [mv_len], 32
+        mov     ax, [handles+0]
+        mov     word  [mv_sh], ax
+        mov     dword [mv_so], 16
+        mov     word  [mv_dh], 0
+        mov     word  [mv_do], conv_dst
+        mov     word  [mv_do+2], 0
+        mov     si, mv_len
+        mov     ah, 0x0B
+        call    far [xms_fp]
+        cmp     ax, 1
+        jne     .cr1_fail
+
+        mov     cx, 32
+        xor     bx, bx
+.vfy_ovl:
+        mov     al, bl
+        add     al, 0x30
+        cmp     [conv_dst+bx], al
+        jne     .cr1_fail
+        inc     bx
+        loop    .vfy_ovl
+
+        ; Free all 32 handles cleanly
+        xor     cx, cx
+.free_all:
+        push    cx
+        mov     bx, cx
+        shl     bx, 1
+        mov     dx, [handles+bx]
+        mov     ah, 0x0A
+        call    far [xms_fp]
+        pop     cx
+        cmp     ax, 1
+        jne     .cr1_fail
+        inc     cx
+        cmp     cx, 32
+        jb      .free_all
+
+        mov     si, msg_cr1_ok
         call    ser_puts
         jmp     .t6
-.qfree_fail:
-        mov     si, msg_h4post_fail
+
+.cr5post_fail:
+        mov     si, msg_cr5post_fail
+        call    ser_puts
+        inc     word [fail_cnt]
+        jmp     .t6
+.cr1_fail:
+        mov     si, msg_cr1_fail
         call    ser_puts
         inc     word [fail_cnt]
 
 .t6:
-        ; --- TEST 6: C1 32-bit super-fn AH=88h (.d32, SS!=CS, DI preserved!) ---
+        ; --- TEST 6: C1 32-bit super-fn AH=88h (.d32, SS!=CS, DI & BP preserved) ---
         mov     di, 0xBEEF
         mov     bp, 0x5678
         mov     ah, 0x88
@@ -290,17 +466,17 @@ harness_start:
         inc     word [fail_cnt]
 
 .t7:
-        ; --- TEST 7: C1 IF=0 preservation across XMS call ---
+        ; --- TEST 7: C1 IF=0 preserved across real metadata call (AH=08h!) ---
         cli
-        mov     ah, 0x00
+        mov     ah, 0x08
         call    far [xms_fp]
         pushf
         pop     bx
         sti
         test    bh, 0x02                ; IF must STILL be 0!
         jnz     .if0_fail
-        cmp     ax, 0x0300
-        jne     .if0_fail
+        test    ax, ax
+        jz      .if0_fail
         mov     si, msg_if0_ok
         call    ser_puts
         jmp     .t8
@@ -310,39 +486,27 @@ harness_start:
         inc     word [fail_cnt]
 
 .t8:
-        ; --- TEST 8: Alloc 64 KB + Lock + Unreal Move + 32-bit GDTR (H9) + Overlap (H5) ---
-        mov     ah, 0x09                ; Alloc 64 KB
+        ; --- TEST 8: Alloc 64 KB + Lock (>HMA) + 32-bit GDTR (H9) + Unlock/Free canaries ---
+        mov     ah, 0x09
         mov     dx, 64
         call    far [xms_fp]
         cmp     ax, 1
         jne     .mv_fail
         mov     [h_emb], dx
 
-        mov     ah, 0x0C                ; Lock
+        mov     ah, 0x0C
         mov     dx, [h_emb]
         call    far [xms_fp]
         cmp     ax, 1
         jne     .mv_fail
-        cmp     dx, 0x0011              ; must be >= 0x00110000 (above 64 KB HMA!)
+        cmp     dx, 0x0011              ; linear >= 0x00110000 (above HMA)
         jb      .mv_fail
 
-        ; Load a test GDTR with 32-bit base = 0x01234560 (> 24-bit!) to test H9!
+        ; Load 32-bit GDTR base = 0x01234560 across 8 KB unreal Move (>1 chunk!)
         o32 sgdt [saved_gdtr]
         o32 lgdt [test_gdtr]
 
-        ; Fill conv_src[0..63] = 0x30+i
-        mov     cx, 64
-        xor     bx, bx
-.fill:
-        mov     al, bl
-        add     al, 0x30
-        mov     [conv_src+bx], al
-        mov     byte [conv_dst+bx], 0
-        inc     bx
-        loop    .fill
-
-        ; Move 64 B conv_src -> h_emb:0
-        mov     dword [mv_len], 64
+        mov     dword [mv_len], 8192    ; 2 x 4 KB chunks (exercises chunk loop!)
         mov     word  [mv_sh], 0
         mov     word  [mv_so], conv_src
         mov     word  [mv_so+2], 0
@@ -355,7 +519,6 @@ harness_start:
         cmp     ax, 1
         jne     .mv_fail_gdt
 
-        ; Verify full 32-bit GDTR base was preserved (H9!)
         o32 sgdt [check_gdtr]
         o32 lgdt [saved_gdtr]
         mov     eax, [check_gdtr+2]
@@ -364,56 +527,34 @@ harness_start:
         mov     si, msg_h9_ok
         call    ser_puts
 
-        ; XMS 3.0 guaranteed overlap (src < dst): h_emb:0 -> h_emb:16, len 32 (H5!)
-        mov     dword [mv_len], 32
-        mov     ax, [h_emb]
-        mov     word  [mv_sh], ax
-        mov     dword [mv_so], 0
-        mov     word  [mv_dh], ax
-        mov     dword [mv_do], 16
-        mov     si, mv_len
-        mov     ah, 0x0B
-        call    far [xms_fp]
-        cmp     ax, 1
-        jne     .h5_fail
-
-        ; Read back h_emb:16..47 -> conv_dst[0..31] and verify == 0x30..0x4F!
-        mov     dword [mv_len], 32
-        mov     ax, [h_emb]
-        mov     word  [mv_sh], ax
-        mov     dword [mv_so], 16
-        mov     word  [mv_dh], 0
-        mov     word  [mv_do], conv_dst
-        mov     word  [mv_do+2], 0
-        mov     si, mv_len
-        mov     ah, 0x0B
-        call    far [xms_fp]
-        cmp     ax, 1
-        jne     .h5_fail
-
-        mov     cx, 32
-        xor     bx, bx
-.vfy_ovl:
-        mov     al, bl
-        add     al, 0x30
-        cmp     [conv_dst+bx], al
-        jne     .h5_fail
-        inc     bx
-        loop    .vfy_ovl
-        mov     si, msg_h5_ok
-        call    ser_puts
-
-        ; Unlock + Free
+        ; Unlock + Free with BP/SI/DI callee-saved canaries verified (MR7!)
+        mov     bp, 0x5678
+        mov     si, 0x6789
+        mov     di, 0x789A
         mov     ah, 0x0D
         mov     dx, [h_emb]
         call    far [xms_fp]
         cmp     ax, 1
         jne     .mv_fail
+        cmp     bp, 0x5678
+        jne     .mv_fail
+        cmp     si, 0x6789
+        jne     .mv_fail
+        cmp     di, 0x789A
+        jne     .mv_fail
+
         mov     ah, 0x0A
         mov     dx, [h_emb]
         call    far [xms_fp]
         cmp     ax, 1
         jne     .mv_fail
+        cmp     bp, 0x5678
+        jne     .mv_fail
+        cmp     si, 0x6789
+        jne     .mv_fail
+        cmp     di, 0x789A
+        jne     .mv_fail
+
         mov     si, msg_xms_ok
         call    ser_puts
         jmp     .done
@@ -429,19 +570,14 @@ harness_start:
         mov     si, msg_h9_fail
         call    ser_puts
         inc     word [fail_cnt]
-        jmp     .done
-.h5_fail:
-        mov     si, msg_h5_fail
-        call    ser_puts
-        inc     word [fail_cnt]
 
 .done:
         cmp     word [fail_cnt], 0
         jne     .exit_fail
         mov     si, msg_all_pass
         call    ser_puts
-        mov     dx, 0x00F4              ; isa-debug-exit -> exit code (val<<1)|1
-        mov     al, 0                   ; QEMU exits with 1 (handled by script)
+        mov     dx, 0x00F4
+        mov     al, 0                   ; QEMU exits with 1
         out     dx, al
         cli
         hlt
@@ -454,14 +590,25 @@ harness_start:
         cli
         hlt
 
-; Call driver at seg AX: strategy(ES:BX=rh) then interrupt()
+; INT 3 trap: fires if driver ever jumps into 0xCC-poisoned reclaimed _ITEXT!
+int3_trap:
+        xor     ax, ax
+        mov     ds, ax
+        mov     si, msg_int3_fail
+        call    ser_puts
+        mov     dx, 0x00F4
+        mov     al, 2
+        out     dx, al
+        cli
+        hlt
+
 call_driver_init:
         push    es
         mov     es, ax
-        mov     bx, [es:6]              ; strategy offset
+        mov     bx, [es:6]
         mov     [drv_fp], bx
         mov     [drv_fp+2], ax
-        mov     bx, [es:8]              ; interrupt offset
+        mov     bx, [es:8]
         mov     [drv_int_fp], bx
         mov     [drv_int_fp+2], ax
         xor     bx, bx
@@ -472,7 +619,6 @@ call_driver_init:
         pop     es
         ret
 
-; Minimal DOS INT 21h shim for AH=25h (Set Vector) / AH=35h (Get Vector)
 int21_shim:
         cmp     ah, 0x35
         je      .gvec
@@ -507,9 +653,6 @@ int21_shim:
         pop     bx
         iret
 
-ser_init:
-        ret
-
 ser_puts:
         push    ax
         push    dx
@@ -517,7 +660,7 @@ ser_puts:
         lodsb
         test    al, al
         jz      .sp_done
-        mov     dx, 0x00E9              ; QEMU debugcon (instant, zero baud wait)
+        mov     dx, 0x00E9
         out     dx, al
         jmp     .sp_lp
 .sp_done:
@@ -526,34 +669,35 @@ ser_puts:
         ret
 
 ;--- Data ---
+orig_15     dd 0
+orig_2f     dd 0
 drv_fp      dd 0
 drv_int_fp  dd 0
 xms_fp      dd 0
 h_emb       dw 0
 fail_cnt    dw 0
+handles     times 32 dw 0
 
 test_gdtr   dw 0x0017
             dd 0x01234560
 saved_gdtr  times 6 db 0
 check_gdtr  times 6 db 0
 
-; DOS Request Header (22 bytes)
 rh_buf:
-        db      22                      ; +0 len
-        db      0                       ; +1 unit
-        db      0                       ; +2 cmd = INIT
-        dw      0                       ; +3 status
-        times 8 db 0                    ; +5..12 reserved
-        db      0                       ; +13 units
-rh_end_off dw   0                       ; +14 resident end offset
-rh_end_seg dw   0                       ; +16 resident end segment
-rh_cmd_off dw   0                       ; +18 cmdline offset
-rh_cmd_seg dw   0                       ; +20 cmdline segment
+        db      22
+        db      0
+        db      0
+        dw      0
+        times 8 db 0
+        db      0
+rh_end_off dw   0
+rh_end_seg dw   0
+rh_cmd_off dw   0
+rh_cmd_seg dw   0
 
 cmd_low       db "XMMX86.SYS /CLAIM=0-0", 13, 10, 0
-cmd_bad_claim db "XMMX86.SYS /CLAIM=D00-E000", 13, 10, 0
+cmd_bad_claim db "XMMX86.SYS /CLAIM=D00-E000 /CLAIM=D000-E0000 /CLAIM=D000-D000", 13, 10, 0
 
-; XMS Move descriptor (16 bytes)
 mv_len  dd 0
 mv_sh   dw 0
 mv_so   dd 0
@@ -563,27 +707,28 @@ mv_do   dd 0
 conv_src times 64 db 0
 conv_dst times 64 db 0
 
-msg_banner      db "=== XMMX86 Real-Mode QEMU Smoke Test (SS=5000 != CS=2000) ===", 13, 10, 0
-msg_c6_ok       db "  PASS  C6: /CLAIM=D00-E000 rejected (0D00:0000 untouched)", 13, 10, 0
-msg_c6_fail     db "  FAIL  C6: /CLAIM=D00-E000 corrupted conventional RAM!", 13, 10, 0
-msg_c2_ok       db "  PASS  C2: Low-load resident-end covers full engine", 13, 10, 0
+msg_banner      db "=== XMMX86 Hardened Real-Mode QEMU Test (SS=5000 != CS=2000) ===", 13, 10, 0
+msg_c6_ok       db "  PASS  C6+MR2: Bad /CLAIM= variants rejected (0D00:0000 untouched)", 13, 10, 0
+msg_c6_fail     db "  FAIL  C6+MR2: Bad /CLAIM= corrupted conventional RAM!", 13, 10, 0
+msg_c2_ok       db "  PASS  C2: Low-load resident-end >= 3500h + reclaimed tail poisoned 0xCC", 13, 10, 0
 msg_c2_fail     db "  FAIL  C2: Low-load resident-end truncated!", 13, 10, 0
-msg_abi_ok      db "  PASS  ABI: INT 2Fh 4300/4310 + EB 03 90 90 90 header", 13, 10, 0
-msg_abi_fail    db "  FAIL  ABI: INT 2Fh or hook header mismatch!", 13, 10, 0
-msg_c1_h4pre_ok db "  PASS  C1+H4: XMS 00h (SS!=CS, BP kept) + INT 15h/88h chains pre-use", 13, 10, 0
-msg_c1_h4pre_fail db "  FAIL  C1+H4: XMS 00h or pre-use INT 15h/88h failed!", 13, 10, 0
-msg_h4post_ok   db "  PASS  C1+H4: XMS 08h (SS!=CS) + INT 15h/88h -> 0 after first use", 13, 10, 0
-msg_h4post_fail db "  FAIL  C1+H4: XMS 08h or post-use INT 15h/88h failed!", 13, 10, 0
+msg_abi_ok      db "  PASS  ABI: INT 2Fh 4300/4310 -> ES=2000h + EB 03 90 90 90 header", 13, 10, 0
+msg_abi_fail    db "  FAIL  ABI: INT 2Fh segment or hook header mismatch!", 13, 10, 0
+msg_cr5pre_ok   db "  PASS  CR5+C1: IVT 15h unhooked after INIT & AH=00h (BP/SI/DI kept)", 13, 10, 0
+msg_cr5pre_fail db "  FAIL  CR5+C1: IVT 15h hooked early or AH=00h canary mismatch!", 13, 10, 0
+msg_cr5post_ok  db "  PASS  CR5: IVT 15h hooked to 2000h & AH=88h->0 on first non-Version call", 13, 10, 0
+msg_cr5post_fail db "  FAIL  CR5: IVT 15h hook or AH=88h->0 failed!", 13, 10, 0
+msg_cr1_ok      db "  PASS  CR1+H5: Cold first-Move w/ 32/32 handles (OOB=A6h + overlap exact)", 13, 10, 0
+msg_cr1_fail    db "  FAIL  CR1+H5: Cold first-Move with 32 handles failed!", 13, 10, 0
 msg_d32_ok      db "  PASS  C1: XMS 88h (.d32, SS!=CS, DI & BP preserved)", 13, 10, 0
 msg_d32_fail    db "  FAIL  C1: XMS 88h (.d32) failed!", 13, 10, 0
-msg_if0_ok      db "  PASS  C1: XMS call preserves IF=0", 13, 10, 0
-msg_if0_fail    db "  FAIL  C1: XMS call clobbered IF=0!", 13, 10, 0
-msg_h9_ok       db "  PASS  H9: Unreal mover preserves 32-bit GDTR base (0x01234560)", 13, 10, 0
-msg_h9_fail     db "  FAIL  H9: Unreal mover truncated 32-bit GDTR base!", 13, 10, 0
-msg_h5_ok       db "  PASS  H5: XMS 3.0 overlapping Move (src < dst) byte-exact", 13, 10, 0
-msg_h5_fail     db "  FAIL  H5: XMS 3.0 overlapping Move (src < dst) failed!", 13, 10, 0
-msg_xms_ok      db "  PASS  XMS: Alloc/Lock(>HMA)/Move/Unlock/Free end-to-end", 13, 10, 0
-msg_xms_fail    db "  FAIL  XMS: Alloc/Lock/Move/Unlock/Free failed!", 13, 10, 0
+msg_if0_ok      db "  PASS  C1: XMS AH=08h preserves IF=0", 13, 10, 0
+msg_if0_fail    db "  FAIL  C1: XMS AH=08h clobbered IF=0!", 13, 10, 0
+msg_h9_ok       db "  PASS  H9+HR4: 8 KB (2x4K) unreal Move preserves 32-bit GDTR (0x01234560)", 13, 10, 0
+msg_h9_fail     db "  FAIL  H9+HR4: Unreal Move truncated 32-bit GDTR!", 13, 10, 0
+msg_xms_ok      db "  PASS  XMS: Lock(>HMA)/Unlock/Free preserve BP/SI/DI canaries", 13, 10, 0
+msg_xms_fail    db "  FAIL  XMS: Lock/Unlock/Free or canary check failed!", 13, 10, 0
+msg_int3_fail   db "  FAIL  C2: Executed 0xCC-poisoned reclaimed _ITEXT!", 13, 10, 0
 msg_all_pass    db "RESULT: ALL REAL-MODE CHECKS PASSED", 13, 10, 0
 msg_any_fail    db "RESULT: REAL-MODE CHECKS FAILED", 13, 10, 0
 

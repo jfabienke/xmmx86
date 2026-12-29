@@ -27,8 +27,10 @@ static unsigned    g_flags = 0;
 static const char *g_name  = "?";
 static int         g_fast  = 0;          /* 1 once the CPU-native mover is proven */
 
-void g_xfer_set_fast(int on) { g_fast = on ? 1 : 0; }
 int  g_xfer_fast(void)       { return g_fast; }
+
+#ifndef XMM_ENGINE
+void g_xfer_set_fast(int on) { g_fast = on ? 1 : 0; }
 
 /*--- 386 unreal-mode flat GDT (host byte-verifiable) -----------------------*/
 #if defined(__WATCOMC__)
@@ -50,6 +52,7 @@ void gxfer_build_flat_gdt(unsigned char *gdt)
 #if defined(__WATCOMC__)
 #pragma code_seg ("_TEXT", "CODE")
 #endif
+#endif /* !XMM_ENGINE */
 
 /*============================================================================
  * Backend copy
@@ -157,6 +160,7 @@ int g_xfer_copy_lin(uint32_t dst_lin, uint32_t src_lin, uint32_t len)
     return backend_copy(dst_lin, src_lin, len);
 }
 
+#ifndef XMM_ENGINE
 int g_xfer_copy_far(void __far *dst, const void __far *src, uint32_t len)
 {
 #if defined(__WATCOMC__)
@@ -168,6 +172,7 @@ int g_xfer_copy_far(void __far *dst, const void __far *src, uint32_t len)
     return -1;                          /* far pointers are a target concept */
 #endif
 }
+#endif /* !XMM_ENGINE */
 
 /*============================================================================
  * Fast-path self-test (#64): prove the CPU-native mover before trusting it.

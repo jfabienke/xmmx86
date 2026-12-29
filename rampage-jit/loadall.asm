@@ -152,6 +152,13 @@ _loadall_move:
         rep     movsw
         pop     ds
 
+        ; Mask NMI across LOADALL + rep movsw + selector reload + 0x800 restore
+        ; (port 70h is write-only on IBM AT/286; 8Fh/0Fh + dummy 71h read is the
+        ; canonical AT NMI mask/unmask sequence leaving CMOS index at safe 0Fh).
+        mov     al, 8Fh
+        out     70h, al
+        in      al, 71h
+
         db      0Fh, 05h                ; LOADALL
 .resume:
         ; DS.base=src, ES.base=dst, SI=DI=0, CX=words, DF=0, SS:SP intact
@@ -169,6 +176,12 @@ _loadall_move:
         mov     di, 0800h
         mov     cx, 51
         rep     movsw                   ; restore the displaced bytes
+
+        ; Unmask NMI only after real-mode DS/ES and phys 0x800 are fully restored
+        mov     al, 0Fh
+        out     70h, al
+        in      al, 71h
+
         pop     di                      ; caller di
         pop     si                      ; caller si
         popf                            ; restore caller IF (never force STI!)

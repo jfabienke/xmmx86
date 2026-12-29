@@ -145,22 +145,11 @@ jit.obj : jit.c rampage.h
 driver.obj : driver.asm
 	$(AS) -f obj driver.asm -o driver.obj
 
-# ---- XMMX86.SYS resident device driver + INT 2Fh client validator ----
-# Built as a single-segment raw binary (one DGROUP => CS=DS=DGROUP, device
-# header at offset 0). Copydown split (#66): the explicit ORDER places the
-# init-only _ITEXT class AFTER _BSS, so the driver reports its resident end at
-# init_base and DOS reclaims _ITEXT; ordering _ITEXT last also makes wlink emit
-# _BSS into the image as zeros. Validated on 86Box: loads, detected via INT 2Fh
-# 4300h (AL=80h), serves XMS through the entry point, and the resident image
-# excludes the discarded init code.
-# Note: xmmx86.asm incbins the per-tier engine blobs built by build_loadhigh.sh.
-# Use `./build_loadhigh.sh` for full tiered .SYS builds; this rule links the
-# standalone monolithic/stub target with ckhigh.obj included.
-xmmx86.sys : xmmx86.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj ext_mem.obj gxfer.obj xms_loadall.obj loadall.obj ckcpu.obj ckhigh.obj unreal.obj mm_provider.obj ck_io.obj
-	$(LINK) op quiet ORDER CLNAME CODE CLNAME DATA CLNAME BSS CLNAME ITEXT format raw bin name xmmx86.sys libpath $(%WATCOM)/lib286/dos library clibs file xmmx86.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,ext_mem.obj,gxfer.obj,xms_loadall.obj,loadall.obj,ckcpu.obj,ckhigh.obj,unreal.obj,mm_provider.obj,ck_io.obj
-
-xmmx86.obj : xmmx86.asm eng_t0.bin eng_t1.bin eng_t2.bin reloc_t0.bin reloc_t1.bin reloc_t2.bin
-	$(AS) -f obj xmmx86.asm -o xmmx86.obj
+# ---- XMMX86.SYS resident device driver (authoritative tiered build) ----
+# Delegates to ./build_loadhigh.sh so exact ENG_END0/1/2 extents from the
+# linker maps and all relocation/size invariants are ALWAYS enforced (HR11).
+xmmx86.sys : .SYMBOLIC
+	sh ./build_loadhigh.sh
 
 # ---- LIM EMS provider (tier-0 only). The integrated driver is built via
 # ---- `EMS=1 ./build_loadhigh.sh` (adds these to the tier-0 blob, -dEMS the

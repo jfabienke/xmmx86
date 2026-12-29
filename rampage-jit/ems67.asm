@@ -120,7 +120,7 @@ int67_handler:
         global  ems_stack_top
         segment _DATA
         align   2
-ems_slot_sp     dw ems_stack + 768, ems_stack + 512, ems_stack + 256
+ems_slot_sp     dw ems_stack + 1152, ems_stack + 768, ems_stack + 384
 
 ;----------------------------------------------------------------------------
 ; Engine BSS (shared _BSS segment; zeroed by the engine's one-time init)
@@ -129,5 +129,5 @@ ems_slot_sp     dw ems_stack + 768, ems_stack + 512, ems_stack + 256
         alignb 2
 g_ems_nest:     resb 1                  ; active INT 67h nesting depth (0..3)
                 resb 1
-ems_stack:      resb 768                ; 3 disjoint 256-byte reentrant slots
+ems_stack:      resb 1152               ; 3 disjoint 384-byte reentrant slots (MR5)
 ems_stack_top:

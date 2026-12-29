@@ -10,10 +10,19 @@
 
 #include "ems.h"
 
-/* All EMS metadata/map calls run with IF=0 inside ems67.asm; fn 57h brackets
- * every 512 B map+bounce chunk under CLI in ems_move.c -> strictly atomic (H1). */
+/* All EMS metadata/map mutations bracket under CLI on target so even if
+ * reached from fn 57h (IF=1), hardware OUT + g_window[] stay atomic (HR2). */
+#if defined(__WATCOMC__)
+static unsigned int ems_irq_save_cli(void);
+#pragma aux ems_irq_save_cli = "pushf" "pop ax" "cli" value [ax];
+static void ems_irq_restore(unsigned int f);
+#pragma aux ems_irq_restore = "push ax" "popf" parm [ax];
+#define EMS_LOCK(f)   unsigned int f = ems_irq_save_cli()
+#define EMS_UNLOCK(f) ems_irq_restore(f)
+#else
 #define EMS_LOCK(f)   do { (void)0; } while (0)
 #define EMS_UNLOCK(f) do { (void)0; } while (0)
+#endif
 
 /*--- registered backend ----------------------------------------------------*/
 static ems_map_fn   g_backend;       /* performs the hardware page map        */

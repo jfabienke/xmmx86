@@ -39,8 +39,9 @@ static void a20_irq_restore(unsigned int flags);
 static int g_method = -1;   /* XMS_A20_FAST / _KBC / _CHIPSET; -1 = unselected */
 
 /*--- reference state -------------------------------------------------------*/
-static unsigned int g_local  = 0;   /* outstanding Local Enable count */
-static int          g_global = 0;   /* Global Enable flag             */
+static unsigned int g_local    = 0;   /* outstanding Local Enable count      */
+static int          g_global   = 0;   /* Global Enable flag                  */
+static unsigned int g_move_pin = 0;   /* internal Move A20 pin count (HR3)   */
 
 /*--- chipset-registry shims (route through mm_a20_*) -----------------------*/
 static int a20_chipset_set(int enable) { int r = mm_a20_set(enable); return (r == MM_UNSUP) ? HAL_ERR_UNSUP : HAL_OK; }
@@ -88,8 +89,9 @@ static int a20_raw_get(void)    /* host a20_phys_test only; target probes the wr
 #endif
 void xms_a20_init(void)
 {
-    g_local  = 0;
-    g_global = 0;
+    g_local    = 0;
+    g_global   = 0;
+    g_move_pin = 0;
     xms_a20_select(XMS_A20_AUTO);
 }
 #if defined(__WATCOMC__)
@@ -97,7 +99,7 @@ void xms_a20_init(void)
 #endif
 
 /*--- apply the desired line state ------------------------------------------*/
-static int a20_desired(void) { return (g_global || g_local > 0) ? 1 : 0; }
+static int a20_desired(void) { return (g_global || g_local > 0 || g_move_pin > 0) ? 1 : 0; }
 
 #if defined(__WATCOMC__)
 extern int running_high(void);          /* ckhigh.asm: CS >= 0xF800 (HMA only; UMBs honor A20 disable) */
@@ -230,19 +232,33 @@ int xms_a20_local_disable(unsigned char *err)
     return 1;
 }
 
-/* Preserve physical A20 across internal Move/driver transfers: if physical A20
- * is already ON (even with both software counters 0), leave hardware and
- * counters untouched so Move never turns off a caller's pre-enabled A20. */
+/* Preserve physical A20 across internal Move/driver transfers (HR3): ALWAYS
+ * hold g_move_pin so a nested IRQ doing Local Enable/Disable cannot turn A20
+ * off mid-Move even when A20 started physically ON with both counters == 0! */
 int xms_a20_move_enter(int *saved_phys, unsigned char *err)
 {
-    int phys, ok;
+    int phys, ok = 1;
 #if defined(__WATCOMC__)
     unsigned int flags = a20_irq_save_cli();
 #endif
+    if (g_move_pin == 0xFFFFu) {
+#if defined(__WATCOMC__)
+        a20_irq_restore(flags);
+#endif
+        if (err) *err = XMS_ERR_A20;
+        return 0;
+    }
     phys = a20_phys_test();
     if (saved_phys) *saved_phys = phys;
-    if (phys) { ok = 1; if (err) *err = 0; }
-    else      { ok = xms_a20_local_enable(err); }
+    g_move_pin++;
+    if (!phys) {
+        if (a20_apply(1) != HAL_OK) {
+            g_move_pin--;
+            ok = 0;
+            if (err) *err = XMS_ERR_A20;
+        }
+    }
+    if (ok && err) *err = 0;
 #if defined(__WATCOMC__)
     a20_irq_restore(flags);
 #endif
@@ -251,12 +267,19 @@ int xms_a20_move_enter(int *saved_phys, unsigned char *err)
 
 int xms_a20_move_leave(int saved_phys, unsigned char *err)
 {
-    int ok;
+    int ok = 1;
 #if defined(__WATCOMC__)
     unsigned int flags = a20_irq_save_cli();
 #endif
-    if (saved_phys) { ok = 1; if (err) *err = 0; }
-    else            { ok = xms_a20_local_disable(err); }
+    if (g_move_pin > 0u) g_move_pin--;
+    if (!saved_phys && !a20_desired()) {
+        if (a20_apply(0) != HAL_OK) {
+            g_move_pin++;
+            ok = 0;
+            if (err) *err = XMS_ERR_A20;
+        }
+    }
+    if (ok && err) *err = 0;
 #if defined(__WATCOMC__)
     a20_irq_restore(flags);
 #endif
@@ -268,4 +291,4 @@ int xms_a20_query(void) { return a20_phys_test(); }
 /*--- introspection (conformance harness) -----------------------------------*/
 unsigned int xms_a20_local_count(void) { return g_local; }
 int          xms_a20_global_state(void) { return g_global; }
-void         xms_a20_reset(void) { g_local = 0; g_global = 0; }
+void         xms_a20_reset(void) { g_local = 0; g_global = 0; g_move_pin = 0; }
