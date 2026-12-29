@@ -176,3 +176,22 @@ int xms_umb_realloc(unsigned int seg, unsigned int new_para, unsigned char *err)
     if (err) *err = XMS_ERR_UMB_SEG;
     return 0;
 }
+
+/* Maximum paragraph size `seg` can grow to in place (current + immediately
+ * following free extent). Returned in DX on XMS 3.0 Fn 12h 0xB0 failure. */
+unsigned int xms_umb_max_size(unsigned int seg)
+{
+    int i, k;
+    for (i = 0; i < g_uallocn; i++) {
+        if (g_ualloc[i].seg == seg) {
+            unsigned int cur  = g_ualloc[i].size_para;
+            unsigned int want = (unsigned int)(seg + cur);
+            for (k = 0; k < g_ufreen; k++) {
+                if (g_ufree[k].seg == want)
+                    return (unsigned int)(cur + g_ufree[k].size_para);
+            }
+            return cur;
+        }
+    }
+    return 0;
+}

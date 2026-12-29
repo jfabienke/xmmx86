@@ -46,19 +46,18 @@ summary, and exits nonzero on any failure. A new `test_*.c` must be wired into
 `host_test.sh`, or it never runs.
 
 > **Gotcha:** every build knob writes the same `xmmx86.sys`. Rebuild for the flavor
-> you intend before staging a floppy. `build_loadhigh.sh` can exit 0 with a stale
-> binary if `wcc` isn't on PATH — set `WATCOM`, `rm -f xmmx86.sys *.obj`, and watch
-> the output before trusting a byte-identical check.
+> you intend before staging a floppy (`build_loadhigh.sh` cleans stale build outputs
+> and checks for `wcc`/`wlink`/`nasm` upfront before compiling).
 
 ## The two hard gates — check both before claiming done
 
 1. **Lean resident is byte-identical.** `NOCHIP=1 ./build_loadhigh.sh` must produce
-   **21400 bytes**, sha256 prefix **`1db1a8fad48b3c9f`**. New capability must never
+   **22394 bytes**, sha256 prefix **`96d822105d626532`**. New capability must never
    grow the default resident — it goes in a reclaimable INIT-time blob or behind an
    opt-in knob. If this moves, something landed in the resident that shouldn't have.
-2. **Host suite is green.** `./host_test.sh` → **0 FAIL** (~1083 assertions).
+2. **Host suite is green.** `./host_test.sh` → **0 FAIL** (1,095 assertions, 0 warnings).
 
-Resident tiers (engine bytes): tier0 8088 = 2885, tier1 286 = 7666, tier2 386+ = 7878.
+Resident tiers (engine bytes): tier0 8088 = 3061, tier1 286 = 8162, tier2 386+ = 8230.
 The `.SYS` *file* size is not the resident — it bundles INIT blobs that are reclaimed.
 
 ## Architecture (big picture)

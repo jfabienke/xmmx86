@@ -18,7 +18,9 @@
 
 /* The whole 57h mover is 4.0-only: place it in CODE40 so the stub can reclaim
  * it at INIT in lean 3.2 mode (see ems_core.c / docs/EMS_DESIGN.md). */
+#ifdef __WATCOMC__
 #pragma code_seg ( "EMS40_TEXT", "CODE40" )
+#endif
 
 /*--- a running operand cursor ----------------------------------------------*/
 typedef struct {
@@ -28,28 +30,33 @@ typedef struct {
     unsigned int  off;     /* EMS: offset within page (<PAGE) | conv: offset */
 } side_t;
 
-/*--- do two [a,a+len) and [b,b+len) byte ranges intersect? -----------------*/
+/*--- overflow-safe overlap check for [a,a+len) and [b,b+len) ---------------*/
 static int ranges_intersect(unsigned long a, unsigned long b, unsigned long len)
 {
-    unsigned long ae = a + len, be = b + len;
-    return (a < be && b < ae);
+    if (len == 0) return 0;
+    return (a < b) ? ((b - a) < len) : ((a - b) < len);
+}
+
+static unsigned long side_linear_base(unsigned char type, unsigned int page_seg,
+                                      unsigned int off)
+{
+    if (type == EMS_MEM_EXPANDED)
+        return (unsigned long)page_seg * EMS_PAGE_SIZE + (unsigned long)off;
+    return (unsigned long)page_seg * 16UL + (unsigned long)off;
 }
 
 /*--- would the two operands touch the same bytes? --------------------------*/
-static int regions_overlap(const ems_move_t *m)
+static int regions_overlap(const ems_move_t *m, int *dst_above_src)
 {
+    unsigned long sa, da;
+    if (dst_above_src) *dst_above_src = 0;
     if (m->src_type != m->dst_type) return 0;          /* conv vs ems: disjoint */
-    if (m->src_type == EMS_MEM_EXPANDED) {
-        if (m->src_handle != m->dst_handle) return 0;
-        return ranges_intersect(
-            (unsigned long)m->src_page_seg * EMS_PAGE_SIZE + m->src_offset,
-            (unsigned long)m->dst_page_seg * EMS_PAGE_SIZE + m->dst_offset,
-            m->length);
-    }
-    return ranges_intersect(
-        (unsigned long)m->src_page_seg * 16u + m->src_offset,
-        (unsigned long)m->dst_page_seg * 16u + m->dst_offset,
-        m->length);
+    if (m->src_type == EMS_MEM_EXPANDED && m->src_handle != m->dst_handle) return 0;
+    sa = side_linear_base(m->src_type, m->src_page_seg, m->src_offset);
+    da = side_linear_base(m->dst_type, m->dst_page_seg, m->dst_offset);
+    if (!ranges_intersect(sa, da, m->length)) return 0;
+    if (dst_above_src) *dst_above_src = (da > sa) ? 1 : 0;
+    return 1;
 }
 
 /*--- validate one operand against its handle's allocation -------------------*/
@@ -121,6 +128,48 @@ static void bounce(unsigned int dseg, unsigned int doff,
     }
 }
 
+/*--- reverse bounce copy for overlapping moves where dst > src -------------*/
+static void bounce_rev(unsigned int dseg, unsigned int doff,
+                       unsigned int sseg, unsigned int soff,
+                       unsigned int n)
+{
+    unsigned char b1[32];
+    unsigned int step;
+    while (n > 0) {
+        step = (n > 32u) ? 32u : n;
+        n -= step;
+        ems_conv_read(sseg, (unsigned int)(soff + n), b1, step);
+        ems_conv_write(dseg, (unsigned int)(doff + n), b1, step);
+    }
+}
+
+/*--- map a single backward chunk ending at `pos` (1-based) -----------------*/
+static unsigned int rev_room(unsigned char type, unsigned long end_lin)
+{
+    if (type == EMS_MEM_EXPANDED) {
+        unsigned int off = (unsigned int)((end_lin - 1UL) % EMS_PAGE_SIZE);
+        return off + 1u;
+    }
+    return (unsigned int)EMS_PAGE_SIZE;
+}
+
+static unsigned char map_rev_slice(unsigned char type, unsigned int handle,
+                                   unsigned long start_lin, unsigned char window,
+                                   unsigned int *seg, unsigned int *off)
+{
+    if (type == EMS_MEM_EXPANDED) {
+        unsigned int page = (unsigned int)(start_lin / EMS_PAGE_SIZE);
+        unsigned char rc  = ems_map_page(handle, page, window);
+        if (rc != EMS_OK) return rc;
+        *seg = (unsigned int)(ems_frame_segment() + (unsigned int)window * 0x400u);
+        *off = (unsigned int)(start_lin % EMS_PAGE_SIZE);
+    } else {
+        *seg = (unsigned int)(start_lin >> 4);
+        *off = (unsigned int)(start_lin & 0x0FUL);
+    }
+    return EMS_OK;
+}
+
 /*============================================================================
  * fn 57h - move (exchange=0) / exchange (exchange=1)
  *============================================================================*/
@@ -130,7 +179,7 @@ unsigned char ems_move(const ems_move_t *m, int exchange)
     unsigned int  snap[EMS_PHYS_PAGES];
     unsigned long remaining;
     unsigned char st, rst;
-    int           overlap;
+    int           overlap, reverse;
 
     if (m->src_type > EMS_MEM_EXPANDED || m->dst_type > EMS_MEM_EXPANDED)
         return EMS_ERR_MEM_TYPE;
@@ -142,36 +191,64 @@ unsigned char ems_move(const ems_move_t *m, int exchange)
     st = validate_side(m->dst_type, m->dst_handle, m->dst_offset, m->dst_page_seg, m->length);
     if (st != EMS_OK) return st;
 
-    overlap = regions_overlap(m);
+    overlap = regions_overlap(m, &reverse);
     if (overlap && exchange) return EMS_ERR_EXCH_OVERLAP;   /* 97h */
-
-    src.type = m->src_type; src.handle = m->src_handle;
-    src.page = m->src_page_seg; src.off = m->src_offset;
-    dst.type = m->dst_type; dst.handle = m->dst_handle;
-    dst.page = m->dst_page_seg; dst.off = m->dst_offset;
 
     ems_phys_snapshot(snap);                 /* preserve the caller's mapping */
     st = EMS_OK;
 
-    remaining = m->length;
-    while (remaining > 0) {
-        unsigned int sseg, soff, dseg, doff, chunk;
-        unsigned long room = remaining;
-        if (room > side_room(&src)) room = side_room(&src);
-        if (room > side_room(&dst)) room = side_room(&dst);
-        chunk = (unsigned int)room;
+    if (overlap && reverse) {
+        /* LIM 4.0 fn 5700h: overlap with dst > src must copy high-to-low so
+         * source bytes are preserved before overwrite, returning 0x92. */
+        unsigned long sbase = side_linear_base(m->src_type, m->src_page_seg, m->src_offset);
+        unsigned long dbase = side_linear_base(m->dst_type, m->dst_page_seg, m->dst_offset);
+        remaining = m->length;
+        while (remaining > 0) {
+            unsigned int sseg, soff, dseg, doff, chunk;
+            unsigned long room = remaining;
+            unsigned int sr = rev_room(m->src_type, sbase + remaining);
+            unsigned int dr = rev_room(m->dst_type, dbase + remaining);
+            if (room > sr) room = sr;
+            if (room > dr) room = dr;
+            chunk = (unsigned int)room;
 
-        st = map_side(&src, 0, &sseg, &soff);
-        if (st != EMS_OK) break;
-        st = map_side(&dst, (unsigned char)((src.type == EMS_MEM_EXPANDED) ? 1 : 0),
-                      &dseg, &doff);
-        if (st != EMS_OK) break;
+            st = map_rev_slice(m->src_type, m->src_handle, sbase + remaining - chunk,
+                               0, &sseg, &soff);
+            if (st != EMS_OK) break;
+            st = map_rev_slice(m->dst_type, m->dst_handle, dbase + remaining - chunk,
+                               (unsigned char)((m->src_type == EMS_MEM_EXPANDED) ? 1 : 0),
+                               &dseg, &doff);
+            if (st != EMS_OK) break;
 
-        bounce(dseg, doff, sseg, soff, chunk, exchange);
+            bounce_rev(dseg, doff, sseg, soff, chunk);
+            remaining -= chunk;
+        }
+    } else {
+        src.type = m->src_type; src.handle = m->src_handle;
+        src.page = m->src_page_seg; src.off = m->src_offset;
+        dst.type = m->dst_type; dst.handle = m->dst_handle;
+        dst.page = m->dst_page_seg; dst.off = m->dst_offset;
 
-        side_advance(&src, chunk);
-        side_advance(&dst, chunk);
-        remaining -= chunk;
+        remaining = m->length;
+        while (remaining > 0) {
+            unsigned int sseg, soff, dseg, doff, chunk;
+            unsigned long room = remaining;
+            if (room > side_room(&src)) room = side_room(&src);
+            if (room > side_room(&dst)) room = side_room(&dst);
+            chunk = (unsigned int)room;
+
+            st = map_side(&src, 0, &sseg, &soff);
+            if (st != EMS_OK) break;
+            st = map_side(&dst, (unsigned char)((src.type == EMS_MEM_EXPANDED) ? 1 : 0),
+                          &dseg, &doff);
+            if (st != EMS_OK) break;
+
+            bounce(dseg, doff, sseg, soff, chunk, exchange);
+
+            side_advance(&src, chunk);
+            side_advance(&dst, chunk);
+            remaining -= chunk;
+        }
     }
 
     rst = ems_phys_restore(snap);            /* restore the caller's mapping  */

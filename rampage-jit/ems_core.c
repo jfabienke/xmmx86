@@ -345,7 +345,9 @@ unsigned int ems_window_board_page(unsigned char window)
  * functions off in lean mode, so these are unreachable once reclaimed.
  * (ems_conv stays resident: 4Dh, a 3.2 fn, reaches it via get_word/put_word.)
  *============================================================================*/
+#ifdef __WATCOMC__
 #pragma code_seg ( "EMS40_TEXT", "CODE40" )
+#endif
 
 /*============================================================================
  * 4.0 handle names (fn 53h / 54h)
@@ -504,7 +506,9 @@ unsigned char ems_map_multi(unsigned int handle, unsigned int count,
     return EMS_OK;
 }
 
+#ifdef __WATCOMC__
 #pragma code_seg ( )                      /* back to default _TEXT (resident) */
+#endif
 
 /*============================================================================
  * INT 67h dispatcher

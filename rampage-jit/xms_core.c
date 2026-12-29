@@ -169,19 +169,17 @@ void xms_dispatch(xms_regs_t *r)
         xms_move_t mv;
         load_move_desc(r->ds, r->si, &mv);
 #if defined(__WATCOMC__)
-        {
-            /* the CPU-native fast mover needs A20 up; ensure it (cheap if already
-             * on), prove the mover once (deferred from init), then move. */
-            unsigned char a20e   = 0;
-            int           a20_on = xms_a20_query();
-            if (!a20_on) xms_a20_local_enable(&a20e);
-            fast_path_ensure();
-            ok = xms_emb_move(&mv, &err);
-            if (!a20_on) xms_a20_local_disable(&a20e);
+        /* One-time deferred self-test of the CPU-native mover before the first
+         * move (A20 bracketed only while proving; xms_emb_move brackets its own). */
+        if (!g_fast_tested) {
+            unsigned char a20e = 0;
+            if (xms_a20_local_enable(&a20e)) {
+                fast_path_ensure();
+                xms_a20_local_disable(&a20e);
+            }
         }
-#else
-        ok = xms_emb_move(&mv, &err);
 #endif
+        ok = xms_emb_move(&mv, &err);
         ok_fail(r, ok, err);
         break;
     }
@@ -205,6 +203,8 @@ void xms_dispatch(xms_regs_t *r)
         unsigned long sz = 0;
         ok = xms_emb_info(r->dx, &lk, &freeh, &sz, &err);
         if (ok) {                                      /* BH=lock count, BL=free handles */
+            if (freeh > 0xFFu) freeh = 0xFFu;
+            if (sz > 0xFFFFUL) sz = 0xFFFFUL;          /* XMS 3.0: clamp >64 MB in 16-bit 0Eh */
             r->ax = 1;
             r->bx = (unsigned int)(((unsigned int) lk << 8) | (freeh & 0xFFu));
             r->dx = (unsigned int) sz;                 /* size in KB */
@@ -246,7 +246,10 @@ void xms_dispatch(xms_regs_t *r)
         unsigned int seg = r->dx, newp = r->bx;             /* DX = seg, BX = new paras */
         ok = xms_umb_realloc(seg, newp, &err);
         if (ok) { r->ax = 1; set_bl(r, 0); r->bx = seg; r->dx = newp; }
-        else    { r->ax = 0; set_bl(r, err); }
+        else    {
+            r->ax = 0; set_bl(r, err);
+            if (err == XMS_ERR_UMB_SMALLER) r->dx = xms_umb_max_size(seg);
+        }
         break;
     }
 

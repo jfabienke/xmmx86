@@ -756,7 +756,13 @@ static int resolve(unsigned int handle, unsigned long offset, unsigned long leng
          * branched to the windowed path before ever reaching here. */
         if (h->on_board) { if (err) *err = err_handle; return 0; }
 #endif
-        if (offset + length > h->size_kb * 1024UL) { if (err) *err = err_offset; return 0; }
+        {
+            unsigned long maxb = h->size_kb * 1024UL;
+            if (length > maxb || offset > maxb - length) {
+                if (err) *err = err_offset;
+                return 0;
+            }
+        }
         *linear = h->base_kb * 1024UL + offset;
         return 1;
     }
@@ -782,7 +788,7 @@ int xms_emb_move(const xms_move_t *m, unsigned char *err)
         int dst_board = hd && hd->on_board;
         if (src_board || dst_board) {
             emb_handle_t *hb, *ho;
-            unsigned long boff, other_off, other_lin;
+            unsigned long boff, other_off, other_lin, maxb;
             unsigned int  other_handle;
             int           to_board, other_is_ext;
 
@@ -791,7 +797,8 @@ int xms_emb_move(const xms_move_t *m, unsigned char *err)
                              other_handle = m->dst_handle; other_off = m->dst_offset; }
             else           { hb = hd; boff = m->dst_offset; to_board = 1;
                              other_handle = m->src_handle; other_off = m->src_offset; }
-            if (boff + m->length > hb->size_kb * 1024UL) {              /* board range check */
+            maxb = hb->size_kb * 1024UL;
+            if (m->length > maxb || boff > maxb - m->length) {          /* overflow-safe board range check */
                 if (err) *err = src_board ? XMS_ERR_SRC_OFFSET : XMS_ERR_DST_OFFSET;
                 return 0;
             }
@@ -801,7 +808,8 @@ int xms_emb_move(const xms_move_t *m, unsigned char *err)
             } else {                                                    /* board <-> extended */
                 ho = handle_get(other_handle);                         /* linear (board<->board excluded) */
                 if (!ho) { if (err) *err = src_board ? XMS_ERR_DST_HANDLE : XMS_ERR_SRC_HANDLE; return 0; }
-                if (other_off + m->length > ho->size_kb * 1024UL) {
+                maxb = ho->size_kb * 1024UL;
+                if (m->length > maxb || other_off > maxb - m->length) {
                     if (err) *err = src_board ? XMS_ERR_DST_OFFSET : XMS_ERR_SRC_OFFSET; return 0;
                 }
                 other_lin = ho->base_kb * 1024UL + other_off;
@@ -810,8 +818,11 @@ int xms_emb_move(const xms_move_t *m, unsigned char *err)
             {
                 int mrc;
                 if (other_is_ext) {                                    /* >1 MB endpoint: A20 up */
-                    unsigned char a20err;
-                    xms_a20_local_enable(&a20err);
+                    unsigned char a20err = 0;
+                    if (!xms_a20_local_enable(&a20err)) {
+                        if (err) *err = a20err ? a20err : XMS_ERR_A20;
+                        return 0;
+                    }
                     mrc = board_move_dispatch(hb->board_page, boff, other_lin, to_board, 1, m->length);
                     xms_a20_local_disable(&a20err);
                 } else {
@@ -830,17 +841,26 @@ int xms_emb_move(const xms_move_t *m, unsigned char *err)
     if (!resolve(m->dst_handle, m->dst_offset, m->length, &dst_lin,
                  XMS_ERR_DST_HANDLE, XMS_ERR_DST_OFFSET, err)) return 0;
 
+    /* XMS 3.0 Fn 0Bh overlap rule: forward copy is safe when dst <= src (and
+     * dst == src is a no-op), while dst > src with (dst - src) < length would
+     * corrupt unread source bytes -> return 0xA8 (XMS_ERR_OVERLAP). */
+    if (dst_lin == src_lin) { if (err) *err = 0; return 1; }
+    if (dst_lin > src_lin && (dst_lin - src_lin) < m->length) {
+        if (err) *err = XMS_ERR_OVERLAP;
+        return 0;
+    }
+
     /* The move reads/writes extended memory (>=1 MB), so A20 MUST be on for its
      * duration -- and the XMS spec requires Move to work regardless of the
-     * caller's A20 state. A client can call Move right after the DOS kernel
-     * disabled A20 for a program exec (FreeCOM does exactly this at shell start),
-     * so we cannot assume A20 is up. Bracket the copy with Local Enable/Disable;
-     * the ref-count restores the caller's intent afterward (and a20_apply keeps
-     * A20 physically up while the HMA is in use). */
+     * caller's A20 state. Check enable success so a stuck-off A20 never writes
+     * into wrapped conventional RAM. */
     {
-        unsigned char a20err;
+        unsigned char a20err = 0;
         int rc;
-        xms_a20_local_enable(&a20err);
+        if (!xms_a20_local_enable(&a20err)) {
+            if (err) *err = a20err ? a20err : XMS_ERR_A20;
+            return 0;
+        }
         rc = g_xfer_copy_lin((uint32_t) dst_lin, (uint32_t) src_lin, (uint32_t) m->length);
         xms_a20_local_disable(&a20err);
         if (rc != 0) { if (err) *err = XMS_ERR_GENERAL; return 0; }

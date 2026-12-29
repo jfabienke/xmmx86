@@ -239,6 +239,7 @@ int xms_umb_request(unsigned int size_para, unsigned int *seg,
                     unsigned int *actual_para, unsigned char *err);   /* 10h */
 int xms_umb_release(unsigned int seg, unsigned char *err);           /* 11h */
 int xms_umb_realloc(unsigned int seg, unsigned int new_para, unsigned char *err); /* 12h */
+unsigned int xms_umb_max_size(unsigned int seg);                     /* max in-place size (12h err DX) */
 unsigned int xms_umb_largest(void);                                  /* largest free (para) */
 
 /* Reclaim empty UMA blocks as UMBs (uma_scan + mm_claim_umb RW) and seed the

@@ -37,6 +37,8 @@ void          pcisim_set(unsigned int bdf, unsigned int reg, unsigned char val);
 /* Model a machine with NO PCI BIOS but a working config mechanism #1 (0xCF8/0xCFC):
  * forces the pci_* transport onto the mechanism-#1 fallback so it is unit-tested. */
 void          pcisim_set_mech1(int on);
+/* Model pre-386 CPUs (is386=0) to prove mechanism #1's .386 32-bit I/O is never run. */
+void          pcisim_set_cpu(int is386);
 #endif
 
 #endif /* CK_PCI_H */

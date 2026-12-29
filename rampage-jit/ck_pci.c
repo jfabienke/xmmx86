@@ -30,6 +30,40 @@
 #if defined(__WATCOMC__)
 #include <i86.h>
 
+/* 8086-safe 386+ CPU check (FLAGS bits 12-15: stuck high on 8086, stuck low on
+ * 286, writable on 386+). MUST gate mechanism #1 below: the CHIP blob runs on
+ * every CPU at INIT, and executing .386 `out dx, eax` on an 8088/286 faults/hangs! */
+static int pci_cpu_is_386(void);
+#pragma aux pci_cpu_is_386 =    \
+    "pushf"                     \
+    "pushf"                     \
+    "pop    cx"                 \
+    "mov    ax, cx"             \
+    "and    ax, 0FFFh"          \
+    "push   ax"                 \
+    "popf"                      \
+    "pushf"                     \
+    "pop    ax"                 \
+    "and    ax, 0F000h"         \
+    "cmp    ax, 0F000h"         \
+    "je     no386"              \
+    "mov    ax, cx"             \
+    "or     ax, 0F000h"         \
+    "push   ax"                 \
+    "popf"                      \
+    "pushf"                     \
+    "pop    ax"                 \
+    "and    ax, 0F000h"         \
+    "jz     no386"              \
+    "mov    ax, 1"              \
+    "jmp    done"               \
+    "no386:"                    \
+    "xor    ax, ax"             \
+    "done:"                     \
+    "popf"                      \
+    value  [ax]                 \
+    modify [cx];
+
 /* 32-bit port I/O for PCI config mechanism #1 (0xCF8/0xCFC). These use 386+
  * opcodes, so they are defined HERE -- ck_pci.c is CHIP-blob-only (built solely
  * under the PCI=1 knob), so they never reach the byte-identical resident. Pragmas
@@ -92,13 +126,16 @@ static struct { unsigned int bdf; unsigned char cfg[256]; int used; } sim_dev[PC
 static int sim_present;
 static unsigned long sim_cf8;    /* mechanism-#1 CONFIG_ADDRESS latch */
 static int           sim_mech1;  /* 1 => model a no-BIOS box with working mechanism #1 */
+static int           sim_is386 = 1; /* 0 => model pre-386 CPU (mechanism #1 forbidden) */
 
 void pcisim_reset(void)
 {
     int i;
-    sim_present = 0; sim_cf8 = 0; sim_mech1 = 0;
+    sim_present = 0; sim_cf8 = 0; sim_mech1 = 0; sim_is386 = 1;
     for (i = 0; i < PCISIM_MAX; i++) sim_dev[i].used = 0;
 }
+void pcisim_set_cpu(int is386) { sim_is386 = is386 ? 1 : 0; }
+static int pci_cpu_is_386(void) { return sim_is386; }
 
 static int sim_slot(unsigned int bdf)
 {
@@ -219,11 +256,20 @@ static unsigned long m1_addr(unsigned int bdf, unsigned int reg)
 }
 static int m1_present(void)
 {
-    unsigned long id;
+    unsigned long saved, id;
+    if (!pci_cpu_is_386()) return 0;                   /* NEVER run .386 32-bit I/O on 8086/286 */
+    saved = io_read_dword(PCI_CFG_ADDR);
     io_write_dword(PCI_CFG_ADDR, PCI_ENABLE);          /* enable bit only -> 0:0.0 reg 0 */
-    if ((io_read_dword(PCI_CFG_ADDR) & PCI_ENABLE) != PCI_ENABLE) return 0; /* no mechanism #1 */
+    if ((io_read_dword(PCI_CFG_ADDR) & PCI_ENABLE) != PCI_ENABLE) {
+        io_write_dword(PCI_CFG_ADDR, saved);
+        return 0;                                      /* no mechanism #1 */
+    }
     id = io_read_dword(PCI_CFG_DATA);                  /* vendor/device of the host bridge */
-    return (id != 0xFFFFFFFFUL && id != 0x00000000UL);
+    if (id == 0xFFFFFFFFUL || id == 0x00000000UL) {
+        io_write_dword(PCI_CFG_ADDR, saved);
+        return 0;
+    }
+    return 1;
 }
 /* Byte access is always a dword read/RMW at the aligned register + a C lane shift,
  * which avoids host bridges that don't decode byte writes to 0xCFD-0xCFF. */

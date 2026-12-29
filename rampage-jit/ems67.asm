@@ -46,41 +46,66 @@
 ;----------------------------------------------------------------------------
         global  int67_handler
 int67_handler:
-        mov     [cs:g_regs67+0], ax
-        mov     [cs:g_regs67+2], bx
-        mov     [cs:g_regs67+4], cx
-        mov     [cs:g_regs67+6], dx
-        mov     [cs:g_regs67+8], si
-        mov     [cs:g_regs67+10], di
-        mov     [cs:g_regs67+12], ds
-        mov     [cs:g_regs67+14], es
-
-        mov     [cs:ems_save_ss], ss
-        mov     [cs:ems_save_sp], sp
-        mov     ax, cs                  ; engine segment (= SS = DS = ES)
+        ; Reentrant stack-based INT 67h marshalling (8086-safe):
+        ; CPU entered with IF=0 and [IP][CS][FLAGS] on caller stack.
+        ; Push [AX][BX][BP] on caller stack; build ems_regs_t on ems_stack.
         cli
-        mov     ss, ax
+        push    ax                      ; [bp+4] caller AX
+        push    bx                      ; [bp+2] caller BX
+        push    bp                      ; [bp+0] caller BP
+        mov     bp, sp
+        mov     ax, ss                  ; AX = caller SS
+        mov     bx, cs
+        cmp     ax, bx                  ; re-entered while already on ems_stack?
+        je      .onstk
+        mov     ss, bx
         mov     sp, ems_stack_top
-        sti
+.onstk:
+        push    ax                      ; [frame+18] caller SS
+        push    bp                      ; [frame+16] caller SP
+        push    es                      ; [frame+14] ems_regs_t.es
+        push    ds                      ; [frame+12] ems_regs_t.ds
+        mov     ds, ax                  ; DS:BP -> caller [BP][BX][AX][IP][CS][FLAGS]
+        push    di                      ; [frame+10] ems_regs_t.di
+        push    si                      ; [frame+8]  ems_regs_t.si
+        push    dx                      ; [frame+6]  ems_regs_t.dx
+        push    cx                      ; [frame+4]  ems_regs_t.cx
+        push    word [bp+2]             ; [frame+2]  ems_regs_t.bx
+        push    word [bp+4]             ; [frame+0]  ems_regs_t.ax
+        mov     dx, [bp+10]             ; caller FLAGS from INT frame
+        mov     bp, [bp+0]              ; restore caller BP
+        mov     ax, cs
         mov     ds, ax
         mov     es, ax
-
-        mov     ax, g_regs67            ; &g_regs67 (near) -> AX (watcall register)
+        test    dh, 02h                 ; re-enable IF only if caller had IF=1
+        jz      .nosti
+        sti
+.nosti:
+        mov     ax, sp                  ; &ems_regs_t on ems_stack (SS=DS=CS)
         call    ems_dispatch_
 
         cli
-        mov     ss, [cs:ems_save_ss]
-        mov     sp, [cs:ems_save_sp]
-        sti
-
-        mov     ax, [cs:g_regs67+0]
-        mov     bx, [cs:g_regs67+2]
-        mov     cx, [cs:g_regs67+4]
-        mov     dx, [cs:g_regs67+6]
-        mov     si, [cs:g_regs67+8]
-        mov     di, [cs:g_regs67+10]
-        mov     es, [cs:g_regs67+14]    ; restore caller ES
-        mov     ds, [cs:g_regs67+12]    ; restore caller DS (CS-relative reads above)
+        mov     bp, sp
+        mov     es, [bp+18]             ; caller SS
+        mov     di, [bp+16]             ; caller SP -> [orig_BP][BX][AX][IP][CS][FLAGS]
+        mov     ax, [bp+0]              ; result AX
+        mov     [es:di+4], ax
+        mov     ax, [bp+2]              ; result BX
+        mov     [es:di+2], ax
+        mov     cx, [bp+4]              ; result CX
+        mov     dx, [bp+6]              ; result DX
+        mov     si, [bp+8]              ; result SI
+        mov     ax, [bp+10]             ; result DI (stashed until after SS:SP restore)
+        mov     ds, [bp+12]             ; result DS
+        mov     bx, [bp+14]             ; result ES (stashed until after SS:SP restore)
+        push    es
+        pop     ss
+        mov     sp, di
+        mov     di, ax
+        mov     es, bx
+        pop     bp
+        pop     bx
+        pop     ax
         iret
 
 ;----------------------------------------------------------------------------
@@ -88,8 +113,5 @@ int67_handler:
 ;----------------------------------------------------------------------------
         segment _BSS
         alignb 2
-g_regs67:       resw 8                  ; ems_regs_t: ax,bx,cx,dx,si,di,ds,es
-ems_save_ss:    resw 1
-ems_save_sp:    resw 1
-ems_stack:      resb 512                ; EMS dispatch is shallow (no recursion)
+ems_stack:      resb 768                ; reentrant EMS dispatch stack
 ems_stack_top:

@@ -59,6 +59,7 @@ loadall_save:   resb 102                ; saved physical 0x800..0x865 (DOS-owned
 _loadall_move:
         push    bp
         mov     bp, sp
+        pushf                           ; preserve caller IF across LOADALL
         push    si
         push    di
         push    ds
@@ -156,6 +157,6 @@ _loadall_move:
         rep     movsw                   ; restore the displaced bytes
         pop     di                      ; caller di
         pop     si                      ; caller si
+        popf                            ; restore caller IF (never force STI!)
         pop     bp                      ; caller bp
-        sti
         ret

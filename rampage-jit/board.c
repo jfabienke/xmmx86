@@ -43,7 +43,8 @@ const board_descriptor_t board_ast_rampage286 = {
     COMMIT_PER_MAP, 0x4219, /* commit_port = 0x0218 | 0x4001        */
     0,                 /* readable: status bit only                */
     16,                /* bus_width: 286 AT card (16-bit)          */
-    BUS16_ONLY         /* slot_compat: true 16-bit AT card         */
+    BUS16_ONLY,        /* slot_compat: true 16-bit AT card         */
+    0, 0               /* prog_frame, chipset_enable               */
 };
 
 /* Lo-tech 2MB EMS: base 0x260, 4 windows in a 64KB frame at E000h, raw page
@@ -54,7 +55,8 @@ const board_descriptor_t board_lotech_2mb = {
     "Lo-tech 2MB EMS", EMIT_CONSECUTIVE,
     0x0260, 0xE000, 4, 127, 0, 0x00, 0xFF,
     COMMIT_NONE, 0, 0, 8,  /* bus_width: 8-bit XT card */
-    BUS8                   /* slot_compat: native 8-bit */
+    BUS8,                  /* slot_compat: native 8-bit */
+    0, 0                   /* prog_frame, chipset_enable */
 };
 
 /* PicoMEM (EMS mode): Lo-tech-compatible but base 0x268, frame D000/E000,
@@ -63,7 +65,8 @@ const board_descriptor_t board_picomem_ems = {
     "PicoMEM (EMS)", EMIT_CONSECUTIVE,
     0x0268, 0xE000, 4, 255, 0, 0x00, 0xFF,
     COMMIT_NONE, 0, 1, 8,  /* readable; bus_width 8-bit ISA */
-    BUS8                   /* slot_compat: native 8-bit */
+    BUS8,                  /* slot_compat: native 8-bit */
+    0, 0                   /* prog_frame, chipset_enable */
 };
 
 /* Intel Above Board Plus (16-bit ISA, LIM EMS 4.0) - RE: aboveboard-analysis/.
@@ -84,7 +87,8 @@ const board_descriptor_t board_above_board_plus = {
     COMMIT_NONE, 0,
     1,                 /* readable (page reg returns page|enable)  */
     16,                /* bus_width: 16-bit EMS window             */
-    BUS16_FALLBACK     /* slot_compat: 16-bit card, 8-bit fallback */
+    BUS16_FALLBACK,    /* slot_compat: 16-bit card, 8-bit fallback */
+    0, 0               /* prog_frame, chipset_enable               */
 };
 
 /* Intel Above Board Plus 8 (8-bit ISA): identical register model -- the SAME
@@ -95,7 +99,8 @@ const board_descriptor_t board_above_board_plus8 = {
     0x0258, 0xC000, 4, 127, 0, 0x80, 0x00,
     COMMIT_NONE, 0, 1,
     8,                 /* bus_width: 8-bit EMS window (only delta) */
-    BUS8               /* slot_compat: native 8-bit */
+    BUS8,              /* slot_compat: native 8-bit */
+    0, 0               /* prog_frame, chipset_enable */
 };
 
 /* Micro Mainframe EMS-5150(T): 8-bit PC/XT EMS card. 86Box `ems5150`
@@ -116,7 +121,8 @@ const board_descriptor_t board_ems5150t = {
     COMMIT_NONE, 0,
     1,                 /* readable (page reg returns page|enable)  */
     8,                 /* bus_width: 8-bit PC/XT card              */
-    BUS8               /* slot_compat: native 8-bit                */
+    BUS8,              /* slot_compat: native 8-bit                */
+    0, 0               /* prog_frame, chipset_enable               */
 };
 
 /* Everex Maxi Magic EV-165A: 8-bit PC/XT EMS card. 86Box `ev165a` (isamem.c
@@ -140,8 +146,8 @@ const board_descriptor_t board_everex_ev165a = {
     COMMIT_NONE, 0,
     1,                 /* readable (page reg returns page|enable)  */
     8,                 /* bus_width: 8-bit PC/XT card              */
-    BUS8               /* slot_compat: native 8-bit                */
-    /* prog_frame zero-fills to 0: fixed frame */
+    BUS8,              /* slot_compat: native 8-bit                */
+    0, 0               /* prog_frame: 0 (fixed), chipset_enable: 0 */
 };
 
 /* Everex EV-159 RAM 3000 Deluxe: 8/16-bit EMS card. 86Box `ev159`
@@ -171,7 +177,8 @@ const board_descriptor_t board_everex_ev159 = {
     1,                 /* readable (page reg reads back; frame regs are W/O) */
     8,                 /* bus_width: the 8-bit XT config we validate         */
     BUS16_FALLBACK,    /* slot_compat: width-configurable, 8-bit fallback    */
-    1                  /* prog_frame: set frame_seg at INIT (the capability) */
+    1,                 /* prog_frame: set frame_seg at INIT (the capability) */
+    0                  /* chipset_enable: 0                                  */
 };
 
 /* AST RAMpage/XT -- as 86Box's always-compiled `rampage` card emulates it (isamem.c
@@ -194,8 +201,8 @@ const board_descriptor_t board_ast_rampagext = {
     COMMIT_NONE, 0,
     1,                 /* readable (page reg returns page|enable)            */
     8,                 /* bus_width: 8-bit PC/XT card                        */
-    BUS8               /* slot_compat: native 8-bit                          */
-    /* prog_frame/chipset_enable zero-fill to 0: fixed frame, plain board    */
+    BUS8,              /* slot_compat: native 8-bit                          */
+    0, 0               /* prog_frame: 0 (fixed), chipset_enable: 0           */
 };
 
 /* BocaRAM/XT -- 86Box's always-compiled `brxt` card (isamem.c ISAMEM_BRXT_CARD).
@@ -218,7 +225,8 @@ const board_descriptor_t board_boca_ramxt = {
     COMMIT_NONE, 0,
     1,                 /* readable (page reg returns page|enable)            */
     8,                 /* bus_width: 8-bit PC/XT card                        */
-    BUS8               /* slot_compat: native 8-bit                          */
+    BUS8,              /* slot_compat: native 8-bit                          */
+    0, 0               /* prog_frame, chipset_enable                         */
 };
 
 /* BocaRAM/AT -- 86Box's `brat` card (isamem.c ISAMEM_BRAT_CARD, DEV_BRANCH). The
@@ -244,7 +252,8 @@ const board_descriptor_t board_boca_ramat = {
     COMMIT_NONE, 0,
     1,                 /* readable (page reg returns page|enable)            */
     16,                /* bus_width: 16-bit AT card (the only delta vs XT)    */
-    BUS16_FALLBACK     /* slot_compat: 16-bit card, 8-bit fallback           */
+    BUS16_FALLBACK,    /* slot_compat: 16-bit card, 8-bit fallback           */
+    0, 0               /* prog_frame, chipset_enable                         */
 };
 
 /* Kingston KTM-16AT ("ATaboard!"): 16-bit ISA/AT RAM board for 286/386SX, up to
@@ -287,7 +296,8 @@ const board_descriptor_t board_kingston_ktm16at = {
     COMMIT_NONE, 0,    /* no per-map commit (the 3 OUTs take effect immediately) */
     1,                 /* readable (base+3/+4 read back the page; base+5 enable first) */
     16,                /* bus_width: 16-bit AT card                */
-    BUS16_ONLY         /* slot_compat: needs a 16-bit AT slot      */
+    BUS16_ONLY,        /* slot_compat: needs a 16-bit AT slot      */
+    0, 0               /* prog_frame, chipset_enable               */
 };
 
 /* C&T 82C631 chipset EMS (NEAT/Chips-250/LeAP). RE'd from KTCEMM.SYS's native

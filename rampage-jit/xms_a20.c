@@ -18,6 +18,18 @@
 
 #if defined(__WATCOMC__)
 #include <dos.h>          /* MK_FP */
+/* Preserve caller IF around the rare destructive A20 tie-breaker probe. */
+static unsigned int a20_irq_save_cli(void);
+#pragma aux a20_irq_save_cli =  \
+    "pushf"                     \
+    "pop    ax"                 \
+    "cli"                       \
+    value  [ax];
+static void a20_irq_restore(unsigned int flags);
+#pragma aux a20_irq_restore =   \
+    "push   ax"                 \
+    "popf"                      \
+    parm   [ax];
 #endif
 
 /*--- selected raw method -----------------------------------------------------
@@ -88,7 +100,7 @@ void xms_a20_init(void)
 static int a20_desired(void) { return (g_global || g_local > 0) ? 1 : 0; }
 
 #if defined(__WATCOMC__)
-extern int running_high(void);          /* ckhigh.asm: CS >= 0xA000 */
+extern int running_high(void);          /* ckhigh.asm: CS >= 0xF800 (HMA only; UMBs honor A20 disable) */
 #endif
 
 static int a20_apply(int on)
@@ -108,24 +120,29 @@ static int a20_apply(int on)
 }
 
 /*--- physical line query: 1 MB address-wrap probe --------------------------
- * With A20 disabled, FFFF:0010 (linear 0x100000) aliases 0000:0000. Write two
- * distinct markers and see whether they collide. The host build has no memory
- * wrap, so it reports the selected method's raw read-back instead. */
+ * First compare 32 words (64 bytes) read-only between 0000:0000 and FFFF:0010.
+ * If ANY word differs, A20 is guaranteed enabled with ZERO writes to the IVT or
+ * live HMA (safe with DOS=HIGH). Only if all 64 bytes match identically do we
+ * briefly invert 0000:0000 under CLI (never writing FFFF:0010 directly), check
+ * whether FFFF:0010 mirrored it, and restore 0000:0000 + caller FLAGS. */
 #if defined(__WATCOMC__)
 static int a20_phys_test(void)
 {
-    unsigned char volatile __far *lo = (unsigned char volatile __far *) MK_FP(0x0000u, 0x0000u);
-    unsigned char volatile __far *hi = (unsigned char volatile __far *) MK_FP(0xFFFFu, 0x0010u);
-    unsigned char save_lo = *lo;
-    unsigned char save_hi = *hi;
+    unsigned int volatile __far *lo = (unsigned int volatile __far *) MK_FP(0x0000u, 0x0000u);
+    unsigned int volatile __far *hi = (unsigned int volatile __far *) MK_FP(0xFFFFu, 0x0010u);
+    unsigned int i, flags, save_lo;
     int enabled;
 
-    *lo = 0x00u;
-    *hi = 0xFFu;
-    enabled = (*lo == 0xFFu) ? 0 : 1;    /* collided => wrapped => A20 disabled */
+    for (i = 0; i < 32u; i++) {
+        if (lo[i] != hi[i]) return 1;     /* distinct bytes => A20 enabled (read-only!) */
+    }
 
-    *lo = save_lo;
-    *hi = save_hi;
+    flags = a20_irq_save_cli();
+    save_lo = lo[0];
+    lo[0] = (unsigned int)(save_lo ^ 0xFFFFu);
+    enabled = (hi[0] == lo[0]) ? 0 : 1;   /* mirrored => wrapped => A20 disabled */
+    lo[0] = save_lo;
+    a20_irq_restore(flags);
     return enabled;
 }
 #else

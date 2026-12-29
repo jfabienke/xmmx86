@@ -164,7 +164,29 @@ int main(void)
 
     m = mk(100u, EXP, h, 0u, 0u,  EXP, h, 50u, 0u);          /* same handle, overlap */
     check("exchange overlap -> EXCH_OVERLAP(97h)", ems_move(&m, 1) == EMS_ERR_EXCH_OVERLAP);
-    check("move overlap -> MOVE_OVERLAP(92h, completed)", ems_move(&m, 0) == EMS_ERR_MOVE_OVERLAP);
+    {
+        /* Verify overlapping move with dst > src preserves EVERY byte (reverse copy!),
+         * both intra-page and crossing a 16 KB page boundary. */
+        unsigned char orig[600], got[600];
+        unsigned int i;
+        int ok = 1;
+        for (i = 0; i < 600; i++) orig[i] = (unsigned char)((i * 7u + 0x13u) & 0xFFu);
+        /* Seed handle h at page 0 offset 16000 (crosses 16384 into page 1!) */
+        ems_conv_write(0x2000u, 0u, orig, 600u);
+        m = mk(600u, CONV, 0u, 0u, 0x2000u,  EXP, h, 16000u, 0u);
+        check("seed cross-page overlap src -> OK", ems_move(&m, 0) == EMS_OK);
+
+        /* Overlap dst > src by +200 bytes across the 16 KB boundary */
+        m = mk(600u, EXP, h, 16000u, 0u,  EXP, h, 16200u, 0u);
+        check("cross-page overlap dst>src -> MOVE_OVERLAP(92h)", ems_move(&m, 0) == EMS_ERR_MOVE_OVERLAP);
+
+        /* Read back [16200..16800) and verify byte-for-byte equality with orig[] */
+        m = mk(600u, EXP, h, 16200u, 0u,  CONV, 0u, 0u, 0x3000u);
+        check("read back overlapped dst -> OK", ems_move(&m, 0) == EMS_OK);
+        ems_conv_read(0x3000u, 0u, got, 600u);
+        for (i = 0; i < 600; i++) if (got[i] != orig[i]) { ok = 0; break; }
+        check("cross-page overlap dst>src preserved every byte", ok);
+    }
 
     printf("\n--------------------------------------------\n");
     printf("EMS move/exchange tests: %d passed, %d failed\n", g_pass, g_fail);

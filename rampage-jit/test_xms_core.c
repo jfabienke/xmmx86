@@ -133,6 +133,10 @@ int main(void)
     check("request UMB -> AX=1",            r.ax == 1 && BL(r) == 0);
     check("  segment in BX == 0xD000",      r.bx == 0xD000u);
     check("  granted paras in DX == 0x100", r.dx == 0x0100u);
+    /* Realloc UMB past available -> 0xB0 with DX == max in-place size (0x0400) */
+    r = call(XMS_FN_REALLOC_UMB, 0x0800u, 0xD000u);
+    check("oversize realloc UMB -> 0xB0 + max DX",
+          r.ax == 0 && BL(r) == XMS_ERR_UMB_SMALLER && r.dx == 0x0400u);
     {
         unsigned int umb_seg = 0xD000u;
         r = call(XMS_FN_RELEASE_UMB, 0, umb_seg);

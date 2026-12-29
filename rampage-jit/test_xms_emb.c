@@ -470,6 +470,49 @@ static void test_board_ext_migrate(void)
           ok && lin == 1024UL*1024UL);
 }
 
+static void test_move_overflow_and_overlap(void)
+{
+    unsigned int h = 0;
+    unsigned char err = 0;
+    unsigned char *ext;
+    xms_move_t m;
+    int i, ok;
+
+    printf("\n[EMB move overflow + overlap guards]\n");
+    xms_emb_init(1024UL, 64UL, 8);
+    xms_emb_alloc(16UL, &h, &err);
+    ext = xms_host_ext();
+    for (i = 0; i < 64; i++) ext[i] = (unsigned char)(0x30 + i);
+
+    /* 32-bit unsigned wraparound in offset + length MUST be rejected */
+    m.length = 0x20UL; m.src_handle = h; m.src_offset = 0xFFFFFFF0UL;
+    m.dst_handle = h;  m.dst_offset = 0UL;
+    err = 0;
+    check("src offset+len wraparound -> 0xA4",
+          xms_emb_move(&m, &err) == 0 && err == XMS_ERR_SRC_OFFSET);
+
+    m.src_offset = 0UL; m.dst_offset = 0xFFFFFFF0UL;
+    err = 0;
+    check("dst offset+len wraparound -> 0xA6",
+          xms_emb_move(&m, &err) == 0 && err == XMS_ERR_DST_OFFSET);
+
+    /* Backward overlap (dst > src) -> XMS 3.0 0xA8 (XMS_ERR_OVERLAP) */
+    m.length = 32UL; m.src_handle = h; m.src_offset = 0UL;
+    m.dst_handle = h; m.dst_offset = 16UL;
+    err = 0;
+    check("backward overlap (dst>src) -> 0xA8",
+          xms_emb_move(&m, &err) == 0 && err == XMS_ERR_OVERLAP);
+
+    /* Forward overlap (dst < src) -> valid forward copy, byte-exact */
+    m.length = 32UL; m.src_handle = h; m.src_offset = 16UL;
+    m.dst_handle = h; m.dst_offset = 0UL;
+    err = 1;
+    check("forward overlap (dst<src) -> ok", xms_emb_move(&m, &err) == 1 && err == 0);
+    ok = 1;
+    for (i = 0; i < 32; i++) if (ext[i] != (unsigned char)(0x30 + 16 + i)) ok = 0;
+    check("forward overlap preserved bytes", ok);
+}
+
 int main(void)
 {
     printf("=== XMS EMB allocator + move (host) ===\n");
@@ -477,6 +520,7 @@ int main(void)
     test_alloc();
     test_realloc();
     test_move();
+    test_move_overflow_and_overlap();
     test_tiered();
     test_migrate_on_lock();
     test_board_move();

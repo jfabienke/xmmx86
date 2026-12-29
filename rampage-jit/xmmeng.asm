@@ -223,79 +223,148 @@ xms_entry:
         je      .d32
 %endif
 .d16:
-        mov     [cs:g_regs+0], ax
-        mov     [cs:g_regs+2], bx
-        mov     [cs:g_regs+4], cx
-        mov     [cs:g_regs+6], dx
-        mov     [cs:g_regs+8], si
-        mov     [cs:g_regs+10], di
-        mov     [cs:g_regs+12], ds
-        mov     [cs:g_regs+14], es
-
-        mov     [cs:save_ss], ss
-        mov     [cs:save_sp], sp
-        mov     ax, cs                  ; = 0xFFFF (HMA)
+        ; Reentrant stack-based register marshalling (8086-safe): caller stack
+        ; holds [BP][BX][AX][FLAGS]; xms_regs_t + caller SS:SP live on drv_stack,
+        ; so an IRQ/TSR re-entering XMS never clobbers a foreground call's frame.
+        pushf                           ; [bp+6] caller FLAGS (preserves IF)
         cli
-        mov     ss, ax
+        push    ax                      ; [bp+4] caller AX
+        push    bx                      ; [bp+2] caller BX
+        push    bp                      ; [bp+0] caller BP
+        mov     bp, sp
+        mov     ax, ss                  ; AX = caller SS
+        mov     bx, cs
+        cmp     ax, bx                  ; already on drv_stack (re-entered)?
+        je      .d16_onstk
+        mov     ss, bx
+        cmp     byte [cs:g_nest], 0
+        jne     .d16_alt
         mov     sp, drv_stack_top
-        sti
+        jmp     .d16_sw
+.d16_alt:
+        mov     sp, drv_stack + 512     ; nested entry while SS was on a blob stack
+        jmp     .d16_sw
+.d16_onstk:
+.d16_sw:
+        inc     byte [cs:g_nest]
+        push    ax                      ; [frame+18] caller SS
+        push    bp                      ; [frame+16] caller SP
+        push    es                      ; [frame+14] xms_regs_t.es
+        push    ds                      ; [frame+12] xms_regs_t.ds
+        mov     ds, ax                  ; DS:BP -> caller [BP][BX][AX][FLAGS]
+        push    di                      ; [frame+10] xms_regs_t.di
+        push    si                      ; [frame+8]  xms_regs_t.si
+        push    dx                      ; [frame+6]  xms_regs_t.dx
+        push    cx                      ; [frame+4]  xms_regs_t.cx
+        push    word [bp+2]             ; [frame+2]  xms_regs_t.bx
+        push    word [bp+4]             ; [frame+0]  xms_regs_t.ax
+        mov     dx, [bp+6]              ; caller FLAGS
+        mov     bp, [bp+0]              ; restore caller BP
+        mov     ax, cs
         mov     ds, ax
         mov     es, ax
-
-        mov     ax, g_regs              ; &g_regs (near) -> AX (register calling)
+        test    dh, 02h                 ; re-enable IF only if caller had IF=1
+        jz      .d16_nosti
+        sti
+.d16_nosti:
+        mov     ax, sp                  ; &xms_regs_t on drv_stack (SS=DS=CS)
         call    xms_dispatch_
 
         cli
-        mov     ss, [cs:save_ss]
-        mov     sp, [cs:save_sp]
-        sti
-
-        mov     ax, [cs:g_regs+0]
-        mov     bx, [cs:g_regs+2]
-        mov     cx, [cs:g_regs+4]
-        mov     dx, [cs:g_regs+6]
-        mov     si, [cs:g_regs+8]
-        mov     di, [cs:g_regs+10]
-        mov     es, [cs:g_regs+14]      ; restore caller ES
-        mov     ds, [cs:g_regs+12]      ; restore caller DS (reads above used CS:)
+        dec     byte [cs:g_nest]
+        mov     bp, sp
+        mov     es, [bp+18]             ; caller SS
+        mov     di, [bp+16]             ; caller SP -> [orig_BP][BX][AX][FLAGS]
+        mov     ax, [bp+0]              ; result AX
+        mov     [es:di+4], ax
+        mov     ax, [bp+2]              ; result BX
+        mov     [es:di+2], ax
+        mov     cx, [bp+4]              ; result CX
+        mov     dx, [bp+6]              ; result DX
+        mov     si, [bp+8]              ; result SI
+        mov     ax, [bp+10]             ; result DI (held in AX until after SS:SP switch)
+        mov     ds, [bp+12]             ; result DS
+        mov     bx, [bp+14]             ; result ES (held in BX until after SS:SP switch)
+        push    es
+        pop     ss
+        mov     sp, di
+        mov     di, ax                  ; result DI
+        mov     es, bx                  ; result ES
+        pop     bp                      ; orig BP
+        pop     bx                      ; result BX
+        pop     ax                      ; result AX
+        popf                            ; restore caller FLAGS (incl. IF)
         retf
 
 %if XMM_TIER >= 2
 ;----------------------------------------------------------------------------
-; 32-bit super-function path (#70, 386+ only): marshal the full EAX/EBX/ECX/EDX
-; into g_eregs, run xms_dispatch32 on the private stack, restore the wide regs.
-; Reached only when g_is386 && AH in {88,89,8E,8F}; the 16-bit path is untouched.
-; (Only 4 stores + 4 loads here use 386 operand-size ops; everything else is
-; 8086-form. The C side is plain 8086 code over the in-memory register block.)
+; 32-bit super-function path (#70, 386+ only): reentrant stack-based marshal
+; of EAX/EBX/ECX/EDX into xms_regs32_t on drv_stack.
 ;----------------------------------------------------------------------------
 .d32:
-        mov     [cs:g_eregs+0], eax     ; capture client EAX/EBX/ECX/EDX (still live)
-        mov     [cs:g_eregs+4], ebx
-        mov     [cs:g_eregs+8], ecx
-        mov     [cs:g_eregs+12], edx
-        push    ds                      ; preserve caller DS/ES across the C call
-        push    es
-        mov     [cs:save_ss], ss
-        mov     [cs:save_sp], sp
-        mov     ax, cs                  ; = 0xFFFF (HMA)
+        pushf                           ; [bp+10] caller FLAGS
         cli
-        mov     ss, ax
+        push    eax                     ; [bp+6]  caller EAX
+        push    ebx                     ; [bp+2]  caller EBX
+        push    bp                      ; [bp+0]  caller BP
+        mov     bp, sp
+        mov     ax, ss
+        mov     bx, cs
+        cmp     ax, bx
+        je      .d32_onstk
+        mov     ss, bx
+        cmp     byte [cs:g_nest], 0
+        jne     .d32_alt
         mov     sp, drv_stack_top
-        sti
+        jmp     .d32_sw
+.d32_alt:
+        mov     sp, drv_stack + 512
+        jmp     .d32_sw
+.d32_onstk:
+.d32_sw:
+        inc     byte [cs:g_nest]
+        push    ax                      ; [frame+22] caller SS
+        push    bp                      ; [frame+20] caller SP
+        push    es                      ; [frame+18] caller ES
+        push    ds                      ; [frame+16] caller DS
+        mov     ds, ax                  ; DS:BP -> caller [BP][EBX][EAX][FLAGS]
+        push    edx                     ; [frame+12] xms_regs32_t.edx
+        push    ecx                     ; [frame+8]  xms_regs32_t.ecx
+        push    dword [bp+2]            ; [frame+4]  xms_regs32_t.ebx
+        push    dword [bp+6]            ; [frame+0]  xms_regs32_t.eax
+        mov     dx, [bp+10]             ; caller FLAGS
+        mov     bp, [bp+0]
+        mov     ax, cs
         mov     ds, ax
         mov     es, ax
-        mov     ax, g_eregs             ; &g_eregs (near) -> AX (register calling)
-        call    xms_dispatch32_
-        cli
-        mov     ss, [cs:save_ss]
-        mov     sp, [cs:save_sp]
+        test    dh, 02h
+        jz      .d32_nosti
         sti
-        pop     es                      ; restore caller ES
-        pop     ds                      ; restore caller DS
-        mov     eax, [cs:g_eregs+0]     ; return the wide results
-        mov     ebx, [cs:g_eregs+4]
-        mov     ecx, [cs:g_eregs+8]
-        mov     edx, [cs:g_eregs+12]
+.d32_nosti:
+        mov     ax, sp                  ; &xms_regs32_t on drv_stack
+        call    xms_dispatch32_
+
+        cli
+        dec     byte [cs:g_nest]
+        mov     bp, sp
+        mov     es, [bp+22]             ; caller SS
+        mov     di, [bp+20]             ; caller SP -> [orig_BP][EBX][EAX][FLAGS]
+        mov     eax, [bp+0]             ; result EAX
+        mov     [es:di+6], eax
+        mov     eax, [bp+4]             ; result EBX
+        mov     [es:di+2], eax
+        mov     ecx, [bp+8]             ; result ECX
+        mov     edx, [bp+12]            ; result EDX
+        mov     ds, [bp+16]             ; caller DS
+        mov     bx, [bp+18]             ; caller ES
+        push    es
+        pop     ss
+        mov     sp, di
+        mov     es, bx
+        pop     bp
+        pop     ebx
+        pop     eax
+        popf
         retf
 %endif
 
@@ -392,11 +461,9 @@ g_is386         db 0                    ; 1 iff CPU is 386+ (gates the 32-bit su
 ;----------------------------------------------------------------------------
         segment _BSS
         alignb 2
-g_regs:         resw 8                  ; xms_regs_t: ax,bx,cx,dx,si,di,ds,es
-%if XMM_TIER >= 2
-g_eregs:        resd 4                  ; xms_regs32_t: eax,ebx,ecx,edx (386+ super-fns, #70)
-%endif
-save_ss:        resw 1
+g_nest:         resb 1                  ; active XMS dispatch nesting depth
+                resb 1
+save_ss:        resw 1                  ; one-time INIT stack save only
 save_sp:        resw 1
 drv_stack:      resb 1024
 drv_stack_top:

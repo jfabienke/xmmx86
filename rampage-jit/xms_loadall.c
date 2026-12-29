@@ -9,6 +9,7 @@
 #include "xms_loadall.h"
 
 #if defined(__WATCOMC__)
+#include <dos.h>             /* FP_SEG / FP_OFF */
 #include <string.h>          /* memset */
 #endif
 
@@ -46,8 +47,8 @@ unsigned long loadall_chunk_bytes(unsigned long remaining)
 int loadall_xfer(unsigned long dst_lin, unsigned long src_lin, unsigned long len)
 {
     unsigned char buf[LOADALL_BUF_SIZE];
-    while (len > 0) {
-        unsigned long chunk = loadall_chunk_bytes(len);
+    while (len >= 2UL) {
+        unsigned long chunk = loadall_chunk_bytes(len) & ~1UL;
         unsigned int  words = (unsigned int)(chunk >> 1);
         memset(buf, 0, sizeof buf);
         loadall_build_move(buf, src_lin, dst_lin, words);
@@ -55,6 +56,25 @@ int loadall_xfer(unsigned long dst_lin, unsigned long src_lin, unsigned long len
         src_lin += chunk;
         dst_lin += chunk;
         len     -= chunk;
+    }
+    if (len == 1UL) {
+        /* Copy the single trailing odd byte via a 2-byte read-modify-write so
+         * general g_xfer odd-length callers match the host byte model. */
+        unsigned char sb[2], db[2];
+        unsigned long s_lin = ((unsigned long) FP_SEG((void __far *) sb) << 4) +
+                              (unsigned long) FP_OFF((void __far *) sb);
+        unsigned long d_lin = ((unsigned long) FP_SEG((void __far *) db) << 4) +
+                              (unsigned long) FP_OFF((void __far *) db);
+        memset(buf, 0, sizeof buf);
+        loadall_build_move(buf, src_lin, s_lin, 1u);
+        loadall_move(buf);
+        memset(buf, 0, sizeof buf);
+        loadall_build_move(buf, dst_lin, d_lin, 1u);
+        loadall_move(buf);
+        db[0] = sb[0];
+        memset(buf, 0, sizeof buf);
+        loadall_build_move(buf, d_lin, dst_lin, 1u);
+        loadall_move(buf);
     }
     return 0;
 }

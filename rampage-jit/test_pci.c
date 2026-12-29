@@ -145,6 +145,15 @@ int main(void)
     chk("C0000 PAM enabled via mechanism #1", (pcisim_get(0x0000, 0x5A) & 0x0F) == 0x0F);
     chk("E0000 PIIX 0x69 bit3 set via mechanism #1", (pcisim_get(0x0008, 0x69) & 0x08) == 0x08);
 
+    /* ---- pre-386 CPU guard: NEVER execute .386 0xCF8 I/O on 8086/286 ---- */
+    printf("[pre-386 CPU guard: mechanism #1 refused on 8086/286]\n");
+    pcisim_reset();
+    pcisim_add(0x0000, 0x8086, 0x122D);
+    pcisim_set_mech1(1);
+    pcisim_set_cpu(0);                         /* 8086 / 286 */
+    chk("pci_present() == 0 on pre-386 without PCI BIOS", pci_present() == 0);
+    chk("ops_pci.probe() == 0 on pre-386", ops_pci.probe() == 0);
+
     printf("--------------------------------------------\n");
     printf("ck_pci: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

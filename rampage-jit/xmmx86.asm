@@ -939,18 +939,33 @@ uma_find:
 .scan:
         cmp     bx, [cs:uma_hi]
         jae     .none
-        cmp     word [cs:excl_hi], 0
-        je      .noexcl
-        cmp     bx, [cs:excl_lo]
-        jb      .noexcl
-        cmp     bx, [cs:excl_hi]
-        jae     .noexcl
+        ; Check up to EXCL_MAX (/EXCLUDE= / /ADAPTERRAM= / /ADAPTERROM=) windows
+        push    si
+        push    cx
+        xor     cx, cx
+        mov     cl, [cs:excl_cnt]
+        jcxz    .excl_done
+        mov     si, excl_tbl
+.excl_lp:
+        cmp     bx, [cs:si]             ; bx < excl.lo?
+        jb      .excl_nx
+        cmp     bx, [cs:si+2]           ; bx >= excl.hi?
+        jae     .excl_nx
+        mov     ax, [cs:si+2]           ; hit excluded window: AX = excl.hi
+        pop     cx
+        pop     si
         cmp     word [cs:umb_seg], 0
         jne     .lockrun
-        mov     bx, [cs:excl_hi]
+        mov     bx, ax
         mov     dx, bx
         xor     cx, cx
         jmp     .scan
+.excl_nx:
+        add     si, 4
+        loop    .excl_lp
+.excl_done:
+        pop     cx
+        pop     si
 .noexcl:
         test    bx, 007Fh               ; 2 KB-aligned? (option ROMs sit there)
         jnz     .probe
@@ -1033,13 +1048,15 @@ uma_find:
         pop     bx
         ret
 
+EXCL_MAX     equ 4
 umb_seg      dw 0
 umb_run_para dw 0               ; full length of the claimed run (engine + UMB remainder, #74)
 eng_para     dw 0               ; selected tier's engine paragraphs (set by do_init, #77)
 uma_lo       dw UMA_LO          ; scan floor (default; /CLAIM= overrides)
 uma_hi       dw UMA_HI          ; scan ceiling (default; /CLAIM= overrides)
-excl_lo      dw 0               ; one /EXCLUDE= / /ADAPTER* window; 0,0 = none
-excl_hi      dw 0
+excl_cnt     db 0               ; number of active /EXCLUDE= / /ADAPTER* windows (0..EXCL_MAX)
+             db 0
+excl_tbl     times (EXCL_MAX * 2) dw 0  ; (lo, hi) pairs
 verify_flag  db 0               ; /VERIFY: extra probe pass
 
 ;----------------------------------------------------------------------------
@@ -1097,8 +1114,18 @@ parse_opts:
 .o_excl:
         call    parse_range
         jnc     .scan
-        mov     [cs:excl_lo], cx
-        mov     [cs:excl_hi], dx
+        push    bx
+        xor     bh, bh
+        mov     bl, [cs:excl_cnt]
+        cmp     bl, EXCL_MAX
+        jae     .o_excl_full
+        inc     byte [cs:excl_cnt]
+        shl     bx, 1
+        shl     bx, 1
+        mov     [cs:excl_tbl+bx],   cx
+        mov     [cs:excl_tbl+bx+2], dx
+.o_excl_full:
+        pop     bx
         jmp     .scan
 .o_verify:
         mov     byte [cs:verify_flag], 1
@@ -1125,10 +1152,10 @@ parse_opts:
         mov     al, [cs:uma_hi+1]
         out     080h, al
         out     0E9h, al
-        mov     al, [cs:excl_lo+1]
+        mov     al, [cs:excl_tbl+1]
         out     080h, al
         out     0E9h, al
-        mov     al, [cs:excl_hi+1]
+        mov     al, [cs:excl_tbl+3]
         out     080h, al
         out     0E9h, al
         mov     al, [cs:verify_flag]
