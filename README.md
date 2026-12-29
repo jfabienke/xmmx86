@@ -11,6 +11,9 @@ Every hardware interface it speaks was **reverse-engineered from the original dr
 - **Tiny, provable resident.** The lean resident is **21,400 bytes, byte-for-byte reproducible** (`sha1db1a8fad48b3c9f`); every optional capability lands in a reclaimable INIT-time blob or an opt-in build, so the default footprint never moves.
 - **Validated, honestly.** 1,083 host assertions plus end-to-end runs on emulated period hardware — with a clear line drawn between what is emulator-proven and what is host-golden pending real silicon.
 
+> **XMMx86 vs. [fabiXMM](https://github.com/jfabienke/fabiXMM) — which one do I want?**
+> Use **XMMx86** for **8088 / 8086 / V20 / 286** machines (real-mode `LOADALL`, hardware ISA/chipset EMS 4.0) or on **386+** when you want XMS + shadow-RAM/PCI UMBs with **zero V86 mode**. For **386+ through Pentium and modern UEFI PCs** needing a 32-bit Ring-0 V86 monitor, zero-conventional-RAM drivers, VxD/WDM hosting, or Ring -1 `fabiVISOR`, see sister project **[fabiXMM](https://github.com/jfabienke/fabiXMM)**.
+
 ---
 
 ## Download
