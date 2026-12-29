@@ -98,15 +98,30 @@ xms_entry:
 
         ; XMS 3.0 (CR5): Get XMS Version (AH=00h) MUST NOT initialize the engine,
         ; hook INT 15h, or claim extended memory/DMA/CACHE before first real use!
+        ; If g_inited == 2 (init running with IVT 15h already hooked!), read the
+        ; already-captured boot_ext_kb instead of calling hooked INT 15h/88h!
         test    ah, ah
         jnz     .need_init
         pushf                           ; preserve caller IF/DF
-        mov     ax, 0300h               ; XMS_VERSION_BCD
-        mov     bx, 0301h               ; XMS_INTERNAL_REV
         xor     dx, dx                  ; tier 0: no HMA
 %if XMM_TIER >= 1
-        ; Query live INT 15h AH=88h (>= 64 KB => HMA exists) without hooking it
-        push    ax
+        cmp     word [cs:boot_ext_valid], 0
+        je      .v_cold
+        ; Capture already ran (e.g. nested AH=00h during g_inited==2): use boot_ext_kb!
+        cmp     word [cs:boot_ext_kb], 64
+        jb      .v_setret
+        mov     dx, 1
+        jmp     short .v_setret
+.v_cold:
+        ; Genuinely cold before first non-Version call: query live INT 15h/88h
+        ; preserving ALL caller GP & segment regs, and deduct boot_recl_kb
+        ; (stored in boot_ext_kb while boot_ext_valid == 0).
+        push    cx
+        push    si
+        push    di
+        push    bp
+        push    ds
+        push    es
         mov     ah, 88h
         clc
         int     15h
@@ -124,12 +139,30 @@ xms_entry:
         xchg    al, ah
         popf
 .v_got:
+        ; Deduct boot_recl_kb (kept in boot_ext_kb before capture)
+        mov     cx, [cs:boot_ext_kb]
+        cmp     ax, cx
+        jae     .v_sub
+        xor     ax, ax
+        jmp     short .v_chk
+.v_sub:
+        sub     ax, cx
+.v_chk:
+        xor     dx, dx
         cmp     ax, 64
-        jb      .v_nohma
+        jb      .v_pop
         mov     dx, 1
-.v_nohma:
-        pop     ax
+.v_pop:
+        pop     es
+        pop     ds
+        pop     bp
+        pop     di
+        pop     si
+        pop     cx
+.v_setret:
 %endif
+        mov     ax, 0300h               ; XMS_VERSION_BCD (set AFTER firmware call)
+        mov     bx, 0301h               ; XMS_INTERNAL_REV (set AFTER firmware call)
         popf
         retf
 .need_init:

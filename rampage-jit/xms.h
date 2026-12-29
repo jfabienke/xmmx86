@@ -149,6 +149,7 @@ void         xms_a20_reset(void);
  * HMA manager (xms_hma.c)
  *============================================================================*/
 void         xms_hma_init(unsigned int hmamin_kb, int hma_exists);
+int          xms_hma_vdisk_present(void);
 int          xms_hma_request(unsigned int bytes, unsigned char *err);  /* fn 01h */
 int          xms_hma_release(unsigned char *err);                      /* fn 02h */
 int          xms_hma_exists(void);

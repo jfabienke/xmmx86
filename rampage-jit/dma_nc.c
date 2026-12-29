@@ -77,7 +77,9 @@ unsigned int dma_mark_noncacheable(unsigned long base_kb, unsigned long size_kb)
     unsigned long base_u = base_kb >> 6;
     unsigned char r40, r48, r09;
 
-    if (size_kb == 0UL || base_u == 0UL || base_u > 255UL) return 0;
+    /* Reject 0xFF (255) as well: on SCAT/Forex, 0xFF means NC-disabled AND is
+     * indistinguishable from a floating open bus on readback (HR9). */
+    if (size_kb == 0UL || base_u == 0UL || base_u >= 255UL) return 0;
 
     /* C&T SCAT (82C235/82C236): exact versions {0x01, 0x04, 0x13} matching
      * ck286.c ct_scat_probe() + reg 0x48 != 0xFF -> boundary reg 0x1C (64 KB).
@@ -94,7 +96,7 @@ unsigned int dma_mark_noncacheable(unsigned long base_kb, unsigned long size_kb)
     r09 = cfg22_rd(0x09);
     if (r09 != 0xFF && (r09 & 0xE0) == 0xC0) {
         unsigned long mb = base_kb >> 10;
-        if (mb == 0UL || mb > 255UL) return 0;
+        if (mb == 0UL || mb >= 255UL) return 0;
         cfg22_wr(0x15, (unsigned char) mb);
         return (cfg22_rd(0x15) == (unsigned char) mb) ? 1u : 0u;
     }

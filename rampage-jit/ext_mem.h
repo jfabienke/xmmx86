@@ -27,6 +27,10 @@ void ext_mem_set_boot_kb(unsigned int kb, int valid);
 /* Base of extended memory: always 1024 KB (the 1 MB line). */
 unsigned long ext_mem_base_kb(void);
 
+/* Raw physical CMOS extended memory (KB) so linear-board probing never collides
+ * with top-down motherboard RAM reserved by a prior INT 15h/88h consumer (N2). */
+unsigned long ext_mem_cmos_kb(void);
+
 #ifdef DMA_NIC
 /* Clamp a reported extended size (KB) down to a HOLE-HONORING extent, so the
  * <16 MB pool -- and the XDMABUF carve at its top -- never spans a 15-16 MB

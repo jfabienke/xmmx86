@@ -130,6 +130,14 @@ _loadall_move:
         mov     ax, [loadall_idt+0]
         mov     [bx+OFF_IDT+4], ax
 
+        ; Mask NMI BEFORE mutating DOS-owned physical 0x800..0x865 so an NMI
+        ; handler can never observe a partial LOADALL image or hidden DS/ES
+        ; bases (HR4). Port 70h is write-only on IBM AT/286; 8Fh/0Fh + dummy
+        ; 71h read is the canonical AT NMI mask/unmask leaving index at 0Fh.
+        mov     al, 8Fh
+        out     70h, al
+        in      al, 71h
+
         ; --- save physical 0x800..0x865 -> loadall_save (DGROUP) ---
         push    ds
         mov     ax, ds                  ; AX = DGROUP (resident)
@@ -151,13 +159,6 @@ _loadall_move:
         mov     cx, 51
         rep     movsw
         pop     ds
-
-        ; Mask NMI across LOADALL + rep movsw + selector reload + 0x800 restore
-        ; (port 70h is write-only on IBM AT/286; 8Fh/0Fh + dummy 71h read is the
-        ; canonical AT NMI mask/unmask sequence leaving CMOS index at safe 0Fh).
-        mov     al, 8Fh
-        out     70h, al
-        in      al, 71h
 
         db      0Fh, 05h                ; LOADALL
 .resume:

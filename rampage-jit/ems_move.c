@@ -228,14 +228,8 @@ unsigned char ems_move(const ems_move_t *m, int exchange)
     overlap = regions_overlap(m, &reverse);
     if (overlap && exchange) return EMS_ERR_EXCH_OVERLAP;   /* 97h */
 
-#ifdef __WATCOMC__
-    {
-        unsigned int sflags = emv_irq_save_cli();
-        ems_phys_snapshot(snap);             /* atomic snapshot of caller's mapping (HR2) */
-        emv_irq_restore(sflags);
-    }
-#else
-    ems_phys_snapshot(snap);                 /* preserve the caller's mapping */
+#ifndef __WATCOMC__
+    ems_phys_snapshot(snap);                 /* host: single-shot snapshot */
 #endif
     st = EMS_OK;
 
@@ -259,9 +253,11 @@ unsigned char ems_move(const ems_move_t *m, int exchange)
             chunk = (unsigned int)room;
 
 #ifdef __WATCOMC__
-            /* Hold CLI across map + bounce + restore-to-caller-snap so an ISR
-             * firing between chunks NEVER sees our temporary mappings (HR2)! */
+            /* Snapshot + map + bounce + restore atomically per chunk under CLI
+             * so a nested EMS dealloc/remap between chunks is NEVER overwritten
+             * or resurrected by a stale pre-loop snapshot (HR2)! */
             flags = emv_irq_save_cli();
+            ems_phys_snapshot(snap);
 #endif
             st = map_rev_slice(m->src_type, m->src_handle, sbase + remaining - chunk,
                                0, &sseg, &soff);
@@ -299,6 +295,7 @@ unsigned char ems_move(const ems_move_t *m, int exchange)
 
 #ifdef __WATCOMC__
             flags = emv_irq_save_cli();
+            ems_phys_snapshot(snap);
 #endif
             st = map_side(&src, 0, &sseg, &soff);
             if (st == EMS_OK)
@@ -320,11 +317,7 @@ unsigned char ems_move(const ems_move_t *m, int exchange)
     }
 
 #ifdef __WATCOMC__
-    {
-        unsigned int flags = emv_irq_save_cli();
-        rst = ems_phys_restore(snap);        /* final atomic restore (HR2) */
-        emv_irq_restore(flags);
-    }
+    rst = EMS_OK;                            /* every chunk restored its own live snap (HR2) */
 #else
     rst = ems_phys_restore(snap);            /* restore the caller's mapping  */
 #endif

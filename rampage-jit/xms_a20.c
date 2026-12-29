@@ -193,7 +193,7 @@ int xms_a20_global_disable(unsigned char *err)
 {
     int prev = g_global;
     g_global = 0;
-    if (g_local > 0) {                       /* locals keep the line up: 0x94 */
+    if (a20_desired()) {                     /* locals or active Move pin keep A20 up: 0x94 (HR3) */
         if (err) *err = XMS_ERR_A20_STILL_ENABLED;
         return 0;
     }
@@ -274,7 +274,8 @@ int xms_a20_move_leave(int saved_phys, unsigned char *err)
     if (g_move_pin > 0u) g_move_pin--;
     if (!saved_phys && !a20_desired()) {
         if (a20_apply(0) != HAL_OK) {
-            g_move_pin++;
+            /* Do NOT re-increment g_move_pin: this Move has finished and no
+             * longer owns a pin; returning 0 reports the restore failure (HR3). */
             ok = 0;
             if (err) *err = XMS_ERR_A20;
         }

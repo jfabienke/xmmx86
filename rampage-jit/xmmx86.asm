@@ -334,7 +334,8 @@ stub_a20_test:
         cld
         repe    cmpsw
         jne     .sat_on
-        ; All 32 words equal: brief CLI tie-breaker on 0000:0000 (never writes FFFF:0010)
+        ; All 32 words equal: brief CLI tie-breaker on 0000:0000 (never writes FFFF:0010).
+        ; Capture result in AL BEFORE popf so popf never overwrites ZF from cmp (HR3)!
         pushf
         cli
         mov     ax, [ds:0]
@@ -342,9 +343,12 @@ stub_a20_test:
         mov     cx, [ds:0]
         cmp     [es:0010h], cx
         mov     [ds:0], ax
+        mov     al, 0                   ; assume mirrored (wrapped -> A20 off)
+        je      .sat_popf
+        mov     al, 1                   ; different -> A20 on!
+.sat_popf:
         popf
-        mov     al, 0
-        je      .sat_ret                ; mirrored -> wrapped -> A20 off
+        jmp     short .sat_ret
 .sat_on:
         mov     al, 1
 .sat_ret:
@@ -447,20 +451,38 @@ xms_entry_tramp:
 .xms_go:
         ; XMS 3.0 (CR5): capture live INT 15h AH=88h and hook IVT 15h ONLY on the
         ; FIRST non-Version (AH != 00h) XMS call, never at DEVICE= INIT!
+        ; 3-state lock: 0=uninit, 2=in-progress (reentry refused!), 1=complete.
         pushf
-        cmp     byte [cs:int15_hooked], 0
-        jne     .xms_go_done
+        cmp     byte [cs:int15_hooked], 1
+        je      .xms_go_done
         test    ah, ah
         jz      .xms_go_done
         cli
+        cmp     byte [cs:int15_hooked], 1
+        je      .xms_go_done
         cmp     byte [cs:int15_hooked], 0
-        jne     .xms_go_done
-        mov     byte [cs:int15_hooked], 1
+        je      .x15_start
+        ; int15_hooked == 2: nested IRQ/TSR re-entered XMS during INT 15h capture!
+        popf
+        xor     ax, ax
+        mov     bl, 80h                 ; XMS_ERR_NOT_IMPL / busy during init
+        retf
+.x15_start:
+        mov     byte [cs:int15_hooked], 2
         cmp     byte [cs:cur_tier], 1
-        jb      .xms_go_done
+        jae     .x15_cap
+        mov     byte [cs:int15_hooked], 1
+        jmp     short .xms_go_done
+.x15_cap:
+        ; Save ALL caller registers around incumbent INT 15h/88h (CR5)
         push    ax
         push    bx
+        push    cx
         push    dx
+        push    si
+        push    di
+        push    bp
+        push    ds
         push    es
         ; Query LIVE INT 15h AH=88h (after any post-CONFIG.SYS legacy drivers!)
         mov     ah, 88h
@@ -468,6 +490,7 @@ xms_entry_tramp:
         int     15h
         jnc     .x15_got
         ; CF=1: read CMOS extended memory KB (reg 0x17 lo, 0x18 hi) under CLI
+        cli
         mov     al, 17h
         out     70h, al
         in      al, 71h
@@ -477,6 +500,7 @@ xms_entry_tramp:
         in      al, 71h
         xchg    al, ah
 .x15_got:
+        cli                             ; incumbent INT 15h may have re-enabled IF!
         ; Deduct any CHIP REMP384/OPTi reclaimed KB
         mov     dx, [cs:boot_recl_kb]
         cmp     ax, dx
@@ -498,8 +522,14 @@ xms_entry_tramp:
         mov     [cs:old_15+2], ax
         mov     word [es:15h*4], int15_handler
         mov     [es:15h*4+2], cs
+        mov     byte [cs:int15_hooked], 1   ; publish complete ONLY after IVT+header ready
         pop     es
+        pop     ds
+        pop     bp
+        pop     di
+        pop     si
         pop     dx
+        pop     cx
         pop     bx
         pop     ax
 .xms_go_done:
@@ -806,15 +836,20 @@ finalize_low:
         pop     es
         mov     word [cs:eng_entry], init_base
         mov     [cs:eng_entry+2], cs
-        ; Engine and eng_entry are now live: safe to advertise INT 2Fh (HR12)!
-        call    hook_2f
+        ; Seed boot_recl_kb into engine header (boot_ext_kb while valid==0) so
+        ; cold AH=00h Version calls account for REMP384/OPTi deductions (CR5).
+        mov     ax, [cs:boot_recl_kb]
+        mov     [cs:init_base+8], ax
+        mov     word [cs:init_base+10], 0
 %ifdef EMS
         call    ems_present             ; tier-0: place + probe the EMS blob (sets ems_kept + r_ems_end)
 %endif
 %ifdef CACHE
         call    cache_present           ; tier-1/2: place + probe the caching blob (sets cache_kept)
 %endif
-        mov     ax, [cs:r_engend]       ; reload: *_present clobbered AX
+        ; Publish INT 2Fh ONLY AFTER engine, EMS/CACHE blobs, and header are 100% ready (HR12)!
+        call    hook_2f
+        mov     ax, [cs:r_engend]       ; reload: *_present/hook_2f clobbered AX
 %ifdef EMS
         cmp     byte [cs:ems_kept], 0
         je      .resend
@@ -1076,17 +1111,15 @@ do_init:
         rep     movsb
         pop     ds
 
-        ; --- eng_entry -> UMB:0 (boot_ext_* populated lazily on first non-Version call) ---
+        ; --- eng_entry -> UMB:0 (seed boot_recl_kb for cold AH=00h; boot_ext_valid=0) ---
         mov     ax, [cs:umb_seg]
         mov     word [cs:eng_entry], 0
         mov     [cs:eng_entry+2], ax
+        mov     es, ax
+        mov     ax, [cs:boot_recl_kb]
+        mov     [es:8], ax              ; boot_recl_kb while boot_ext_valid == 0
+        mov     word [es:10], 0
 
-%ifdef LHTRACE
-        mov     al, 06Ah                ; stage: high-placed, INT 2Fh next
-        out     080h, al
-        out     0E9h, al
-%endif
-        call    hook_2f
 %ifdef EMS
         call    ems_present             ; tier-0: place + probe the EMS blob in the UMB
 %endif
@@ -1128,6 +1161,13 @@ do_init:
         add     ax, dx
         mov     [es:4], ax              ; boot_umb_seg = remainder start
 .noumbrem:
+%ifdef LHTRACE
+        mov     al, 06Ah                ; stage: high-placed + header ready, INT 2Fh next
+        out     080h, al
+        out     0E9h, al
+%endif
+        ; Publish INT 2Fh ONLY AFTER engine, EMS/CACHE blobs, and UMB header are complete (HR12)!
+        call    hook_2f
         ; --- resident-end = init_base: DOS reclaims _ITEXT (engine now in UMA) ---
         les     bx, [cs:rh_off]
         mov     word [es:bx+14], init_base

@@ -17,6 +17,7 @@
  *============================================================================*/
 
 #include "xms.h"
+#include "ext_mem.h"
 #include "gxfer.h"            /* g_xfer_copy_lin: the CPU-dispatched mover */
 #include "cache_abi.h"        /* SPEED_* classes (host-safe; struct is __WATCOMC__-gated) */
 /* Metadata/allocator mutations run with IF=0 inside xmmeng.asm (.d16/.d32);
@@ -407,14 +408,15 @@ void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off, unsigned i
     cfg->peek         = cseam_peek_fp;   /* borrowed-mover seam (built in asm)   */
     cfg->poke         = cseam_poke_fp;
     cfg->copy         = cseam_copy_fp;
-    /* A linear board extent always sits above the motherboard extended top, which
-     * is above the reserved 64 KB HMA (1024..1088 KB). On a machine with 0
-     * motherboard-extended RAM, g_pool_end is 1024, so an unclamped probe starts
-     * AT the HMA -- and where the HMA is real RAM (e.g. 86Box provides it even at
-     * mem_size=640, with BIOS Ext=0 so the engine never claims it) it latches a
-     * phantom 64 KB "extent" that pre-empts a bank-switched board. Never probe the
-     * HMA: clamp the search base to the top of the HMA. */
-    cfg->base_kb      = (g_pool_end < 1088UL) ? 1088UL : g_pool_end;
+    /* Never probe the HMA (1024..1088 KB) OR top-down reserved motherboard RAM
+     * between lowered INT 15h/88h and physical CMOS extended ceiling (N2)! */
+    {
+        unsigned long cmos_top = 1024UL + ext_mem_cmos_kb();
+        unsigned long base = g_pool_end;
+        if (base < 1088UL)   base = 1088UL;
+        if (base < cmos_top) base = cmos_top;
+        cfg->base_kb = base;
+    }
     cfg->fast_base_kb = (g_pool_base < 1088UL) ? 1088UL : g_pool_base;
     /* On 286 (tier 1), 24-bit LOADALL wraps modulo 16 MB (16384 KB): clamp
      * max_kb so cache_probe_extent never writes past 16 MB onto IVT 0000:0000! */
@@ -446,7 +448,10 @@ void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off, unsigned i
                 xms_emb_free(sh, &se);
             }
             seed();                      /* blob probes + calibrates the board   */
-            (void)xms_a20_move_leave(saved_a20, &a20err);
+            if (!xms_a20_move_leave(saved_a20, &a20err)) {
+                cfg->size_kb     = 0;    /* propagate A20 restore failure (HR3)  */
+                cfg->board_pages = 0;
+            }
         }
     }
 

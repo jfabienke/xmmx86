@@ -396,17 +396,19 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
     }
 
 #if defined(__WATCOMC__)
-    /* Prove the CPU-native fast mover NOW during lazy post-boot init (first
-     * non-Version XMS call), while [emb_base, emb_base+kb) is 100% unallocated
-     * driver-owned RAM -- zero client handles exist yet, eliminating both
-     * client-memory corruption (CR1) and first-Move full-pool failures (H6)! */
-    if (kb > 0UL && !g_fast_tested) {
+    /* Prove the CPU-native fast mover non-destructively at the TOP of our
+     * INT 15h/88h-owned extended pool (strictly below the top-down ceiling AND
+     * away from any bottom-up VDISK allocation at 100000h). Only run when no
+     * VDISK signature is present (CR1), and propagate A20 restore failure (HR3). */
+    if (kb > 0UL && !g_fast_tested && xms_hma_vdisk_present() == 0) {
         unsigned char a20e = 0;
         int saved_a20 = 0;
+        uint32_t top_scratch = (uint32_t)((emb_base + kb) * 1024UL - 16UL);
         if (xms_a20_move_enter(&saved_a20, &a20e)) {
-            g_fast_tested = 1;
-            g_xfer_self_test((uint32_t)(emb_base * 1024UL));
-            (void)xms_a20_move_leave(saved_a20, &a20e);
+            int proved = g_xfer_self_test(top_scratch);
+            int a20_ok = xms_a20_move_leave(saved_a20, &a20e);
+            if (proved && a20_ok) g_fast_tested = 1;
+            else                  g_fast_tested = 0;
         }
     }
 #endif
@@ -438,8 +440,7 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
                 if (xms_a20_move_enter(&saved_a20, &a20e)) {
 #if defined(__WATCOMC__)
                     if (!g_fast_tested) {
-                        g_fast_tested = 1;
-                        g_xfer_self_test((uint32_t)(emb_base * 1024UL));
+                        g_fast_tested = g_xfer_self_test((uint32_t)(top_phys - 16UL)) ? 1 : 0;
                     }
                     if (g_xfer_fast()) {
                         probe_ran = 1;
@@ -455,7 +456,10 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
                         dram_ok   = dma_span_is_dram(base_ph, size);
                     }
 #endif
-                    (void)xms_a20_move_leave(saved_a20, &a20e);
+                    if (!xms_a20_move_leave(saved_a20, &a20e)) {
+                        dram_ok   = 0;
+                        probe_ran = 0;
+                    }
                 }
             }
             if (dram_ok) {

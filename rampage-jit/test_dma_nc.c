@@ -60,6 +60,7 @@ int main(void)
     check("SCAT unaligned base rounds down to 64K",
           dma_mark_noncacheable(8200UL, 128UL) == 1 && dma_nc_sim_reg(0x1C) == 128);
     check("size 0 -> 0",                          dma_mark_noncacheable(8192UL, 0UL) == 0);
+    check("base 0xFF (16320 KB, disabled sentinel) -> 0", dma_mark_noncacheable(255UL * 64UL, 64UL) == 0);
     check("base > 16 MB range -> 0",              dma_mark_noncacheable(256UL * 64UL, 64UL) == 0);
     dma_nc_sim_forex();
     check("Forex -> marked (1)",                  dma_mark_noncacheable(15360UL, 128UL) == 1);

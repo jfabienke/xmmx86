@@ -1046,6 +1046,14 @@ static int c17_probe(void)
     if (r0 == 0xFF && r1 == 0xFF) return 0;                   /* config window floats -> absent */
     return 1;
 }
+void ck_sis310_snap(unsigned char *r0, unsigned char *r1)
+{
+    c17_read2(r0, r1);
+}
+void ck_sis310_restore(unsigned char r0, unsigned char r1)
+{
+    c17_write2(r0, r1);
+}
 static int c17_shadow_set(int region, int mode)
 {
     unsigned char r0, r1;
@@ -1057,6 +1065,10 @@ static int c17_shadow_set(int region, int mode)
         if (region < 4) r0 &= (unsigned char)~SIS_R0_CEN;    /* drop C (coarse: also drops D) */
         else            r0 &= (unsigned char)~SIS_R0_128K;   /* drop the 128K D extension     */
     } else {
+        /* If enabling C while CEN was clear, clear any stale pre-set 128K bit
+         * so C-only enable never activates an unchecked D region (HR6)! */
+        if (region < 4 && !(r0 & SIS_R0_CEN))
+            r0 &= (unsigned char)~SIS_R0_128K;
         r0 |= SIS_R0_CEN;                                    /* enable C shadow               */
         if (region >= 4) r0 |= SIS_R0_128K;                  /* extend to 128K for D          */
         r1 |= SIS_R1_RDEN;                                   /* GLOBAL read-enable            */

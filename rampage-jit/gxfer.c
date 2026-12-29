@@ -195,28 +195,40 @@ int g_xfer_self_test(uint32_t scratch_lin)
 
 #if defined(__WATCOMC__)
     {
-        /* conventional staging: near->far cast carries DS (small model) */
-        unsigned char back[16];
+        /* Non-destructive round trip (CR1): save original 16 bytes at
+         * scratch_lin BEFORE writing the test pattern, and ALWAYS restore them
+         * afterward so existing memory contents are never clobbered. */
+        unsigned char saved[16], back[16];
         const void __far *pf = (const void __far *) g_selftest_pat;
+        const void __far *sf = (const void __far *) saved;
         const void __far *bf = (const void __far *) back;
         uint32_t src_lin  = ((uint32_t) FP_SEG(pf) << 4) + (uint32_t) FP_OFF(pf);
+        uint32_t sav_lin  = ((uint32_t) FP_SEG(sf) << 4) + (uint32_t) FP_OFF(sf);
         uint32_t back_lin = ((uint32_t) FP_SEG(bf) << 4) + (uint32_t) FP_OFF(bf);
 
         g_fast = 1;
-        ok = (g_xfer_copy_lin(scratch_lin, src_lin, 16UL) == 0);     /* conv -> ext  */
-        if (ok) ok = (g_xfer_copy_lin(back_lin, scratch_lin, 16UL) == 0); /* ext -> conv */
-        if (ok) for (i = 0; i < 16; i++) if (back[i] != g_selftest_pat[i]) { ok = 0; break; }
+        ok = (g_xfer_copy_lin(sav_lin, scratch_lin, 16UL) == 0);          /* save orig    */
+        if (ok) {
+            ok = (g_xfer_copy_lin(scratch_lin, src_lin, 16UL) == 0);      /* conv -> ext  */
+            if (ok) ok = (g_xfer_copy_lin(back_lin, scratch_lin, 16UL) == 0); /* ext -> conv */
+            if (ok) for (i = 0; i < 16; i++) if (back[i] != g_selftest_pat[i]) { ok = 0; break; }
+            (void)g_xfer_copy_lin(scratch_lin, sav_lin, 16UL);            /* restore orig */
+        }
     }
 #else
     {
-        /* host: stage through low model memory, distinct from the scratch */
+        /* host: non-destructive round trip through low model staging */
         unsigned char *m = gxfer_test_mem();
         for (i = 0; i < 16; i++) m[0x40 + i] = g_selftest_pat[i];
 
         g_fast = 1;
-        ok = (g_xfer_copy_lin(scratch_lin, 0x40UL, 16UL) == 0);
-        if (ok) ok = (g_xfer_copy_lin(0x60UL, scratch_lin, 16UL) == 0);
-        if (ok) for (i = 0; i < 16; i++) if (m[0x60 + i] != g_selftest_pat[i]) { ok = 0; break; }
+        ok = (g_xfer_copy_lin(0x20UL, scratch_lin, 16UL) == 0);
+        if (ok) {
+            ok = (g_xfer_copy_lin(scratch_lin, 0x40UL, 16UL) == 0);
+            if (ok) ok = (g_xfer_copy_lin(0x60UL, scratch_lin, 16UL) == 0);
+            if (ok) for (i = 0; i < 16; i++) if (m[0x60 + i] != g_selftest_pat[i]) { ok = 0; break; }
+            (void)g_xfer_copy_lin(scratch_lin, 0x20UL, 16UL);
+        }
     }
 #endif
 

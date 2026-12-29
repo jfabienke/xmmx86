@@ -227,11 +227,14 @@ static int bd_probe_headland(const board_descriptor_t *bd)
 
     save0 = bd_mem_read(frame, 0u);
     bd_mem_write(frame, 0u, (unsigned char)(save0 ^ 0x55u));
-    if (bd_mem_read(frame, 0u) == (unsigned char)(save0 ^ 0x55u)) {
-        bd_mem_write(frame, 0u, save0);                /* already writable RAM -> NOT Headland */
-        io_write_byte(base + 1u, 0x00u);
-        io_write_byte(base + 3u, orig_cr0);
-        return 0;
+    {
+        unsigned char rd0 = bd_mem_read(frame, 0u);
+        bd_mem_write(frame, 0u, save0);                /* ALWAYS restore baseline byte (MR1) */
+        if (rd0 == (unsigned char)(save0 ^ 0x55u)) {
+            io_write_byte(base + 1u, 0x00u);
+            io_write_byte(base + 3u, orig_cr0);
+            return 0;
+        }
     }
 
     /* Enable global Headland EMS (bit 1), map page 1 into window 0 via 16-bit

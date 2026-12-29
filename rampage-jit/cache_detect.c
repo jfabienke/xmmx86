@@ -27,20 +27,30 @@ unsigned long cache_probe_extent(unsigned long base_kb, unsigned long max_kb)
     unsigned long blocks = max_kb / CACHE_STEP_KB;
     unsigned long i;
     unsigned int  sig0   = sig_for(0);
+    unsigned int  orig0;
 
     if (blocks == 0) return 0;
 
-    /* the base block must itself be real RAM, else there is no board here */
+    /* Non-destructive probe: save & restore probed words so no RAM is clobbered (N2). */
+    orig0 = cache_mem_read16(base);
     cache_mem_write16(base, sig0);
-    if (cache_mem_read16(base) != sig0) return 0;
+    if (cache_mem_read16(base) != sig0) {
+        cache_mem_write16(base, orig0);
+        return 0;
+    }
 
     for (i = 1; i < blocks; i++) {
         unsigned long a = (base_kb + i * CACHE_STEP_KB) * 1024UL;
         unsigned int  s = sig_for(i);
+        unsigned int  orig = cache_mem_read16(a);
+        unsigned int  rb, anch;
         cache_mem_write16(a, s);
-        if (cache_mem_read16(a) != s)       break;   /* open bus -> end of board    */
-        if (cache_mem_read16(base) != sig0) break;   /* wrapped onto anchor -> alias */
+        rb   = cache_mem_read16(a);
+        anch = cache_mem_read16(base);
+        cache_mem_write16(a, orig);
+        if (rb != s || anch != sig0) break;           /* open bus or alias onto anchor */
     }
+    cache_mem_write16(base, orig0);
     return i * CACHE_STEP_KB;                          /* contiguous KB from base_kb */
 }
 

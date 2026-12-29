@@ -33,6 +33,8 @@
 
 extern unsigned int ck_shadow_reclaimed_kb(void);
 extern void         ck_shadow_reset_reclaimed(void);
+extern void         ck_sis310_snap(unsigned char *r0, unsigned char *r1);
+extern void         ck_sis310_restore(unsigned char r0, unsigned char r1);
 
 /* User /EXCLUDE= / /ADAPTER* ranges passed by chip_head.asm (max 4 pairs).
  * Lives in _DATA (initialized non-zero sentinel? chip_head.asm calls
@@ -206,8 +208,9 @@ unsigned int chipset_umb_provision(unsigned int excl_seg, unsigned int excl_para
         for (i = 0; i < ncand; i++) {
             unsigned int seg = g_umb_cand[i];
             int region, first, count, r, enabled_to, ok = 1;
-            int suntac_saved = 0;
+            int suntac_saved = 0, sis_saved = 0;
             unsigned char st_r06 = 0, st_r0a = 0, st_r0b = 0;
+            unsigned char sis_r0 = 0, sis_r1 = 0;
 #ifdef PCI_CHIP
             int nsnap = -1;
 #endif
@@ -233,6 +236,9 @@ unsigned int chipset_umb_provision(unsigned int excl_seg, unsigned int excl_para
                 st_r0a = legacy_read_reg(0xEC, 0xED, 0x0A);
                 st_r0b = legacy_read_reg(0xEC, 0xED, 0x0B);
                 suntac_saved = 1;
+            } else if (cs == &ops_sis_85c310) {
+                ck_sis310_snap(&sis_r0, &sis_r1);
+                sis_saved = 1;
             }
             enabled_to = first;
             for (r = first; r < first + count; r++) {
@@ -265,13 +271,20 @@ unsigned int chipset_umb_provision(unsigned int excl_seg, unsigned int excl_para
 #ifdef PCI_CHIP
                 if (cs == &ops_pci && nsnap >= 0) {
                     if (!pci_group_restore(g_pci_snap, nsnap))
-                        break;                          /* PCI transport failed: stop probing */
+                        return 0;                       /* PCI restore failed: abort cleanly (HR6) */
                 } else
 #endif
                 if (suntac_saved) {
                     legacy_write_reg(0xEC, 0xED, 0x0A, st_r0a);
                     legacy_write_reg(0xEC, 0xED, 0x0B, st_r0b);
                     legacy_write_reg(0xEC, 0xED, 0x06, st_r06);
+                } else if (sis_saved) {
+                    /* Restore exact incoming Reg00/Reg01 (incl. global enables);
+                     * if C (first==0) failed, skip D (4..7) since D depends on C (HR6). */
+                    ck_sis310_restore(sis_r0, sis_r1);
+                    if (first == 0) {
+                        for (r = 4; r < 8; r++) g_umb_visited[r] = 1;
+                    }
                 } else {
                     for (r = enabled_to - 1; r >= first; r--)
                         (void)cs->shadow_set(r, SHADOW_DISABLED);

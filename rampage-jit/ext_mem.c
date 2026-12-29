@@ -53,6 +53,8 @@ static unsigned long cmos_ext_kb(void)
     return (hi << 8) | lo;
 }
 
+unsigned long ext_mem_cmos_kb(void) { return cmos_ext_kb(); }
+
 unsigned long ext_mem_size_kb(void)
 {
     unsigned long v;
@@ -102,6 +104,7 @@ unsigned long ext_hole_honoring_kb(unsigned long reported_kb)
 static unsigned long g_sim_ext_kb = 0UL;
 void          ext_sim_set_kb(unsigned long kb) { g_sim_ext_kb = kb; }
 unsigned long ext_mem_size_kb(void)            { return g_sim_ext_kb; }
+unsigned long ext_mem_cmos_kb(void)            { return g_sim_ext_kb; }
 
 #ifdef DMA_NIC
 static unsigned long g_sim_e801_kb = 0UL;   /* 0 = oracle absent */
