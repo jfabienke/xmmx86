@@ -447,16 +447,19 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
 #endif
 
 #ifdef DMA_NIC
-    if (kb > (unsigned long) DMA_NIC_RESERVE_KB) {
+    if (kb > 0UL) {
         unsigned long top_phys = (emb_base + kb) * 1024UL;
-        if (top_phys <= DMA_ISA_MAX_PHYS) {
-            unsigned long size    = (unsigned long) DMA_NIC_RESERVE_KB * 1024UL;
-            unsigned long base_ph = top_phys - size;
+        int can_carve = (kb > (unsigned long) DMA_NIC_RESERVE_KB);
+        if (top_phys <= DMA_ISA_MAX_PHYS && (can_carve || emb_base + kb > 15360UL)) {
+            unsigned long probe_kb = can_carve ? (unsigned long) DMA_NIC_RESERVE_KB : kb;
+            unsigned long size     = probe_kb * 1024UL;
+            unsigned long base_ph  = top_phys - size;
             int dram_ok   = 1;
             int probe_ran = 0;
             int a20_ok    = 1;
             /* Layer 2 hole guard (386+ only): keep confirmed DRAM verdict
-             * independent of A20 restore status so bad spans stay excluded (N4). */
+             * independent of A20 restore status so bad spans stay excluded (N4).
+             * Also covers <=128 KB remnants extending into 15-16 MB! */
             if (caps.cpu >= GXFER_CPU_386_PLUS) {
                 unsigned char a20e = 0;
                 int saved_a20 = 0;
@@ -490,7 +493,7 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
                 /* N4: if top-of-pool extends into the suspect 15-16 MB ISA
                  * memory hole (15360..16384 KB) and DRAM was NOT verified
                  * (either open-bus OR failed mover proof), clamp below 15 MB!
-                 * Below 15 MB, exclude the unverified DMA_NIC_RESERVE_KB span
+                 * Below 15 MB, exclude the unverified probe span
                  * (on host, skip only when top_phys > gxfer_test_mem_size()
                  * for the 4 MB test_xms_core host model). */
                 if (emb_base + kb > 15360UL) {
@@ -501,11 +504,11 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
                                   size <= gxfer_test_mem_size() - base_ph))
 #endif
                 {
-                    kb -= (unsigned long) DMA_NIC_RESERVE_KB;
+                    kb = (kb > probe_kb) ? (kb - probe_kb) : 0UL;
                 }
             }
             if (!a20_ok) return 0;              /* HR3: propagate A20 restore failure */
-            if (dram_ok) {
+            if (dram_ok && can_carve) {
                 unsigned int nc_ok;
                 dma_pool_init(base_ph, size);
                 nc_ok = dma_mark_noncacheable((emb_base + kb) - DMA_NIC_RESERVE_KB,

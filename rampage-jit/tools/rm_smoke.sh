@@ -34,9 +34,11 @@ trap 'rm -rf "$TMPDIR"' EXIT
 
 # Derive exact minimum tier-2 low resident-end from eng_t2.map when testing the
 # current workspace build (init_base 0x035C + DGROUP end), else fallback to
-# 0x3B00 (MR7).
+# 0x3B00 (MR7). Canonicalize both paths so ./xmmx86.sys matches xmmx86.sys!
 MIN_RES_END="0x3B00"
-if [ "$SYS" = "$REPO_ROOT/xmmx86.sys" ] && [ -f "eng_t2.map" ]; then
+SYS_REAL="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$SYS")"
+REPO_SYS_REAL="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$REPO_ROOT/xmmx86.sys" 2>/dev/null || true)"
+if [ "$SYS_REAL" = "$REPO_SYS_REAL" ] && [ -f "eng_t2.map" ]; then
     T2DGROUP="$(grep -i '^DGROUP' eng_t2.map | awk '{print $3}')"
     if [ -n "$T2DGROUP" ]; then
         MIN_RES_END="$(python3 -c "print(hex(0x35C + int('$T2DGROUP', 16)))")"
