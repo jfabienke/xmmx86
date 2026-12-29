@@ -54,10 +54,21 @@ ems_blob_base:
 ; across it; then fall through to int67_handler with the client regs intact.
 ;----------------------------------------------------------------------------
 ems_int67_entry:
-        cmp     byte [cs:g_ems_inited], 0
-        jne     int67_handler           ; already up -> straight to the dispatcher
+        cmp     byte [cs:g_ems_inited], 1
+        je      int67_handler           ; already up -> straight to the dispatcher
 
-        ; --- first call: preserve client regs across the one-time init (8086-safe) ---
+        ; --- first call: atomic 0 -> 2 -> 1 under CLI ---
+        cli
+        cld
+        cmp     byte [cs:g_ems_inited], 1
+        je      int67_handler
+        cmp     byte [cs:g_ems_inited], 0
+        je      .init_go
+        ; g_ems_inited == 2: IRQ/TSR re-entered INT 67h during one-time init
+        mov     ah, 80h                 ; EMS_ERR_INTERNAL / busy
+        iret
+.init_go:
+        mov     byte [cs:g_ems_inited], 2
         pushf
         push    ax
         push    cx
@@ -80,20 +91,23 @@ ems_int67_entry:
         ; seed on the blob's private stack (small-model C needs SS=DS=blob seg)
         mov     [cs:ems_isave_ss], ss
         mov     [cs:ems_isave_sp], sp
+        mov     bp, sp
+        mov     dx, [bp+24]             ; caller FLAGS from INT 67h frame
         mov     ax, cs
-        cli
         mov     ss, ax
         mov     sp, ems_init_stack_top
-        sti
         mov     ds, ax
         mov     es, ax
+        test    dh, 02h
+        jz      .init_nosti
+        sti
+.init_nosti:
         xor     ax, ax                  ; ems_autostart(0 /*tier 0*/)
         call    ems_autostart_
         cli
-        mov     ss, [cs:ems_isave_ss]
-        mov     sp, [cs:ems_isave_sp]
-        sti
-        mov     byte [cs:g_ems_inited], 1
+        mov     byte [g_ems_inited], 1
+        mov     ss, [ems_isave_ss]
+        mov     sp, [ems_isave_sp]
         pop     es
         pop     ds
         pop     di
@@ -108,73 +122,67 @@ ems_int67_entry:
 
 ;----------------------------------------------------------------------------
 ; ems_detect_thunk: the stub far-calls this at INIT to decide keep vs reclaim
-; AND which API level to keep. Runs ems_detect_level on the blob's private stack
-; (no manager state touched): it recognizes a board and auto-picks the EMS level
-; from the board's capacity, setting g_ems_level. Returns AX = 0 (no board), or
-; the level (0x40 full 4.0 / 0x32 lean 3.2) -- the stub keeps the CODE40 4.0-tail
-; resident only for 0x40. DS/ES are left = blob seg (the caller restores its own).
+; AND which API level to keep.
 ;----------------------------------------------------------------------------
 ems_detect_thunk:
+        pushf
+        cli
+        cld
         mov     [cs:ems_arg], ax        ; caller AX: AL = tier, AH = level cap
         mov     [cs:ems_isave_ss], ss   ; (AH=32h is the /EMS32 lean force)
         mov     [cs:ems_isave_sp], sp
         mov     ax, cs
-        cli
         mov     ss, ax
         mov     sp, ems_init_stack_top
-        sti
         mov     ds, ax
         mov     es, ax
-        mov     ax, [cs:ems_arg]
+        mov     ax, [ems_arg]
         call    ems_detect_level_       ; ems_detect_level(AL=tier | AH<<8=cap)
         cli
-        mov     ss, [cs:ems_isave_ss]
-        mov     sp, [cs:ems_isave_sp]
-        sti
+        mov     ss, [ems_isave_ss]
+        mov     sp, [ems_isave_sp]
+        popf
         retf                            ; AX = 0 none / 0x40 full / 0x32 lean
 
 ;----------------------------------------------------------------------------
 ; ems_umapin_thunk (/EMSHIGH): the stub far-calls this at INIT -- BEFORE
-; uma_find -- to park the driver's residency page in frame window 3: detect
-; (I/O-only), count pages, map the TOP page into window 3 and leave it mapped,
-; exclude it from the EMS pool, and drop the client-mappable window count to 3.
-; AX in = AL tier / AH level cap (forwarded, so /EMSHIGH /EMS32 compose).
-; Returns AX = claim segment (frame+0C00h, one 16 KB window) or 0 = no pin.
+; uma_find -- to park the driver's residency page in frame window 3.
 ;----------------------------------------------------------------------------
 ems_umapin_thunk:
+        pushf
+        cli
+        cld
         mov     [cs:ems_arg], ax
         mov     [cs:ems_isave_ss], ss
         mov     [cs:ems_isave_sp], sp
         mov     ax, cs
-        cli
         mov     ss, ax
         mov     sp, ems_init_stack_top
-        sti
         mov     ds, ax
         mov     es, ax
-        mov     ax, [cs:ems_arg]
+        mov     ax, [ems_arg]
         call    ems_uma_pin_            ; unsigned ems_uma_pin(int arg)
         cli
-        mov     ss, [cs:ems_isave_ss]
-        mov     sp, [cs:ems_isave_sp]
-        sti
+        mov     ss, [ems_isave_ss]
+        mov     sp, [ems_isave_sp]
+        popf
         retf                            ; AX = claim seg / 0
 
 ;----------------------------------------------------------------------------
 ; Initialised DATA (copied with the blob; survives the BSS-zero)
 ;----------------------------------------------------------------------------
         segment _DATA
-g_ems_inited    db 0                    ; 0 until the first INT 67h call seeds EMS
+g_ems_inited    db 0                    ; 0=uninit, 1=ready, 2=init in progress
 ems_arg         dw 0                    ; caller AX stashed across the stack switch
                                         ; (detect/umapin thunks; _DATA: survives copy)
 
 ;----------------------------------------------------------------------------
-; Blob BSS (zeroed by the one-time init). A small private init stack for the
-; lazy seed / detect calls (the dispatcher has its own stack in ems67.asm).
+; Blob BSS (zeroed by the one-time init). A private init stack for the lazy
+; seed / detect calls (the dispatcher has its own stack in ems67.asm).
 ;----------------------------------------------------------------------------
         segment _BSS
         alignb 2
 ems_isave_ss:       resw 1
 ems_isave_sp:       resw 1
-ems_init_stack:     resb 256
+ems_init_stack:     resb 512
 ems_init_stack_top:

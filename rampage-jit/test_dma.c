@@ -93,6 +93,13 @@ int main(void)
     r = dma_alloc(&c, &a);
     check("min_phys honored",                   r == 0 && a.phys >= 0x180000UL);
 
+    printf("\n[overflow & boundary safety]\n");
+    dma_pool_init(0x100000UL, 0x100000UL);
+    c = cons(0xFFFFF800UL, DMA_ISA_MAX_PHYS, 0x1000, 16, 0, DMA_POOL_XDMABUF);
+    check("32-bit min_phys+len wraparound -> -1", dma_alloc(&c, &a) == -1);
+    c = cons(0, DMA_ISA_MAX_PHYS, 0x2000, 16, 0x1000, DMA_POOL_XDMABUF);
+    check("len > boundary rejected -> -1",          dma_alloc(&c, &a) == -1);
+
     printf("\n[exhaustion]\n");
     dma_pool_init(0x100000UL, 4096UL);
     c = cons(0, DMA_ISA_MAX_PHYS, 4096, 16, 0, DMA_POOL_XDMABUF);

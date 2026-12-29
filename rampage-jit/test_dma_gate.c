@@ -57,7 +57,10 @@ int main(void)
     dma_sim_set_unreachable(0xD000, 0xD400);      /* D0000-D3FFF unreachable */
     n = chipset_umb_provision(0, 0);
     chk("D000 shadow REVERTED (0x4B bit4 clear)", (cksim_get_reg(0x4B) & 0x10) == 0);
-    chk("C400 neighbour kept (0x4B bit1 set)",   (cksim_get_reg(0x4B) & 0x02) != 0);
+    /* C400 shares SCAT's 32 KB ROMCS bit with the C000 option ROM so it is
+     * safely skipped; C800 (region 2, bit2) is the independent empty neighbour. */
+    chk("C400 ROM sibling safely NOT shadowed (0x4B bit1 clear)", (cksim_get_reg(0x4B) & 0x02) == 0);
+    chk("C800 neighbour kept (0x4B bit2 set)",   (cksim_get_reg(0x4B) & 0x04) != 0);
     chk("count is exactly one less", n == base_n - 1);
 
     /* --- no trusted DMA test (no mem-to-mem): gate fails OPEN, D000 kept --- */
@@ -77,7 +80,7 @@ int main(void)
     umasim_set_verify_fail(0xD000);               /* but the 16K verify fails */
     n = chipset_umb_provision(0, 0);
     chk("D000 verify-failed -> shadow REVERTED (bit4 clear)", (cksim_get_reg(0x4B) & 0x10) == 0);
-    chk("C400 neighbour kept (bit1 set)",         (cksim_get_reg(0x4B) & 0x02) != 0);
+    chk("C800 neighbour kept (bit2 set)",         (cksim_get_reg(0x4B) & 0x04) != 0);
     chk("count one less (aliased block dropped)", n == base_n - 1);
 
     printf("----------------------------------------------------------\n");

@@ -16,8 +16,13 @@
 #include "mm_provider.h"
 
 /* Contiguous extended memory above 1 MB, in KB. 0 if none / unsupported.
- * DOS: INT 15h AH=88h, falling back to CMOS registers 0x17 (lo) / 0x18 (hi). */
+ * DOS: uses DEVICE= INIT capture (via ext_mem_set_boot_kb) when available,
+ * else INT 15h AH=88h with CMOS 0x17/0x18 fallback only when CF=1. */
 unsigned long ext_mem_size_kb(void);
+
+/* Record boot-time INT 15h AH=88h KB (captured in xmmx86.asm before hooking
+ * INT 15h and with any CHIP REMP384 teardown KB deducted). */
+void ext_mem_set_boot_kb(unsigned int kb, int valid);
 
 /* Base of extended memory: always 1024 KB (the 1 MB line). */
 unsigned long ext_mem_base_kb(void);

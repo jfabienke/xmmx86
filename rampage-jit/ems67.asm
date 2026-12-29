@@ -25,42 +25,38 @@
         cpu  8086                       ; tier-0 only: enforce 8086-safe codegen
 
         segment _TEXT  public class=CODE  use16
+        segment _DATA  public class=DATA  use16
         segment _BSS   public class=BSS   use16
-        group DGROUP _TEXT _BSS
+        group DGROUP _TEXT _DATA _BSS
 
         segment _TEXT
 
         extern ems_dispatch_            ; void ems_dispatch(ems_regs_t *r)
 
 ;----------------------------------------------------------------------------
-; INT 67h handler. The client issued INT 67h with AH = function and inputs in
-; AL/BX/DX; on return AH carries the EMM status and AL/BX/DX the results. We
-; marshal the live registers into g_regs67, run the C dispatcher on the engine's
-; private stack (small-model C needs SS=DS=engine segment), copy the updated
-; block back over the client registers, and IRET (which restores only FLAGS/CS/IP,
-; leaving our AX/BX/CX/DX/SI/DI/DS/ES edits in place for the caller).
-;
-; 8086-safe (no PUSHA/POPA, no #UD trap on a real 8088). The engine is already
-; resident; the EMS state shares its data segment. CS here is the engine segment
-; (UMB or low fallback -- there is no HMA on tier 0).
+; INT 67h handler (8086-safe, reentrant up to 3 deep across both SS==CS and
+; SS!=CS under MS-DOS STACKS=9,128 or TSR private stacks).
 ;----------------------------------------------------------------------------
         global  int67_handler
 int67_handler:
-        ; Reentrant stack-based INT 67h marshalling (8086-safe):
         ; CPU entered with IF=0 and [IP][CS][FLAGS] on caller stack.
-        ; Push [AX][BX][BP] on caller stack; build ems_regs_t on ems_stack.
         cli
+        cld                             ; Watcom C ABI requires DF=0
         push    ax                      ; [bp+4] caller AX
         push    bx                      ; [bp+2] caller BX
         push    bp                      ; [bp+0] caller BP
         mov     bp, sp
         mov     ax, ss                  ; AX = caller SS
-        mov     bx, cs
-        cmp     ax, bx                  ; re-entered while already on ems_stack?
-        je      .onstk
-        mov     ss, bx
-        mov     sp, ems_stack_top
-.onstk:
+        xor     bx, bx
+        mov     bl, [cs:g_ems_nest]
+        cmp     bl, 3
+        jae     .busy
+        inc     byte [cs:g_ems_nest]
+        shl     bx, 1
+        mov     bx, [cs:ems_slot_sp+bx] ; disjoint 384-byte stack slot
+        push    cs
+        pop     ss
+        mov     sp, bx
         push    ax                      ; [frame+18] caller SS
         push    bp                      ; [frame+16] caller SP
         push    es                      ; [frame+14] ems_regs_t.es
@@ -85,6 +81,7 @@ int67_handler:
         call    ems_dispatch_
 
         cli
+        dec     byte [g_ems_nest]       ; DS == CS
         mov     bp, sp
         mov     es, [bp+18]             ; caller SS
         mov     di, [bp+16]             ; caller SP -> [orig_BP][BX][AX][IP][CS][FLAGS]
@@ -107,11 +104,23 @@ int67_handler:
         pop     bx
         pop     ax
         iret
+.busy:
+        pop     bp
+        pop     bx
+        pop     ax
+        mov     ah, 80h                 ; EMS_ERR_INTERNAL (max nesting reached)
+        iret
+
+        segment _DATA
+        align   2
+ems_slot_sp     dw ems_stack + 1152, ems_stack + 768, ems_stack + 384
 
 ;----------------------------------------------------------------------------
 ; Engine BSS (shared _BSS segment; zeroed by the engine's one-time init)
 ;----------------------------------------------------------------------------
         segment _BSS
         alignb 2
-ems_stack:      resb 768                ; reentrant EMS dispatch stack
+g_ems_nest:     resb 1                  ; active INT 67h nesting depth (0..3)
+                resb 1
+ems_stack:      resb 1152               ; 3 disjoint 384-byte reentrant slots
 ems_stack_top:

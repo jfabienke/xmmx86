@@ -559,6 +559,13 @@ const chipset_ops_t ops_vlsi_vl82c311 = {
 #endif
 
 static const chipset_ops_t *ck286_table[] = {
+#ifdef PCI_CHIP
+    /* PCI host-bridge shadow UMBs FIRST: matches via PCI BIOS INT 1Ah (or
+     * 386+ 0xCF8 exact check) + exact Vendor:Device ID. MUST run BEFORE the
+     * legacy 0x22/0x24 probes so Intel PIIX/ICH PCI boards (where port 0x24
+     * aliases Master 8259A PIC port 0x20!) never touch 0x24 or issue ICW1! */
+    &ops_pci,
+#endif
     /* strong, specific signatures first (existing 286 chipsets) */
     &ops_ct_neat,
     &ops_ct_scat,
@@ -583,30 +590,11 @@ static const chipset_ops_t *ck286_table[] = {
     &ops_vlsi_scamp,     /* /C=12 reg0 & 0xF8 == 0xD0                   */
     &ops_vlsi_topcat,    /* /C=13 reg0 & 0xEC == 0xE0                   */
     &ops_suntac_st62c24x,/* /C=15 reg0 == 0x12|0x20 && reg6 bits1,2=0   */
-    /* /C=16 TI TACT83442: 16-bit WORD bus (address on 0x26, data on 0x24). Strong
-     * multi-point signature (reg0 low-12 clear + 0x00FF I/O base 0x24 + protect-word
-     * test). Ordered AFTER the byte 0x22/0x24 Class B probes so a real Class B chipset
-     * matches first (0x24 is their data port); the word transport + signature makes a
-     * cross-match unlikely, and it's VERIFY-gated + real-iron-only regardless. */
     &ops_ti_tact83442,   /* /C=16 reg0&0x0FFF==0 && iobase&0xFF==0x24 && (r6|r7)&0x5555==0 */
-    /* /C=02 VLSI 20x: own port 0x9F (8x-arm 16-bit reg), can't collide with any
-     * index/data probe; strong signature (AH==AL, bits1,0 clear, bits7,6 set). */
     &ops_vlsi_vl82c20x,  /* /C=02 port 0x9F reg AH==AL & 0xC0C0 set & 0x0303 clr */
-    /* /C=10 OPTi 82C682: own EISA nibble bank 0xC36-0xC3F; word-tests + bit1
-     * nibble walk reject the 0xFF float. Unique ports, can't collide. */
     &ops_opti_82c682,    /* /C=10 5 nibble-pairs, bit1 valid + 0x4444/0x0444 clr */
-    /* Zymos on 0x22/0x23: weak signature (reg46 nibble). */
     &ops_zymos_e88c311,  /* /C=11 reg46 nibble not in {0,1,2,3,5,0xF}   */
-    /* /C=17 SiS 85C310 DEAD LAST: no chip-ID exists (databook documents none),
-     * so its probe (reg03 b6 clear + 0x83 window responds) is best-effort and must
-     * never pre-empt a real signature above. VERIFY-gated downstream. */
     &ops_sis_85c310,     /* /C=17 reg03 b6=0 && idx-0x83 config window not floating */
-#ifdef PCI_CHIP
-    /* PCI host-bridge shadow UMBs (INT 1Ah). DEAD LAST: its probe only matches
-     * when a PCI BIOS is present and the host bridge is in the chipset table, so
-     * it can never pre-empt a 286/386 ISA match; VERIFY-gated downstream. */
-    &ops_pci,
-#endif
     0
 };
 

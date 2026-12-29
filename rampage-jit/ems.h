@@ -124,9 +124,11 @@
 #define EMS_ERR_EXCH_OVERLAP    0x97u  /* exchange: same-handle regions overlap */
 #define EMS_ERR_MEM_TYPE        0x98u  /* source/dest memory type undefined    */
 
-/* 53h / 54h handle-name status codes (LIM 4.0) */
+/* 53h / 54h handle-name & 4Eh/57h status codes (LIM 4.0) */
 #define EMS_ERR_NAME_NOT_FOUND  0xA0u  /* 54h search: no handle with that name */
 #define EMS_ERR_NAME_EXISTS     0xA1u  /* 53h set: that name is already in use */
+#define EMS_ERR_WRAP_1MB        0xA2u  /* 57h: conventional region wraps 1 MB  */
+#define EMS_ERR_CORRUPT_SRC     0xA3u  /* 4Eh: invalid/corrupt page-map array  */
 
 /*============================================================================
  * Version: packed BCD in AL for fn 46h. 4.0 = 0x40. We report 4.0 and implement

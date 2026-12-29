@@ -15,6 +15,14 @@
 #include "dma.h"
 
 #define DMA_MAX_BUFS 32
+#define DMA_FREE_MAX (DMA_MAX_BUFS * 2 + 2)
+
+#if defined(__WATCOMC__)
+static unsigned int da_irq_save_cli(void);
+#pragma aux da_irq_save_cli = "pushf" "pop ax" "cli" value [ax];
+static void da_irq_restore(unsigned int f);
+#pragma aux da_irq_restore = "push ax" "popf" parm [ax];
+#endif
 
 typedef struct {
     unsigned long base;
@@ -28,7 +36,7 @@ typedef struct {
     unsigned int  handle;
 } dma_rec_t;
 
-static dma_ext_t     g_free[DMA_MAX_BUFS + 1];
+static dma_ext_t     g_free[DMA_FREE_MAX];
 static int           g_freen = 0;
 static dma_rec_t     g_recs[DMA_MAX_BUFS];
 static unsigned int  g_next_handle = 1;
@@ -38,25 +46,32 @@ static void free_insert(unsigned long base, unsigned long size)
 {
     int i, pos;
     if (size == 0) return;
-    if (g_freen >= DMA_MAX_BUFS) return;          /* guard */
 
     pos = g_freen;
     for (i = 0; i < g_freen; i++) if (g_free[i].base > base) { pos = i; break; }
+
+    /* Merge directly with adjacent extent(s) before consuming a new slot. */
+    if (pos > 0 && g_free[pos - 1].base + g_free[pos - 1].size == base) {
+        g_free[pos - 1].size += size;
+        if (pos < g_freen &&
+            g_free[pos - 1].base + g_free[pos - 1].size == g_free[pos].base) {
+            g_free[pos - 1].size += g_free[pos].size;
+            for (i = pos; i < g_freen - 1; i++) g_free[i] = g_free[i + 1];
+            g_freen--;
+        }
+        return;
+    }
+    if (pos < g_freen && base + size == g_free[pos].base) {
+        g_free[pos].base = base;
+        g_free[pos].size += size;
+        return;
+    }
+
+    if (g_freen >= DMA_FREE_MAX) return;
     for (i = g_freen; i > pos; i--) g_free[i] = g_free[i - 1];
     g_free[pos].base = base;
     g_free[pos].size = size;
     g_freen++;
-
-    if (pos + 1 < g_freen && g_free[pos].base + g_free[pos].size == g_free[pos + 1].base) {
-        g_free[pos].size += g_free[pos + 1].size;
-        for (i = pos + 1; i < g_freen - 1; i++) g_free[i] = g_free[i + 1];
-        g_freen--;
-    }
-    if (pos > 0 && g_free[pos - 1].base + g_free[pos - 1].size == g_free[pos].base) {
-        g_free[pos - 1].size += g_free[pos].size;
-        for (i = pos; i < g_freen - 1; i++) g_free[i] = g_free[i + 1];
-        g_freen--;
-    }
 }
 
 /* remove [base,len) from free extent idx, returning the surrounding gaps */
@@ -73,17 +88,38 @@ static void carve(int idx, unsigned long base, unsigned long len)
     if (tail > 0) free_insert(base + len, tail);
 }
 
-static unsigned long align_up(unsigned long v, unsigned long a)
+/* Overflow-safe align up: returns 0 (invalid) on 32-bit wraparound. */
+static int align_up_safe(unsigned long v, unsigned long a, unsigned long *out)
 {
-    if (a <= 1) return v;
-    return ((v + (a - 1)) / a) * a;
+    unsigned long rem;
+    if (a <= 1UL) { *out = v; return 1; }
+    rem = v % a;
+    if (rem == 0UL) { *out = v; return 1; }
+    if (a - rem > 0xFFFFFFFFUL - v) return 0;
+    *out = v + (a - rem);
+    return 1;
 }
 
-/* does [base, base+len) cross a `b`-aligned boundary? */
+/* Overflow-safe boundary check for [base, base+len). */
 static int crosses(unsigned long base, unsigned long len, unsigned long b)
 {
-    if (b == 0 || len == 0) return 0;
-    return (base / b) != ((base + len - 1) / b);
+    if (b == 0UL || len == 0UL) return 0;
+    if (len - 1UL > 0xFFFFFFFFUL - base) return 1;
+    return (base / b) != ((base + len - 1UL) / b);
+}
+
+static unsigned int next_unique_handle(void)
+{
+    int i, taken;
+    for (;;) {
+        unsigned int cand = g_next_handle++;
+        if (cand == 0u) continue;                    /* never hand out handle 0 */
+        taken = 0;
+        for (i = 0; i < DMA_MAX_BUFS; i++) {
+            if (g_recs[i].used && g_recs[i].handle == cand) { taken = 1; break; }
+        }
+        if (!taken) return cand;
+    }
 }
 
 /*--- API -------------------------------------------------------------------*/
@@ -113,38 +149,54 @@ int dma_alloc(const dma_constraints_t *c, dma_xmem_buf_t *out)
 {
     unsigned long len, align, maxp, minp, bnd;
     int i, slot;
+#if defined(__WATCOMC__)
+    unsigned int flags;
+#endif
 
     if (!c || !out) return -1;
     len = (unsigned long) c->len;
-    if (len == 0) return -1;
+    if (len == 0UL) return -1;
 
     align = c->alignment ? (unsigned long) c->alignment : 1UL;
     maxp  = c->max_phys  ? (unsigned long) c->max_phys  : DMA_ISA_MAX_PHYS;
     minp  = (unsigned long) c->min_phys;
     bnd   = (unsigned long) c->boundary;
+    if (bnd && len > bnd) return -1;                /* cannot fit inside any boundary window */
 
+#if defined(__WATCOMC__)
+    flags = da_irq_save_cli();
+#endif
     slot = -1;
     for (i = 0; i < DMA_MAX_BUFS; i++) if (!g_recs[i].used) { slot = i; break; }
-    if (slot < 0) return -1;                       /* allocation table full */
+    if (slot < 0) {
+#if defined(__WATCOMC__)
+        da_irq_restore(flags);
+#endif
+        return -1;
+    }
 
     for (i = 0; i < g_freen; i++) {
         unsigned long ext_base = g_free[i].base;
         unsigned long ext_end  = g_free[i].base + g_free[i].size;
-        unsigned long base = align_up(ext_base, align);
+        unsigned long base;
 
-        if (base < minp) base = align_up(minp, align);
-        if (bnd && crosses(base, len, bnd)) {       /* bump to the next boundary */
-            base = align_up(((base / bnd) + 1UL) * bnd, align);
+        if (!align_up_safe(ext_base, align, &base)) continue;
+        if (base < minp && !align_up_safe(minp, align, &base)) continue;
+        if (bnd && crosses(base, len, bnd)) {
+            unsigned long next_b = ((base / bnd) + 1UL) * bnd;
+            if (next_b <= base) continue;            /* overflow guard */
+            if (!align_up_safe(next_b, align, &base)) continue;
+            if (crosses(base, len, bnd)) continue;   /* re-check after bump! */
         }
         if (base < ext_base) continue;
-        if (base + len > ext_end) continue;         /* doesn't fit this extent */
-        if (base + len > maxp) continue;            /* exceeds the ISA/constraint ceiling */
+        if (len > ext_end || base > ext_end - len) continue;   /* overflow-safe fit */
+        if (len > maxp    || base > maxp - len)    continue;   /* overflow-safe ceiling */
 
         carve(i, base, len);
         g_recs[slot].used   = 1;
         g_recs[slot].base   = base;
         g_recs[slot].size   = len;
-        g_recs[slot].handle = g_next_handle++;
+        g_recs[slot].handle = next_unique_handle();
 
         out->phys     = base;
         out->len      = (unsigned int) len;
@@ -153,22 +205,40 @@ int dma_alloc(const dma_constraints_t *c, dma_xmem_buf_t *out)
         out->flags    = c->flags;
         out->handle   = g_recs[slot].handle;
         out->pool     = c->pool;
+#if defined(__WATCOMC__)
+        da_irq_restore(flags);
+#endif
         return 0;
     }
+#if defined(__WATCOMC__)
+    da_irq_restore(flags);
+#endif
     return -1;                                       /* no placement satisfies the constraints */
 }
 
 int dma_free(const dma_xmem_buf_t *buf)
 {
     int i;
+#if defined(__WATCOMC__)
+    unsigned int flags;
+#endif
     if (!buf) return -1;
+#if defined(__WATCOMC__)
+    flags = da_irq_save_cli();
+#endif
     for (i = 0; i < DMA_MAX_BUFS; i++) {
         if (g_recs[i].used && g_recs[i].handle == buf->handle) {
             free_insert(g_recs[i].base, g_recs[i].size);
             g_recs[i].used = 0;
+#if defined(__WATCOMC__)
+            da_irq_restore(flags);
+#endif
             return 0;
         }
     }
+#if defined(__WATCOMC__)
+    da_irq_restore(flags);
+#endif
     return -1;                                       /* unknown handle */
 }
 

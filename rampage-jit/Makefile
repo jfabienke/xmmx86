@@ -190,8 +190,9 @@ xmscli.obj : xmscli.asm
 	$(AS) -f obj xmscli.asm -o xmscli.obj
 
 # ---- g_xfer: CPU-dispatched transfer substrate (286 LOADALL / 386 unreal) ----
+# xmscheck.exe links BOTH loadall.obj and unreal.obj -> enable XMM_ALL_MOVERS.
 gxfer.obj : gxfer.c gxfer.h xms_loadall.h
-	$(CC) $(CFLAGS) -fo=gxfer.obj gxfer.c
+	$(CC) $(CFLAGS) -dXMM_ALL_MOVERS -fo=gxfer.obj gxfer.c
 
 unreal.obj : unreal.asm
 	$(AS) -f obj unreal.asm -o unreal.obj

@@ -44,6 +44,9 @@
 %endif
         extern xms_driver_init_         ; int  xms_driver_init(unsigned hmamin, unsigned nh)
         extern xms_umb_init_            ; int  xms_umb_init(const xms_umb_region_t*, int)  (#74)
+%if XMM_TIER >= 1
+        extern ext_mem_set_boot_kb_     ; void ext_mem_set_boot_kb(unsigned kb, int valid)
+%endif
 %ifdef XMM_CACHE
         extern cache_drive_seed_        ; void cache_drive_seed(unsigned seg, unsigned off, unsigned pin) (xms_emb.c)
         extern cache_peek_c_            ; unsigned int cache_peek_c(unsigned long)     (xms_emb.c)
@@ -70,12 +73,14 @@
 eng_base:
         jmp     xms_entry               ; offset 0 (NASM may emit a 2- or 3-byte jmp)
         align   4                       ; force the boot header to offset 4 regardless
-boot_umb_seg    dw 0                    ; offset 4: claimable UMB region seg (0 = none) (#74)
-boot_umb_para   dw 0                    ; offset 6: UMB region size in paragraphs
+boot_umb_seg    dw 0                    ; offset 4:  claimable UMB region seg (0 = none) (#74)
+boot_umb_para   dw 0                    ; offset 6:  UMB region size in paragraphs
+boot_ext_kb     dw 0                    ; offset 8:  INT 15h AH=88h KB captured at DEVICE= INIT
+boot_ext_valid  dw 0                    ; offset 10: 1 iff boot_ext_kb is valid (0 = query BIOS)
 %ifdef XMM_CACHE
-boot_cache_seg  dw 0                    ; offset 8:  placed caching blob seg (0 = none)
-boot_cache_off  dw 0                    ; offset 10: placed caching blob base offset
-boot_pin_pool   dw 0                    ; offset 12: board-UMA pin (#73): pool page count when
+boot_cache_seg  dw 0                    ; offset 12: placed caching blob seg (0 = none)
+boot_cache_off  dw 0                    ; offset 14: placed caching blob base offset
+boot_pin_pool   dw 0                    ; offset 16: board-UMA pin (#73): pool page count when
                                         ;            the stub pinned the board's top pages as
                                         ;            its load-high claim (0 = no pin)
 %endif
@@ -83,19 +88,33 @@ boot_pin_pool   dw 0                    ; offset 12: board-UMA pin (#73): pool p
 ;----------------------------------------------------------------------------
 ; xms_entry: far-jmp'd here by the low A20 trampoline (the client far-called
 ; the trampoline, so the client's return frame is on top). On the first call,
-; run the one-time engine init in the HMA (post-boot). Then marshal registers
-; into g_regs, switch to the engine's private stack (SS=DS=ES=CS=0xFFFF), call
-; the C dispatcher, restore the caller's DS/ES/SS:SP + result regs, retf.
+; run the one-time engine init (post-boot). Then marshal registers on a
+; per-nesting-depth disjoint stack slot, call the C dispatcher, restore the
+; caller's registers/FLAGS, and retf.
 ;----------------------------------------------------------------------------
 xms_entry:
-        cmp     byte [cs:g_inited], 0
-        jne     .ready
+        cmp     byte [cs:g_inited], 1
+        je      .ready
 
-        ; --- one-time init (first XMS call): preserve the client regs across it ---
-        ; PUSHA/POPA are 186+; the engine entry runs on every XMS call and must
-        ; not fault on a real 8088 (no #UD trap). Save the GP regs the 8086-safe
-        ; way -- the saved frame is bracketing-only, never read positionally. #69
+        ; --- one-time init (first XMS call): atomic 0 -> 2 -> 1 under CLI ---
         pushf
+        cli
+        cld
+        cmp     byte [cs:g_inited], 1
+        je      .init_race_ready
+        cmp     byte [cs:g_inited], 0
+        je      .init_go
+        ; g_inited == 2: IRQ/TSR re-entered XMS while one-time init is running
+        popf
+        xor     ax, ax
+        mov     bl, 80h                 ; XMS_ERR_NOT_IMPL / busy during init
+        retf
+.init_race_ready:
+        popf
+        jmp     .ready
+.init_go:
+        mov     byte [cs:g_inited], 2   ; lock out concurrent re-init before BSS zero
+        ; Save the GP regs the 8086-safe way (no PUSHA/POPA). #69
         push    ax
         push    cx
         push    dx
@@ -105,7 +124,7 @@ xms_entry:
         push    di
         push    ds
         push    es
-        ; zero the engine BSS [_edata, _end) (ES=CS=0xFFFF; not present in the blob)
+        ; zero the engine BSS [_edata, _end) (ES=CS; not present in the blob)
         mov     ax, cs
         mov     es, ax
         mov     di, _edata
@@ -114,15 +133,29 @@ xms_entry:
         xor     al, al
         cld
         rep     stosb
+        ; Reserve slot 0 for init so any IRQ re-entry cannot collide with slot 0.
+        mov     byte [cs:g_nest], 1
         ; init the managers on the engine private stack (small-model C needs SS=DS)
         mov     [cs:save_ss], ss
         mov     [cs:save_sp], sp
+        mov     bp, sp
+        mov     dx, [bp+18]             ; saved caller FLAGS pushed at .init_go
         mov     ax, cs
-        cli
         mov     ss, ax
         mov     sp, drv_stack_top
-        sti
         mov     ds, ax
+        mov     es, ax
+        test    dh, 02h                 ; re-enable IF only if caller had IF=1
+        jz      .init_nosti
+        sti
+.init_nosti:
+%if XMM_TIER >= 1
+        ; Pass the boot-time INT 15h AH=88h capture (minus any REMP384 teardown)
+        ; into ext_mem.c BEFORE xms_driver_init queries ext_mem_size_kb().
+        mov     ax, [boot_ext_kb]
+        mov     dx, [boot_ext_valid]
+        call    ext_mem_set_boot_kb_
+%endif
         xor     ax, ax                  ; xms_driver_init(0 /*hmamin*/, 32 /*nh*/)
         mov     dx, 32
         call    xms_driver_init_
@@ -130,7 +163,7 @@ xms_entry:
         ; --- seed the UMB pool from the claimable region the stub left in the boot
         ;     header (#74). boot_umb_seg/para (offset 4/6) form a valid
         ;     xms_umb_region_t {seg,size_para}; pass &boot_umb_seg, n=1. DS=CS here. ---
-        cmp     word [cs:boot_umb_para], 0
+        cmp     word [boot_umb_para], 0
         je      .noumb
         mov     ax, boot_umb_seg        ; &region (near; DS=engine seg)
         mov     dx, 1                   ; one region
@@ -160,7 +193,7 @@ xms_entry:
         pop     ax
         and     ax, 0F000h
         jz      .cpudone                ; forced to 0 -> 286 (not 386)
-        mov     byte [cs:g_is386], 1    ; bits writable -> 386+
+        mov     byte [g_is386], 1       ; bits writable -> 386+
 .cpudone:
         push    cx
         popf                            ; restore original FLAGS
@@ -168,34 +201,29 @@ xms_entry:
 
 %ifdef XMM_CACHE
         ; --- RAM-board caching (tier 1/2): if the stub placed a caching blob
-        ;     (boot_cache_seg != 0), drive its lazy SEED now that g_xfer is up.
-        ;     cache_drive_seed wires the borrowed-mover seam + search window into
-        ;     the blob, far-calls SEED to size the board's slow extent, and
-        ;     splices it into the EMB free list. With no board the call is skipped
-        ;     -- the board-less machine carries only this hook, not the module.
-        ;     Still on the engine private stack; DS=CS=engine. ---
-        mov     ax, [cs:boot_cache_seg]
+        ;     (boot_cache_seg != 0), drive its lazy SEED now that g_xfer is up. ---
+        mov     ax, [boot_cache_seg]
         test    ax, ax
         jz      .nocache
         ; build the seam far ptrs to the thunks at runtime (seg = engine CS) --
         ; a compile-time far code pointer is an invalid reloc in the base-0 blob.
-        mov     word [cs:_cseam_peek_fp],   cache_peek_thunk_
-        mov     [cs:_cseam_peek_fp+2],      cs
-        mov     word [cs:_cseam_poke_fp],   cache_poke_thunk_
-        mov     [cs:_cseam_poke_fp+2],      cs
-        mov     word [cs:_cseam_copy_fp],   cache_copy_thunk_
-        mov     [cs:_cseam_copy_fp+2],      cs
-        mov     dx, [cs:boot_cache_off]
-        mov     bx, [cs:boot_pin_pool]  ; #73: pinned-pool page count (0 = no pin)
+        mov     word [_cseam_peek_fp],   cache_peek_thunk_
+        mov     [_cseam_peek_fp+2],      cs
+        mov     word [_cseam_poke_fp],   cache_poke_thunk_
+        mov     [_cseam_poke_fp+2],      cs
+        mov     word [_cseam_copy_fp],   cache_copy_thunk_
+        mov     [_cseam_copy_fp+2],      cs
+        mov     dx, [boot_cache_off]
+        mov     bx, [boot_pin_pool]     ; #73: pinned-pool page count (0 = no pin)
         call    cache_drive_seed_       ; cache_drive_seed(seg /*AX*/, off /*DX*/, pin /*BX*/)
 .nocache:
 %endif
 
         cli
-        mov     ss, [cs:save_ss]
-        mov     sp, [cs:save_sp]
-        sti
-        mov     byte [cs:g_inited], 1
+        mov     byte [g_nest], 0        ; DS == CS (never CS: write after LOADALL!)
+        mov     byte [g_inited], 1
+        mov     ss, [save_ss]
+        mov     sp, [save_sp]
         pop     es
         pop     ds
         pop     di
@@ -205,7 +233,7 @@ xms_entry:
         pop     dx
         pop     cx
         pop     ax
-        popf
+        popf                            ; restores caller IF/DF/FLAGS
 
 .ready:
 %if XMM_TIER >= 2
@@ -223,30 +251,28 @@ xms_entry:
         je      .d32
 %endif
 .d16:
-        ; Reentrant stack-based register marshalling (8086-safe): caller stack
-        ; holds [BP][BX][AX][FLAGS]; xms_regs_t + caller SS:SP live on drv_stack,
-        ; so an IRQ/TSR re-entering XMS never clobbers a foreground call's frame.
-        pushf                           ; [bp+6] caller FLAGS (preserves IF)
+        ; Reentrant stack-based register marshalling (8086-safe): each nesting
+        ; depth 0..3 claims its own disjoint 384-byte stack slot (slot_sp[depth]),
+        ; so nested IRQs/TSRs work identically whether SS == CS or SS != CS
+        ; (e.g. default MS-DOS STACKS=9,128).
+        pushf                           ; [bp+6] caller FLAGS (preserves IF & DF)
         cli
+        cld                             ; Watcom C ABI requires DF=0
         push    ax                      ; [bp+4] caller AX
         push    bx                      ; [bp+2] caller BX
         push    bp                      ; [bp+0] caller BP
         mov     bp, sp
         mov     ax, ss                  ; AX = caller SS
-        mov     bx, cs
-        cmp     ax, bx                  ; already on drv_stack (re-entered)?
-        je      .d16_onstk
-        mov     ss, bx
-        cmp     byte [cs:g_nest], 0
-        jne     .d16_alt
-        mov     sp, drv_stack_top
-        jmp     .d16_sw
-.d16_alt:
-        mov     sp, drv_stack + 512     ; nested entry while SS was on a blob stack
-        jmp     .d16_sw
-.d16_onstk:
-.d16_sw:
+        xor     bx, bx
+        mov     bl, [cs:g_nest]
+        cmp     bl, 4
+        jae     .d16_busy
         inc     byte [cs:g_nest]
+        shl     bx, 1
+        mov     bx, [cs:slot_sp+bx]     ; disjoint 384-byte stack slot top
+        push    cs
+        pop     ss
+        mov     sp, bx
         push    ax                      ; [frame+18] caller SS
         push    bp                      ; [frame+16] caller SP
         push    es                      ; [frame+14] xms_regs_t.es
@@ -271,7 +297,7 @@ xms_entry:
         call    xms_dispatch_
 
         cli
-        dec     byte [cs:g_nest]
+        dec     byte [g_nest]           ; DS == CS (avoids CS: write after 286 LOADALL)
         mov     bp, sp
         mov     es, [bp+18]             ; caller SS
         mov     di, [bp+16]             ; caller SP -> [orig_BP][BX][AX][FLAGS]
@@ -293,46 +319,53 @@ xms_entry:
         pop     bp                      ; orig BP
         pop     bx                      ; result BX
         pop     ax                      ; result AX
-        popf                            ; restore caller FLAGS (incl. IF)
+        popf                            ; restore caller FLAGS (incl. IF & DF)
+        retf
+.d16_busy:
+        pop     bp
+        pop     bx
+        pop     ax
+        xor     ax, ax
+        mov     bl, 80h
+        popf
         retf
 
 %if XMM_TIER >= 2
 ;----------------------------------------------------------------------------
 ; 32-bit super-function path (#70, 386+ only): reentrant stack-based marshal
-; of EAX/EBX/ECX/EDX into xms_regs32_t on drv_stack.
+; of EAX/EBX/ECX/EDX into xms_regs32_t on a disjoint drv_stack slot.
+; Caller DI (EDI[15:0]) is preserved on the caller stack across the epilogue!
 ;----------------------------------------------------------------------------
 .d32:
-        pushf                           ; [bp+10] caller FLAGS
+        pushf                           ; [bp+12] caller FLAGS
         cli
-        push    eax                     ; [bp+6]  caller EAX
-        push    ebx                     ; [bp+2]  caller EBX
+        cld                             ; Watcom C ABI requires DF=0
+        push    eax                     ; [bp+8]  caller EAX
+        push    ebx                     ; [bp+4]  caller EBX
+        push    di                      ; [bp+2]  caller DI (preserved!)
         push    bp                      ; [bp+0]  caller BP
         mov     bp, sp
         mov     ax, ss
-        mov     bx, cs
-        cmp     ax, bx
-        je      .d32_onstk
-        mov     ss, bx
-        cmp     byte [cs:g_nest], 0
-        jne     .d32_alt
-        mov     sp, drv_stack_top
-        jmp     .d32_sw
-.d32_alt:
-        mov     sp, drv_stack + 512
-        jmp     .d32_sw
-.d32_onstk:
-.d32_sw:
+        xor     bx, bx
+        mov     bl, [cs:g_nest]
+        cmp     bl, 4
+        jae     .d32_busy
         inc     byte [cs:g_nest]
+        shl     bx, 1
+        mov     bx, [cs:slot_sp+bx]
+        push    cs
+        pop     ss
+        mov     sp, bx
         push    ax                      ; [frame+22] caller SS
         push    bp                      ; [frame+20] caller SP
         push    es                      ; [frame+18] caller ES
         push    ds                      ; [frame+16] caller DS
-        mov     ds, ax                  ; DS:BP -> caller [BP][EBX][EAX][FLAGS]
+        mov     ds, ax                  ; DS:BP -> caller [BP][DI][EBX][EAX][FLAGS]
         push    edx                     ; [frame+12] xms_regs32_t.edx
         push    ecx                     ; [frame+8]  xms_regs32_t.ecx
-        push    dword [bp+2]            ; [frame+4]  xms_regs32_t.ebx
-        push    dword [bp+6]            ; [frame+0]  xms_regs32_t.eax
-        mov     dx, [bp+10]             ; caller FLAGS
+        push    dword [bp+4]            ; [frame+4]  xms_regs32_t.ebx
+        push    dword [bp+8]            ; [frame+0]  xms_regs32_t.eax
+        mov     dx, [bp+12]             ; caller FLAGS
         mov     bp, [bp+0]
         mov     ax, cs
         mov     ds, ax
@@ -345,14 +378,14 @@ xms_entry:
         call    xms_dispatch32_
 
         cli
-        dec     byte [cs:g_nest]
+        dec     byte [g_nest]           ; DS == CS
         mov     bp, sp
         mov     es, [bp+22]             ; caller SS
-        mov     di, [bp+20]             ; caller SP -> [orig_BP][EBX][EAX][FLAGS]
+        mov     di, [bp+20]             ; caller SP -> [orig_BP][orig_DI][EBX][EAX][FLAGS]
         mov     eax, [bp+0]             ; result EAX
-        mov     [es:di+6], eax
+        mov     [es:di+8], eax
         mov     eax, [bp+4]             ; result EBX
-        mov     [es:di+2], eax
+        mov     [es:di+4], eax
         mov     ecx, [bp+8]             ; result ECX
         mov     edx, [bp+12]            ; result EDX
         mov     ds, [bp+16]             ; caller DS
@@ -362,88 +395,191 @@ xms_entry:
         mov     sp, di
         mov     es, bx
         pop     bp
+        pop     di                      ; restore caller DI!
         pop     ebx
         pop     eax
+        popf
+        retf
+.d32_busy:
+        pop     bp
+        pop     di
+        pop     ebx
+        pop     eax
+        xor     eax, eax
+        mov     bl, 80h
         popf
         retf
 %endif
 
 %ifdef XMM_CACHE
 ;----------------------------------------------------------------------------
-; cache_peek_thunk / cache_poke_thunk: far entries the caching blob calls back
-; through cfg->peek/poke during its SEED. The blob enters with SS=DS=blob; the
-; word bounce (cache_peek_c/poke_c -> g_xfer) is engine C and assumes the
-; small-model SS=DS=CS=engine invariant, so switch to a private engine scratch
-; stack + DS=CS here, then restore the blob's SS:SP:DS and retf. The arg regs
-; (phys in DX:AX, poke val in BX) are untouched by the switch. INIT-time only.
+; cache_peek_thunk / cache_poke_thunk / cache_copy_thunk: reentrant far entries
+; the caching blob calls back through cfg->peek/poke/copy. Each entry claims the
+; next disjoint drv_stack slot via g_nest and saves the blob's SS:SP:DS:ES on
+; that slot (no static globals, no hardcoded +768 collision with nested IRQs),
+; clears DF for Watcom C, and preserves caller FLAGS (IF/DF).
 ;----------------------------------------------------------------------------
-cache_peek_thunk_:                      ; far unsigned int(unsigned long phys)
-        mov     [cs:cseam_ss], ss
-        mov     [cs:cseam_sp], sp
-        mov     [cs:cseam_ds], ds
+cache_peek_thunk_:                      ; far unsigned int(unsigned long phys) (DX:AX -> AX)
+        pushf
         cli
+        cld
+        push    bp
+        push    si
+        mov     bp, sp                  ; caller SS:BP -> [SI][BP][FLAGS]
+        mov     si, ss                  ; SI = caller SS
+        xor     cx, cx
+        mov     cl, [cs:g_nest]
+        cmp     cl, 4
+        jae     .pk_busy
+        inc     byte [cs:g_nest]
+        push    bx
+        mov     bx, cx
+        shl     bx, 1
+        mov     cx, [cs:slot_sp+bx]     ; CX = disjoint slot top
+        pop     bx
         push    cs
         pop     ss
-        mov     sp, drv_stack+768       ; reuse the idle drv_stack: thunk takes the
-                                        ; bottom 768, leaving the top 256 for the
-                                        ; suspended cache_drive_seed frame (~60 B)
+        mov     sp, cx
+        push    si                      ; caller SS
+        push    bp                      ; caller SP
+        push    ds
+        push    es
+        mov     ds, si
+        mov     cl, [bp+5]              ; caller FLAGS high byte (bit 1 = IF)
         push    cs
         pop     ds
+        push    cs
+        pop     es
+        test    cl, 02h
+        jz      .pk_nosti
         sti
+.pk_nosti:
         call    cache_peek_c_           ; phys in DX:AX -> AX
         cli
-        mov     ss, [cs:cseam_ss]
-        mov     sp, [cs:cseam_sp]
-        mov     ds, [cs:cseam_ds]
-        sti
+        dec     byte [g_nest]
+        pop     es
+        pop     ds
+        pop     bp
+        pop     si
+        mov     ss, si
+        mov     sp, bp
+        pop     si
+        pop     bp
+        popf
+        retf
+.pk_busy:
+        pop     si
+        pop     bp
+        xor     ax, ax
+        popf
         retf
 
-cache_poke_thunk_:                      ; far void(unsigned long phys, unsigned int val)
-        mov     [cs:cseam_ss], ss
-        mov     [cs:cseam_sp], sp
-        mov     [cs:cseam_ds], ds
+cache_poke_thunk_:                      ; far void(unsigned long phys, unsigned int val) (DX:AX, BX)
+        pushf
         cli
+        cld
+        push    bp
+        push    si
+        mov     bp, sp                  ; caller SS:BP -> [SI][BP][FLAGS]
+        mov     si, ss
+        xor     cx, cx
+        mov     cl, [cs:g_nest]
+        cmp     cl, 4
+        jae     .po_busy
+        inc     byte [cs:g_nest]
+        push    bx
+        mov     bx, cx
+        shl     bx, 1
+        mov     cx, [cs:slot_sp+bx]
+        pop     bx
         push    cs
         pop     ss
-        mov     sp, drv_stack+768       ; reuse the idle drv_stack: thunk takes the
-                                        ; bottom 768, leaving the top 256 for the
-                                        ; suspended cache_drive_seed frame (~60 B)
+        mov     sp, cx
+        push    si
+        push    bp
+        push    ds
+        push    es
+        mov     ds, si
+        mov     cl, [bp+5]
         push    cs
         pop     ds
+        push    cs
+        pop     es
+        test    cl, 02h
+        jz      .po_nosti
         sti
+.po_nosti:
         call    cache_poke_c_           ; phys in DX:AX, val in BX
         cli
-        mov     ss, [cs:cseam_ss]
-        mov     sp, [cs:cseam_sp]
-        mov     ds, [cs:cseam_ds]
-        sti
+        dec     byte [g_nest]
+        pop     es
+        pop     ds
+        pop     bp
+        pop     si
+        mov     ss, si
+        mov     sp, bp
+        pop     si
+        pop     bp
+        popf
+        retf
+.po_busy:
+        pop     si
+        pop     bp
+        popf
         retf
 
-;----------------------------------------------------------------------------
-; cache_copy_thunk: the bulk-copy seam the SEED-time latency probe calls (no
-; args -- the copy params ride the cfg struct). Unlike peek/poke this is
-; IF-PRESERVING: the probe times its g_xfer copies under interrupts-off (cli) to
-; keep the BIOS tick from jittering the PIT count, so the thunk must NOT force
-; sti. pushf is saved on the caller (blob) stack before the switch and popf'd
-; after restoring it, so the caller's IF (cli during timing) is preserved.
-;----------------------------------------------------------------------------
-cache_copy_thunk_:                      ; far void(void)
-        pushf                           ; save caller IF on the blob stack first
-        mov     [cs:cseam_ss], ss
-        mov     [cs:cseam_sp], sp       ; sp now points at the saved flags
-        mov     [cs:cseam_ds], ds
+cache_copy_thunk_:                      ; far void(void) (IF-preserving!)
+        pushf
         cli
+        cld
+        push    bp
+        push    si
+        mov     bp, sp                  ; caller SS:BP -> [SI][BP][FLAGS]
+        mov     si, ss
+        xor     cx, cx
+        mov     cl, [cs:g_nest]
+        cmp     cl, 4
+        jae     .cp_busy
+        inc     byte [cs:g_nest]
+        push    bx
+        mov     bx, cx
+        shl     bx, 1
+        mov     cx, [cs:slot_sp+bx]
+        pop     bx
         push    cs
         pop     ss
-        mov     sp, drv_stack+768
+        mov     sp, cx
+        push    si
+        push    bp
+        push    ds
+        push    es
+        mov     ds, si
+        mov     cl, [bp+5]
         push    cs
         pop     ds
+        push    cs
+        pop     es
+        test    cl, 02h
+        jz      .cp_nosti
+        sti
+.cp_nosti:
         call    cache_copy_c_           ; void: copies cfg->bench_* via g_xfer
-        cli                             ; the mover may have restored IF; force off for the switch
-        mov     ss, [cs:cseam_ss]
-        mov     sp, [cs:cseam_sp]
-        mov     ds, [cs:cseam_ds]
-        popf                            ; restore the caller's IF (cli during timing)
+        cli
+        dec     byte [g_nest]
+        pop     es
+        pop     ds
+        pop     bp
+        pop     si
+        mov     ss, si
+        mov     sp, bp
+        pop     si
+        pop     bp
+        popf
+        retf
+.cp_busy:
+        pop     si
+        pop     bp
+        popf
         retf
 %endif
 
@@ -451,27 +587,26 @@ cache_copy_thunk_:                      ; far void(void)
 ; Initialised DATA (copied with the blob; survives the BSS-zero)
 ;----------------------------------------------------------------------------
         segment _DATA
-g_inited        db 0                    ; 0 until the first XMS call inits the engine
+g_inited        db 0                    ; 0=uninit, 1=ready, 2=init in progress
 %if XMM_TIER >= 2
 g_is386         db 0                    ; 1 iff CPU is 386+ (gates the 32-bit super-fns, #70)
 %endif
+        align   2
+slot_sp         dw drv_stack + 1536, drv_stack + 1152, drv_stack + 768, drv_stack + 384
 
 ;----------------------------------------------------------------------------
 ; Engine BSS (0xC000-based; zeroed by the one-time init)
 ;----------------------------------------------------------------------------
         segment _BSS
         alignb 2
-g_nest:         resb 1                  ; active XMS dispatch nesting depth
+g_nest:         resb 1                  ; active XMS dispatch nesting depth (0..4)
                 resb 1
 save_ss:        resw 1                  ; one-time INIT stack save only
 save_sp:        resw 1
-drv_stack:      resb 1024
+drv_stack:      resb 1536               ; 4 disjoint 384-byte reentrant slots
 drv_stack_top:
 %ifdef XMM_CACHE
 _cseam_peek_fp: resd 1                  ; runtime far ptr to cache_peek_thunk (built in hook)
 _cseam_poke_fp: resd 1                  ; runtime far ptr to cache_poke_thunk
 _cseam_copy_fp: resd 1                  ; runtime far ptr to cache_copy_thunk
-cseam_ss:       resw 1                  ; blob SS:SP:DS saved across the mover thunks
-cseam_sp:       resw 1
-cseam_ds:       resw 1
 %endif

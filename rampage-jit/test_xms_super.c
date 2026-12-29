@@ -60,11 +60,11 @@ int main(void)
     printf("\n[88h Query Any Free Extended Memory]\n");
     r = call32(XMS_FN_QUERY_FREE_ANY, 0, 0);
     check("88h: BL == 0",                          BL32(r) == 0);
-    check("88h: EAX largest == 100000 KB",         r.eax == POOL);
-    check("88h: EDX total   == 100000 KB",         r.edx == POOL);
+    check("88h: EAX largest == POOL-64 (HMA reserved)", r.eax == POOL - 64UL);
+    check("88h: EDX total   == POOL-64 (HMA reserved)", r.edx == POOL - 64UL);
     check("88h: EAX exceeds 16-bit (true 32-bit)", r.eax > 0xFFFFUL);
-    check("88h: ECX highest addr == (1024+POOL)*1024",
-                                                   r.ecx == (1024UL + POOL) * 1024UL);
+    check("88h: ECX highest byte (inclusive) == (1024+POOL)*1024 - 1",
+                                                   r.ecx == (1024UL + POOL) * 1024UL - 1UL);
 
     printf("\n[89h Allocate Any -- 70,000 KB (>64 MB, impossible via 09h)]\n");
     r = call32(XMS_FN_ALLOC_ANY, 0, 70000UL);
@@ -87,7 +87,7 @@ int main(void)
 
     printf("\n[88h total free reflects the 80,000 KB allocation]\n");
     r = call32(XMS_FN_QUERY_FREE_ANY, 0, 0);
-    check("88h: total free == 20000 KB",           r.edx == (POOL - 80000UL));
+    check("88h: total free == POOL - 64 - 80000 KB", r.edx == (POOL - 64UL - 80000UL));
 
     printf("\n[error paths]\n");
     r = call32(XMS_FN_GET_INFO_ANY, 0, 999UL);

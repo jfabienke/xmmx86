@@ -27,35 +27,77 @@
 #include "dma.h"
 
 /*==========================================================================
- * SCAMP non-cacheable programmer
+ * Non-cacheable programmer (confirmed registers ONLY: C&T SCAT 0x1C boundary
+ * and Forex FRX36C300 0x15 boundary on 0x22/0x23, CLI-guarded on target).
+ *
+ * SAFETY: NEVER write VLSI SCAMP 0xEC/0xED register 0x0E! On SCAMP, 0x0E is
+ * ABAXS (A0000-BFFFF VGA shadow access) and writing to it blacks out VGA RAM.
  *========================================================================*/
 #if defined(__WATCOMC__)
 #include <conio.h>
 #pragma intrinsic(inp, outp)
-static unsigned char scamp_rd(unsigned char reg)              { outp(0xEC, reg); return (unsigned char) inp(0xED); }
-static void          scamp_wr(unsigned char reg, unsigned char v) { outp(0xEC, reg); outp(0xED, v); }
+static unsigned int nc_irq_save_cli(void);
+#pragma aux nc_irq_save_cli = "pushf" "pop ax" "cli" value [ax];
+static void nc_irq_restore(unsigned int f);
+#pragma aux nc_irq_restore = "push ax" "popf" parm [ax];
+
+static unsigned char cfg22_rd(unsigned char reg)
+{
+    unsigned int flags = nc_irq_save_cli();
+    unsigned char v;
+    outp(0x22, reg);
+    v = (unsigned char) inp(0x23);
+    nc_irq_restore(flags);
+    return v;
+}
+static void cfg22_wr(unsigned char reg, unsigned char v)
+{
+    unsigned int flags = nc_irq_save_cli();
+    outp(0x22, reg);
+    outp(0x23, v);
+    nc_irq_restore(flags);
+}
 #else
-/* host sim: a tiny 0xEC/0xED index/data register file (open bus reads 0xFF) */
+/* host sim: 0x22/0x23 index/data register file (open bus reads 0xFF) */
 static unsigned char g_ncsim[256];
 static int           g_ncsim_present;
-void          dma_nc_sim_reset(void)                  { int i; g_ncsim_present = 0; for (i = 0; i < 256; i++) g_ncsim[i] = 0; }
-void          dma_nc_sim_scamp(unsigned char sig)     { g_ncsim_present = 1; g_ncsim[0] = sig; }
-unsigned char dma_nc_sim_reg(unsigned char reg)       { return g_ncsim[reg]; }
-static unsigned char scamp_rd(unsigned char reg)              { return g_ncsim_present ? g_ncsim[reg] : 0xFF; }
-static void          scamp_wr(unsigned char reg, unsigned char v) { if (g_ncsim_present) g_ncsim[reg] = v; }
+void          dma_nc_sim_reset(void)                  { int i; g_ncsim_present = 0; for (i = 0; i < 256; i++) g_ncsim[i] = 0xFF; }
+void          dma_nc_sim_scamp(unsigned char sig)     { (void)sig; g_ncsim_present = 0; } /* SCAMP has no NC reg (0x0E is ABAXS!) */
+void          dma_nc_sim_scat(void)                   { dma_nc_sim_reset(); g_ncsim_present = 1; g_ncsim[0x40] = 0x01; g_ncsim[0x48] = 0xC0; g_ncsim[0x1C] = 0; }
+void          dma_nc_sim_forex(void)                  { dma_nc_sim_reset(); g_ncsim_present = 1; g_ncsim[0x09] = 0xC0; g_ncsim[0x15] = 0; }
+unsigned char dma_nc_sim_reg(unsigned char reg)       { return g_ncsim_present ? g_ncsim[reg] : 0xFF; }
+static unsigned char cfg22_rd(unsigned char reg)              { return g_ncsim_present ? g_ncsim[reg] : 0xFF; }
+static void          cfg22_wr(unsigned char reg, unsigned char v) { if (g_ncsim_present) g_ncsim[reg] = v; }
 #endif
 
 unsigned int dma_mark_noncacheable(unsigned long base_kb, unsigned long size_kb)
 {
-    unsigned char r0     = scamp_rd(0x00);
-    unsigned long base_u = base_kb >> 6;          /* 64 KB units */
-    unsigned long size_u = size_kb >> 6;
-    if (r0 == 0xFF || (r0 & 0xF8) != 0xD0) return 0;             /* not SCAMP (c12_probe) */
-    if ((base_kb & 63UL) || (size_kb & 63UL))  return 0;         /* must be 64 KB aligned */
-    if (base_u > 255UL || size_u == 0UL || size_u > 255UL) return 0;
-    scamp_wr(0x0D, (unsigned char) base_u);       /* base, 64 KB units (scamp_nc_write) */
-    scamp_wr(0x0E, (unsigned char) size_u);       /* size, 64 KB units */
-    return 1;                                     /* marked */
+    /* Round base_kb DOWN to 64 KB boundary so non-64KB-aligned top-of-RAM
+     * reserves are still covered cleanly by the boundary register. */
+    unsigned long base_u = base_kb >> 6;
+    unsigned char r40, r48, r09;
+
+    if (size_kb == 0UL || base_u == 0UL || base_u > 255UL) return 0;
+
+    /* C&T SCAT (82C235): reg 0x40 version (0x01..0x0F) + reg 0x48 != 0xFF ->
+     * boundary reg 0x1C (64 KB units; everything >= boundary is non-cacheable). */
+    r40 = cfg22_rd(0x40);
+    r48 = cfg22_rd(0x48);
+    if (r40 != 0xFF && r40 >= 0x01 && r40 <= 0x0F && r48 != 0xFF) {
+        cfg22_wr(0x1C, (unsigned char) base_u);
+        return 1;
+    }
+
+    /* Forex FRX36C300: reg 0x09 & 0xE0 == 0xC0 -> boundary reg 0x15 (1 MB units). */
+    r09 = cfg22_rd(0x09);
+    if (r09 != 0xFF && (r09 & 0xE0) == 0xC0) {
+        unsigned long mb = base_kb >> 10;
+        if (mb == 0UL || mb > 255UL) return 0;
+        cfg22_wr(0x15, (unsigned char) mb);
+        return 1;
+    }
+
+    return 0;
 }
 
 /*==========================================================================
@@ -70,16 +112,12 @@ int dma_readback_ok(const unsigned int *wrote, const unsigned int *got, int n)
     return 1;
 }
 
-/* Write/read-back three probe points (base, middle, last word) with two
- * complementary patterns + an address-derived word -- catches open bus (0xFFFF),
- * stuck bits, and small-aperture aliasing. Uses xmem (runtime-proven LOADALL on
- * 286 / unreal on 386). Caller gates 286 out (LOADALL ext reads hang on 86Box).
- * We do NOT restore: the reserve span has no live contents at reserve time.
- * Returns 1 = round-tripped (DRAM), 0 = mismatch (open-bus hole / aperture). */
+/* Non-destructive write/read-back of three probe points (base, middle, last
+ * word) -- saves and restores original contents so probing never clobbers RAM. */
 int dma_span_is_dram(unsigned long base_phys, unsigned long len)
 {
     unsigned long off[3];
-    unsigned int  pat[3], got[3];
+    unsigned int  orig[3], pat[3], got[3];
     int i;
     if (len < 6UL) return 1;                       /* too small to probe meaningfully */
     off[0] = 0UL;
@@ -88,7 +126,9 @@ int dma_span_is_dram(unsigned long base_phys, unsigned long len)
     pat[0] = 0x55AAu;
     pat[1] = 0xAA55u;
     pat[2] = (unsigned int) (((base_phys >> 4) & 0xFFFFUL) ^ 0x1234UL);
+    for (i = 0; i < 3; i++) orig[i] = (unsigned int) xmem_read16((uint32_t) (base_phys + off[i]));
     for (i = 0; i < 3; i++) xmem_write16((uint32_t) (base_phys + off[i]), (uint16_t) pat[i]);
-    for (i = 0; i < 3; i++) got[i] = (unsigned int) xmem_read16((uint32_t) (base_phys + off[i]));
+    for (i = 0; i < 3; i++) got[i]  = (unsigned int) xmem_read16((uint32_t) (base_phys + off[i]));
+    for (i = 0; i < 3; i++) xmem_write16((uint32_t) (base_phys + off[i]), (uint16_t) orig[i]);
     return dma_readback_ok(pat, got, 3);
 }

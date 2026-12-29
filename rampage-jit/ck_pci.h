@@ -21,6 +21,10 @@
  * config RMW). Defined in ck_pci.c; referenced by ck286.c under PCI_CHIP. */
 extern const chipset_ops_t ops_pci;
 
+/* Number of contiguous 16 KB regions sharing the hardware shadow-enable bit
+ * with `region` (1 = 16 KB, 2 = 32 KB, 4 = 64 KB, 12 = 192 KB Poulsbo). */
+int pci_region_granularity(int region, int *first_region);
+
 /* Low-level PCI BIOS transport (target: INT 1Ah; host: simulated). Exposed for
  * unit tests. bdf = (bus << 8) | (dev << 3) | func, matching PCI BIOS BX. */
 int           pci_present(void);

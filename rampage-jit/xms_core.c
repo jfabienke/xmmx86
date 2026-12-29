@@ -245,8 +245,11 @@ void xms_dispatch(xms_regs_t *r)
     case XMS_FN_REALLOC_UMB: {
         unsigned int seg = r->dx, newp = r->bx;             /* DX = seg, BX = new paras */
         ok = xms_umb_realloc(seg, newp, &err);
-        if (ok) { r->ax = 1; set_bl(r, 0); r->bx = seg; r->dx = newp; }
-        else    {
+        if (ok) {
+            /* XMS 3.0 Fn 12h: on success AX=1, BL=0, DX (segment) preserved! */
+            r->ax = 1;
+            set_bl(r, 0);
+        } else {
             r->ax = 0; set_bl(r, err);
             if (err == XMS_ERR_UMB_SMALLER) r->dx = xms_umb_max_size(seg);
         }
@@ -357,6 +360,7 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
 {
 #if XMM_TIER >= 1
     unsigned long kb = ext_mem_size_kb();
+    unsigned long emb_base = ext_mem_base_kb();
     gxfer_caps_t  caps;
     int           can_reach_ext;
     int           hma_exists;
@@ -365,73 +369,76 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
     can_reach_ext = (caps.flags & GXFER_F_OVER1MB) ? 1 : 0;
     xms_a20_init();
 
-    /* Honest 8088/8086 degenerate path (#69): the HMA and the entire EMB pool live
-     * above 1 MB, reachable only with A20 plus a >1 MB-capable mover. An 8086/8088
-     * has just 20 address lines and no A20 gate, so the CPU-dispatched mover reports
-     * no >1 MB reach (GXFER_F_OVER1MB clear). Advertise that truthfully -- claim no
-     * HMA and carve no EMB -- regardless of what the BIOS/CMOS extended-size byte
-     * says (a stale value, or a downgraded board, must not make us promise memory we
-     * cannot address). UMBs live below 1 MB and are provided separately, so this
-     * stays a real, UMB-only XMS manager on an 8086. */
     if (!can_reach_ext) kb = 0UL;
 
-    hma_exists = (can_reach_ext && kb >= 64UL) ? 1 : 0;   /* >=64 KB above 1 MB */
+    /* 286 24-bit bus ceiling: clamp extended memory to 15 MB (1..16 MB) so
+     * 24-bit LOADALL addresses never wrap modulo 16 MB into conventional RAM. */
+    if (caps.cpu == GXFER_CPU_286 && kb > 15360UL) kb = 15360UL;
+
+    /* Reserve the 64 KB HMA (1024..1088 KB, physical 0x100000..0x10FFFF) out of
+     * the EMB pool so neither fast_path_ensure() nor EMB handle 1 ever overlaps
+     * live DOS=HIGH! */
+    hma_exists = (can_reach_ext && kb >= 64UL) ? 1 : 0;
     xms_hma_init(hmamin_kb, hma_exists);
+    if (hma_exists) {
+        emb_base += 64UL;
+        kb       -= 64UL;
+    }
 
 #ifdef DMA_NIC
-    /* Reserve XDMABUF out-of-band from the TOP of the extended pool BEFORE
-     * publishing XMS free, so XMS clients never see it (the keystone of the
-     * DMA-NIC contract). A 286 addresses at most 16 MB, so the pool top is always
-     * <= the ISA ceiling; guard it anyway and only carve when the whole reserved
-     * span stays < 16 MB (a 386+ with >16 MB extended keeps its full XMS pool and
-     * gets no XDMABUF -- the LOADALL fast path is 286-only regardless). Only the
-     * remainder goes to the EMB pool. */
-    /* Layer 1 hole guard: on the raw-CMOS fallback our size can over-report past a
-     * 15-16 MB memory hole / ISA aperture. Clamp to a hole-honoring extent FIRST,
-     * so neither the XDMABUF carve at the top nor the XMS pool below it (kb flows
-     * into xms_emb_init) is ever placed in a non-DRAM hole. Usually a no-op --
-     * INT 15h/88h already stopped at the hole -- but it closes the CMOS path. */
-    kb = ext_hole_honoring_kb(kb);
+    /* Layer 1 hole guard: clamp total extended memory (HMA + EMB) to a
+     * hole-honoring extent before carving XDMABUF from the top. */
+    {
+        unsigned long total_kb = (hma_exists ? 64UL : 0UL) + kb;
+        unsigned long clamped  = ext_hole_honoring_kb(total_kb);
+        kb = (clamped > (hma_exists ? 64UL : 0UL))
+             ? (clamped - (hma_exists ? 64UL : 0UL)) : 0UL;
+    }
     if (kb > (unsigned long) DMA_NIC_RESERVE_KB) {
-        unsigned long top_phys = (ext_mem_base_kb() + kb) * 1024UL;
+        unsigned long top_phys = (emb_base + kb) * 1024UL;
         if (top_phys <= DMA_ISA_MAX_PHYS) {
             unsigned long size    = (unsigned long) DMA_NIC_RESERVE_KB * 1024UL;
             unsigned long base_ph = top_phys - size;
-            /* Layer 2 of the hole guard (386+ only -- 286 xmem is LOADALL, which
-             * hangs on 86Box; there we trust Layer 1's size clamp): write/read-back
-             * confirm the span is real DRAM, not an open-bus hole the size oracle
-             * missed. Proven-not-DRAM -> skip the carve (the NIC falls back to
-             * conventional/bounce buffers); the pool below stays Layer-1-clamped. */
-            if (caps.cpu < GXFER_CPU_386_PLUS || dma_span_is_dram(base_ph, size)) {
+            int dram_ok = 1;
+            /* Layer 2 hole guard (386+ only): enable A20 and prove g_fast on
+             * unclaimed emb_base before probing base_ph with dma_span_is_dram. */
+            if (caps.cpu >= GXFER_CPU_386_PLUS) {
+                unsigned char a20e = 0;
+                dram_ok = 0;
+                if (xms_a20_local_enable(&a20e)) {
+#if defined(__WATCOMC__)
+                    if (!g_fast_tested) {
+                        g_fast_tested = 1;
+                        g_xfer_self_test((uint32_t)(emb_base * 1024UL));
+                    }
+#else
+                    if (!g_xfer_fast())
+                        g_xfer_self_test((uint32_t)(emb_base * 1024UL));
+#endif
+                    if (g_xfer_fast()) {
+                        dram_ok = dma_span_is_dram(base_ph, size);
+                    }
+                    xms_a20_local_disable(&a20e);
+                }
+            }
+            if (dram_ok) {
                 dma_pool_init(base_ph, size);
-                /* Mark the reserve non-cacheable on a cached SCAMP so a bus-master
-                 * DMA buffer stays coherent (best-effort; 0/no-op elsewhere). The
-                 * general CHIP-blob NC path is gone by now -- init is lazy. */
-                dma_mark_noncacheable((ext_mem_base_kb() + kb) - DMA_NIC_RESERVE_KB,
+                dma_mark_noncacheable((emb_base + kb) - DMA_NIC_RESERVE_KB,
                                       (unsigned long) DMA_NIC_RESERVE_KB);
-                kb -= (unsigned long) DMA_NIC_RESERVE_KB;   /* EMB pool gets the rest */
+                kb -= (unsigned long) DMA_NIC_RESERVE_KB;
             }
         }
     }
 #endif
 
-    if (kb > 0UL) xms_emb_init(ext_mem_base_kb(), kb, num_handles);
-    else          xms_emb_init(1024UL, 0UL, num_handles);
-
-    /* The CPU-native fast mover is NOT proven here: running LOADALL during
-     * CONFIG.SYS device init hangs the kernel (the boot context is too fragile;
-     * it works fine post-boot). The self-test is deferred to the first XMS Move
-     * (fast_path_ensure), which runs in normal runtime context. */
+    if (kb > 0UL) xms_emb_init(emb_base, kb, num_handles);
+    else          xms_emb_init(emb_base, 0UL, num_handles);
 #else
-    /* tier 0 (8086): no extended-memory subsystem linked -- A20 + UMB only.
-     * No >1 MB reach, so no EMB pool, no HMA, no mover/self-test. */
     (void) hmamin_kb;
     (void) num_handles;
     xms_a20_init();
 #endif
 
-    /* UMBs start empty; the resident driver calls xms_umb_setup_from_uma()
-     * after a UMB-capable provider is registered (see xms_umb_uma.c). */
     xms_umb_init(0, 0);
 
     return 1;

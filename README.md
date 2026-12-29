@@ -8,8 +8,8 @@ Every hardware interface it speaks was **reverse-engineered from the original dr
 
 - **One binary, three eras.** The same `XMMX86.SYS` runs on an 8088 XT, a 286 AT, and a 386+; capabilities light up per CPU (the XMS/LOADALL paths need a 286, the EMS engine is 8086-clean).
 - **Driver-bypass by design.** EMS page maps are *JIT-emitted* as branchless real-mode `OUT` sequences — no `INT 67h` dispatcher, no resident vendor TSR.
-- **Tiny, provable resident.** The lean resident is **22,394 bytes, byte-for-byte reproducible** (`sha256` prefix `96d822105d626532`); every optional capability lands in a reclaimable INIT-time blob or an opt-in build, so the default footprint never moves.
-- **Validated, honestly.** 1,095 host assertions plus end-to-end runs on emulated period hardware — with a clear line drawn between what is emulator-proven and what is host-golden pending real silicon.
+- **Tiny, provable resident.** The lean resident is **24,298 bytes, byte-for-byte reproducible** (`sha256` prefix `8a95859fe7e9dd26`); every optional capability lands in a reclaimable INIT-time blob or an opt-in build, so the default footprint never moves.
+- **Validated, honestly.** 1,134 host assertions plus end-to-end runs on emulated period hardware — with a clear line drawn between what is emulator-proven and what is host-golden pending real silicon.
 
 > **XMMx86 vs. [fabiXMM](https://github.com/jfabienke/fabiXMM) — which one do I want?**
 > Use **XMMx86** for **8088 / 8086 / V20 / 286** machines (real-mode `LOADALL`, hardware ISA/chipset EMS 4.0) or on **386+** when you want XMS + shadow-RAM/PCI UMBs with **zero V86 mode**. For **386+ through Pentium and modern UEFI PCs** needing a 32-bit Ring-0 V86 monitor, zero-conventional-RAM drivers, VxD/WDM hosting, or Ring -1 `fabiVISOR`, see sister project **[fabiXMM](https://github.com/jfabienke/fabiXMM)**.
@@ -81,9 +81,9 @@ XMMx86 detects the CPU at INIT and installs the matching engine tier. There are 
 
 | CPU | Tier | Resident | What it adds |
 |---|---|---|---|
-| **8088 / 8086** | 0 | 3,061 B | LIM EMS 4.0 JIT engine; chipset- and board-backed UMBs. (No XMS — these machines have no extended memory.) |
-| **80286** | 1 | 8,162 B | **+ XMS 3.0**: HMA, A20 (reference-counted), extended-memory blocks (alloc/lock/move/realloc); the `INT 15h/87h` mover with a **286 LOADALL** fast path, moving in ≤ 64 KB passes. |
-| **386 / 486 / Pentium+** | 2 | 8,230 B | **+ 386 unreal-mode ("big real") mover** — flat 32-bit addressing moves extended memory in a **single pass**, with no LOADALL and no BIOS round-trip; **+ PCI host-bridge shadow UMBs** (24 chipset families / 284 chips, via `INT 1Ah` or `0xCF8`); 32-bit chipset I/O paths; and DMA-span DRAM verification. |
+| **8088 / 8086** | 0 | 3,305 B | LIM EMS 4.0 JIT engine; chipset- and board-backed UMBs. (No XMS — these machines have no extended memory.) |
+| **80286** | 1 | 8,912 B | **+ XMS 3.0**: HMA, A20 (reference-counted), extended-memory blocks (alloc/lock/move/realloc); the `INT 15h/87h` mover with a **286 LOADALL** fast path, moving in ≤ 64 KB passes. |
+| **386 / 486 / Pentium+** | 2 | 8,870 B | **+ 386 unreal-mode ("big real") mover** — flat 32-bit addressing moves extended memory in a **single pass**, with no LOADALL and no BIOS round-trip; **+ PCI host-bridge shadow UMBs** (24 chipset families / 284 chips, via `INT 1Ah` or `0xCF8`); 32-bit chipset I/O paths; and DMA-span DRAM verification. |
 
 **On 386+ specifically**, that means the fastest extended-memory path (unreal-mode flat moves), the widest UMB coverage (chipset shadow RAM **plus** PCI host bridges — so 486/Pentium boards with Intel PAM / VIA / SiS / ALi bridges get upper memory with no `EMM386` and no V86 mode), and the DMA-safe buffer verification. XMMx86 remains a **real-mode** driver: it never puts the *system* into V86 mode the way `EMM386`/`QEMM` do (unreal-mode setup dips into protected mode only long enough to load a flat descriptor, then returns to real mode). It therefore doesn't take over the machine, and leaves the CPU free for a DOS extender or other client.
 
@@ -136,13 +136,13 @@ The driver builds with **Open Watcom C** (16-bit real mode) and **NASM**; the ve
 ```sh
 cd rampage-jit
 
-# lean default resident (byte-identical: 22394 B / 96d822105d626532)
+# lean default resident (byte-identical: 24298 B / 8a95859fe7e9dd26)
 NOCHIP=1 ./build_loadhigh.sh
 
 # default build: adds the chipset shadow-UMB blob (INIT-only, 0 resident bytes)
 ./build_loadhigh.sh
 
-# host byte-verification (no DOS needed) — 1095 assertions
+# host byte-verification (no DOS needed) — 1134 assertions
 ./host_test.sh
 ```
 
@@ -156,7 +156,7 @@ Capabilities are composable build knobs; the **resident stays byte-identical** b
 | `CACHE=1` | slow-RAM-board caching (board-flavored tier engines) |
 | `DMANIC=1` | XDMABUF DMA-safe reservation (`RESVKB=` sizes it) |
 
-Resident footprint is tiered by CPU (`3061 / 8162 / 8230` engine bytes for 8088 / 286 / 386+); see [`docs/RESIDENT_FOOTPRINT.md`](rampage-jit/docs/RESIDENT_FOOTPRINT.md).
+Resident footprint is tiered by CPU (`3305 / 8912 / 8870` engine bytes for 8088 / 286 / 386+); see [`docs/RESIDENT_FOOTPRINT.md`](rampage-jit/docs/RESIDENT_FOOTPRINT.md).
 
 ---
 
@@ -164,7 +164,7 @@ Resident footprint is tiered by CPU (`3061 / 8162 / 8230` engine bytes for 8088 
 
 Two reproducible levels, with an honest line between them:
 
-- **Host byte-verification — 1,095 assertions.** Emitters and models build as portable C and assert every synthesized block matches its golden vector, plus the XMS engine, chipset/PCI UMB logic, DMA layer, and the 8-/16-bit board pairs.
+- **Host byte-verification — 1,134 assertions.** Emitters and models build as portable C and assert every synthesized block matches its golden vector, plus the XMS engine, chipset/PCI UMB logic, DMA layer, and the 8-/16-bit board pairs.
 - **End-to-end on 86Box.** Live bank-switch, shadow-UMB, and XMS round-trips on emulated period hardware.
   - **Emulator-proven:** the EMS board emitters (per-board profiles), the chipset shadow UMBs (NEAT, SCAT, SCAMP), and the PCI UMBs (Intel 430VX).
   - **Host-golden + real-iron-gated:** the DMA-coherency (NC) marking and autonomous-DMA paths — 86Box models neither the NC registers nor autonomous bus-master DMA, so these are in place and host-tested but await real hardware to prove.

@@ -188,6 +188,15 @@ int main(void)
         check("cross-page overlap dst>src preserved every byte", ok);
     }
 
+    /* LIM 4.0 0x94: conventional operand inside EMS page frame vs expanded -> 0x94 */
+    m = mk(64u, CONV, 0u, 0u, 0xE000u,  EXP, h, 0u, 0u);
+    check("conv inside EMS frame vs exp -> CONV_EMS_OVL(94h)",
+          ems_move(&m, 0) == EMS_ERR_CONV_EMS_OVL);
+
+    /* LIM 4.0 0xA2: conventional operand wrapping past 1 MB -> 0xA2 */
+    m = mk(64u, CONV, 0u, 0x0000u, 0xFFFFu,  CONV, 0u, 0u, 0x1000u);
+    check("conv wraps 1 MB -> WRAP_1MB(A2h)", ems_move(&m, 0) == EMS_ERR_WRAP_1MB);
+
     printf("\n--------------------------------------------\n");
     printf("EMS move/exchange tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

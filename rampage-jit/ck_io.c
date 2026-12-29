@@ -483,20 +483,42 @@ void bd_mem_write(unsigned int seg, unsigned int off, unsigned char val)
 
 #endif
 
+/*--- IRQ-safe helper on target (Watcom) ------------------------------------*/
+#if defined(__WATCOMC__)
+static unsigned int ck_irq_save_cli(void);
+#pragma aux ck_irq_save_cli = "pushf" "pop ax" "cli" value [ax];
+static void ck_irq_restore(unsigned int f);
+#pragma aux ck_irq_restore = "push ax" "popf" parm [ax];
+#endif
+
 /*--- legacy index/data port access (0x22/0x23) ---*/
 
 unsigned char legacy_read_reg(unsigned int index_port, unsigned int data_port,
                               unsigned char reg)
 {
+    unsigned char v;
+#if defined(__WATCOMC__)
+    unsigned int flags = ck_irq_save_cli();
+#endif
     io_write_byte(index_port, reg);
-    return io_read_byte(data_port);
+    v = io_read_byte(data_port);
+#if defined(__WATCOMC__)
+    ck_irq_restore(flags);
+#endif
+    return v;
 }
 
 void legacy_write_reg(unsigned int index_port, unsigned int data_port,
                       unsigned char reg, unsigned char val)
 {
+#if defined(__WATCOMC__)
+    unsigned int flags = ck_irq_save_cli();
+#endif
     io_write_byte(index_port, reg);
     io_write_byte(data_port, val);
+#if defined(__WATCOMC__)
+    ck_irq_restore(flags);
+#endif
 }
 
 unsigned char legacy_read_22_23(unsigned char reg)            { return legacy_read_reg(0x22, 0x23, reg); }
@@ -505,11 +527,17 @@ void          legacy_write_22_23(unsigned char reg, unsigned char val) { legacy_
 int legacy_port_valid(unsigned int index_port, unsigned int data_port)
 {
     unsigned char val1, val2;
+#if defined(__WATCOMC__)
+    unsigned int flags = ck_irq_save_cli();
+#endif
     /* Select benign index 0x00 and read data twice; floating/unmapped bus
        returns 0xFF or inconsistent reads. (Lifted from cache-kit.) */
     io_write_byte(index_port, 0x00);
     val1 = io_read_byte(data_port);
     val2 = io_read_byte(data_port);
+#if defined(__WATCOMC__)
+    ck_irq_restore(flags);
+#endif
     if (val1 != val2) return 0;
     if (val1 == 0xFF) return 0;
     return 1;
@@ -517,8 +545,7 @@ int legacy_port_valid(unsigned int index_port, unsigned int data_port)
 
 /*--- generic helpers ---*/
 
-/* 286 has no CPU cache instruction; CPU-level flush is a safe no-op.
- * (cache-kit routes this through a 486+ WBINVD; on a 286 that path no-ops.) */
+/* 286 has no CPU cache instruction; CPU-level flush is a safe no-op. */
 int generic_invd_flush(void) { return HAL_OK; }
 
 #define PORT_92        0x92
@@ -533,19 +560,24 @@ int generic_port92_a20_get(void)
 
 int generic_port92_a20_set(int enable)
 {
-    unsigned char val = io_read_byte(PORT_92);
+    unsigned char val;
+#if defined(__WATCOMC__)
+    unsigned int flags = ck_irq_save_cli();
+#endif
+    val = io_read_byte(PORT_92);
     val &= ~PORT_92_RESET;                 /* never set the reset bit! */
     if (enable) val |= PORT_92_A20;
     else        val &= ~PORT_92_A20;
     io_write_byte(PORT_92, val);
+#if defined(__WATCOMC__)
+    ck_irq_restore(flags);
+#endif
     return HAL_OK;
 }
 
 /*--- keyboard-controller (8042) A20: the universal AT method ---
- * Read-modify-write the 8042 output port (cmd 0xD0 = read, 0xD1 = write). Bit 1
- * is the A20 gate; bit 0 is the (active-low) CPU reset line, always written
- * high so toggling A20 never resets the machine. The status-poll loops are
- * iteration-bounded so an absent/wedged 8042 cannot hang the caller. */
+ * Guarded by CLI/POPF on target so INT 09h cannot race on 0x60/0x64 between
+ * 0xD0/read or 0xD1/write (which steals keystrokes or asserts #CPURESET!). */
 #define KBC_DATA     0x60
 #define KBC_STA      0x64
 #define KBC_CMD      0x64
@@ -562,16 +594,29 @@ static void kbc_wait_obf(void) { unsigned int g = 0; while (!(io_read_byte(KBC_S
 int generic_kbc_a20_get(void)
 {
     unsigned char v;
+#if defined(__WATCOMC__)
+    unsigned int flags = ck_irq_save_cli();
+#endif
     kbc_wait_ibf();
     io_write_byte(KBC_CMD, KBC_RD_OUT);
     kbc_wait_obf();
     v = io_read_byte(KBC_DATA);
+#if defined(__WATCOMC__)
+    ck_irq_restore(flags);
+#endif
     return (v & KBC_OUT_A20) ? 1 : 0;
 }
 
 int generic_kbc_a20_set(int enable)
 {
     unsigned char v;
+#if defined(__WATCOMC__)
+    unsigned int flags = ck_irq_save_cli();
+    unsigned int drain = 64u;
+    /* Drain any pending scancode before issuing 0xD0 so we read the output port. */
+    while ((io_read_byte(KBC_STA) & KBC_OBF) && drain--)
+        (void)io_read_byte(KBC_DATA);
+#endif
     kbc_wait_ibf();
     io_write_byte(KBC_CMD, KBC_RD_OUT);
     kbc_wait_obf();
@@ -584,6 +629,9 @@ int generic_kbc_a20_set(int enable)
     kbc_wait_ibf();
     io_write_byte(KBC_DATA, v);
     kbc_wait_ibf();
+#if defined(__WATCOMC__)
+    ck_irq_restore(flags);
+#endif
     return HAL_OK;
 }
 

@@ -16,6 +16,10 @@
 #include "xms.h"
 #include "ext_mem.h"
 #include "ck_hal.h"
+#ifdef DMA_NIC
+#include "gxfer.h"
+#include "dma.h"
+#endif
 
 static int g_pass = 0;
 static int g_fail = 0;
@@ -81,8 +85,10 @@ int main(void)
 
     printf("\n[EMB via dispatcher]\n");
     r = call(XMS_FN_QUERY_FREE, 0, 0);
-    check("query free: largest 4096 KB",    r.ax == 4096u);
-    check("query free: total 4096 KB",      r.dx == 4096u);
+    /* 64 KB HMA (1024..1088 KB) is reserved from the 4096 KB extended pool -> 4032 KB free
+     * (under -DDMA_NIC on host, 5 MB top is outside 1.5 MB model -> open bus -> Layer-2 guard skips carve!) */
+    check("query free: largest 4032 KB (HMA reserved)", r.ax == 4032u);
+    check("query free: total 4032 KB (HMA reserved)",   r.dx == 4032u);
 
     r = call(XMS_FN_ALLOC, 0, 64u);         /* allocate 64 KB */
     check("alloc 64 KB -> AX=1",            r.ax == 1 && BL(r) == 0);
@@ -91,7 +97,7 @@ int main(void)
 
     r = call(XMS_FN_LOCK, 0, h1);
     check("lock -> AX=1",                   r.ax == 1);
-    check("  DX:BX linear == 0x00100000",   r.dx == 0x0010u && r.bx == 0x0000u);
+    check("  DX:BX linear == 0x00110000 (above HMA)", r.dx == 0x0011u && r.bx == 0x0000u);
 
     r = call(XMS_FN_GET_INFO, 0, h1);
     check("info -> AX=1",                   r.ax == 1);
@@ -133,6 +139,10 @@ int main(void)
     check("request UMB -> AX=1",            r.ax == 1 && BL(r) == 0);
     check("  segment in BX == 0xD000",      r.bx == 0xD000u);
     check("  granted paras in DX == 0x100", r.dx == 0x0100u);
+    /* Realloc UMB success preserves DX (seg) and returns BL == 0 */
+    r = call(XMS_FN_REALLOC_UMB, 0x0200u, 0xD000u);
+    check("realloc UMB grow -> AX=1, BL=0, DX=0xD000 preserved",
+          r.ax == 1 && BL(r) == 0 && r.dx == 0xD000u);
     /* Realloc UMB past available -> 0xB0 with DX == max in-place size (0x0400) */
     r = call(XMS_FN_REALLOC_UMB, 0x0800u, 0xD000u);
     check("oversize realloc UMB -> 0xB0 + max DX",
@@ -148,6 +158,17 @@ int main(void)
     printf("\n[unimplemented function]\n");
     r = call(XMS_FN_QUERY_FREE_ANY, 0, 0);            /* 3.0 super-fn, not wired */
     check("super-fn 88h -> 0x80",           r.ax == 0 && BL(r) == XMS_ERR_NOT_IMPL);
+
+#ifdef DMA_NIC
+    printf("\n[DMA_NIC Layer-2 DRAM reserve inside 1.5 MB model]\n");
+    cksim_reset();
+    ext_sim_set_kb(384UL);                  /* 1024..1408 KB: wholly inside host model DRAM */
+    gxfer_test_force_cpu(GXFER_CPU_386_PLUS);
+    xms_driver_init(0u, 8u);
+    r = call(XMS_FN_QUERY_FREE, 0, 0);
+    check("DMA_NIC: 384 - 64 HMA - 128 XDMABUF == 192 KB XMS free", r.ax == 192u && r.dx == 192u);
+    check("DMA_NIC: XDMABUF pool reserved (128 KB)", dma_pool_free() == 128UL * 1024UL);
+#endif
 
     printf("\n--------------------------------------------\n");
     printf("XMS dispatcher host tests: %d passed, %d failed\n", g_pass, g_fail);

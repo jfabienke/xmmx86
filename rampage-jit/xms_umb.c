@@ -16,7 +16,9 @@ typedef struct {
     unsigned int size_para;
 } umb_ext_t;
 
-static umb_ext_t g_ufree[UMB_MAX + 2];
+#define UMB_FREE_MAX (UMB_MAX * 2 + 2)
+
+static umb_ext_t g_ufree[UMB_FREE_MAX];
 static int       g_ufreen = 0;
 static umb_ext_t g_ualloc[UMB_MAX + 2];
 static int       g_uallocn = 0;
@@ -26,27 +28,33 @@ static void ufree_insert(unsigned int seg, unsigned int size)
 {
     int i, pos;
     if (size == 0) return;
-    if (g_ufreen >= UMB_MAX + 1) return;        /* guard (bounded by design) */
 
     pos = g_ufreen;
     for (i = 0; i < g_ufreen; i++) if (g_ufree[i].seg > seg) { pos = i; break; }
+
+    /* Merge directly into adjacent extent before requiring a new slot! */
+    if (pos > 0 &&
+        (unsigned int)(g_ufree[pos - 1].seg + g_ufree[pos - 1].size_para) == seg) {
+        g_ufree[pos - 1].size_para += size;
+        if (pos < g_ufreen &&
+            (unsigned int)(g_ufree[pos - 1].seg + g_ufree[pos - 1].size_para) == g_ufree[pos].seg) {
+            g_ufree[pos - 1].size_para += g_ufree[pos].size_para;
+            for (i = pos; i < g_ufreen - 1; i++) g_ufree[i] = g_ufree[i + 1];
+            g_ufreen--;
+        }
+        return;
+    }
+    if (pos < g_ufreen && (unsigned int)(seg + size) == g_ufree[pos].seg) {
+        g_ufree[pos].seg = seg;
+        g_ufree[pos].size_para += size;
+        return;
+    }
+
+    if (g_ufreen >= UMB_FREE_MAX) return;
     for (i = g_ufreen; i > pos; i--) g_ufree[i] = g_ufree[i - 1];
     g_ufree[pos].seg = seg;
     g_ufree[pos].size_para = size;
     g_ufreen++;
-
-    if (pos + 1 < g_ufreen &&
-        (unsigned int)(g_ufree[pos].seg + g_ufree[pos].size_para) == g_ufree[pos + 1].seg) {
-        g_ufree[pos].size_para += g_ufree[pos + 1].size_para;
-        for (i = pos + 1; i < g_ufreen - 1; i++) g_ufree[i] = g_ufree[i + 1];
-        g_ufreen--;
-    }
-    if (pos > 0 &&
-        (unsigned int)(g_ufree[pos - 1].seg + g_ufree[pos - 1].size_para) == g_ufree[pos].seg) {
-        g_ufree[pos - 1].size_para += g_ufree[pos].size_para;
-        for (i = pos; i < g_ufreen - 1; i++) g_ufree[i] = g_ufree[i + 1];
-        g_ufreen--;
-    }
 }
 
 unsigned int xms_umb_largest(void)
@@ -142,13 +150,13 @@ int xms_umb_realloc(unsigned int seg, unsigned int new_para, unsigned char *err)
             unsigned int cur = g_ualloc[i].size_para;
             if (new_para == cur) { if (err) *err = 0; return 1; }
 
+            if (new_para == 0) {                      /* cannot resize a UMB to 0 paras (use Release 11h) */
+                if (err) *err = XMS_ERR_UMB_SMALLER;
+                return 0;
+            }
             if (new_para < cur) {                     /* shrink: return the tail */
                 ufree_insert((unsigned int)(seg + new_para), (unsigned int)(cur - new_para));
                 g_ualloc[i].size_para = new_para;
-                if (new_para == 0) {
-                    for (; i < g_uallocn - 1; i++) g_ualloc[i] = g_ualloc[i + 1];
-                    g_uallocn--;
-                }
                 if (err) *err = 0;
                 return 1;
             } else {                                  /* grow into adjacent free extent */

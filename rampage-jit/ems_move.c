@@ -59,7 +59,7 @@ static int regions_overlap(const ems_move_t *m, int *dst_above_src)
     return 1;
 }
 
-/*--- validate one operand against its handle's allocation -------------------*/
+/*--- validate one operand against its handle/1MB ceiling -------------------*/
 static unsigned char validate_side(unsigned char type, unsigned int handle,
                                    unsigned int off, unsigned int page,
                                    unsigned long length)
@@ -67,12 +67,22 @@ static unsigned char validate_side(unsigned char type, unsigned int handle,
     unsigned int  count;
     unsigned long endpage;
 
-    if (type == EMS_MEM_CONVENTIONAL) return EMS_OK;   /* seg:off, unconstrained */
+    if (type == EMS_MEM_CONVENTIONAL) {
+        unsigned long base = (unsigned long)page * 16UL + (unsigned long)off;
+        /* LIM 4.0: conventional operand must not wrap past 1 MB (0xA2). */
+        if (base >= 0x100000UL || length > 0x100000UL - base)
+            return EMS_ERR_WRAP_1MB;
+        return EMS_OK;
+    }
 
     if (ems_handle_pages(handle, &count) != EMS_OK) return EMS_ERR_INVALID_HANDLE;
     if (off >= EMS_PAGE_SIZE)                        return EMS_ERR_OFFSET_RANGE;
+    if (length == 0UL) {
+        if (page >= count)                           return EMS_ERR_LOG_RANGE;
+        return EMS_OK;
+    }
     if (page >= count)                               return EMS_ERR_LEN_EXCEEDS;
-    endpage = (unsigned long)page + (off + length - 1) / EMS_PAGE_SIZE;
+    endpage = (unsigned long)page + (off + length - 1UL) / EMS_PAGE_SIZE;
     if (endpage >= count)                            return EMS_ERR_LEN_EXCEEDS;
     return EMS_OK;
 }
@@ -183,13 +193,33 @@ unsigned char ems_move(const ems_move_t *m, int exchange)
 
     if (m->src_type > EMS_MEM_EXPANDED || m->dst_type > EMS_MEM_EXPANDED)
         return EMS_ERR_MEM_TYPE;
-    if (m->length == 0)            return EMS_OK;
     if (m->length > 0x100000UL)    return EMS_ERR_LEN_TOO_LONG;
 
+    /* Validate both sides BEFORE length == 0 early exit (LIM 4.0 conformance). */
     st = validate_side(m->src_type, m->src_handle, m->src_offset, m->src_page_seg, m->length);
     if (st != EMS_OK) return st;
     st = validate_side(m->dst_type, m->dst_handle, m->dst_offset, m->dst_page_seg, m->length);
     if (st != EMS_OK) return st;
+    if (m->length == 0UL)          return EMS_OK;
+
+    /* Expanded operands require a valid non-zero EMS page frame! */
+    if ((m->src_type == EMS_MEM_EXPANDED || m->dst_type == EMS_MEM_EXPANDED) &&
+        ems_frame_segment() == 0u) {
+        return EMS_ERR_HARDWARE;
+    }
+
+    /* LIM 4.0 0x94: if one side is conventional and overlaps the EMS page frame
+     * while the other is expanded, borrowing window 0/1 would bank-switch out
+     * the conventional operand -> reject with EMS_ERR_CONV_EMS_OVL. */
+    if (m->src_type != m->dst_type) {
+        unsigned long frame_lin = (unsigned long)ems_frame_segment() * 16UL;
+        unsigned long frame_end = frame_lin + (unsigned long)EMS_PHYS_PAGES * EMS_PAGE_SIZE;
+        unsigned long cbase = (m->src_type == EMS_MEM_CONVENTIONAL)
+            ? side_linear_base(EMS_MEM_CONVENTIONAL, m->src_page_seg, m->src_offset)
+            : side_linear_base(EMS_MEM_CONVENTIONAL, m->dst_page_seg, m->dst_offset);
+        if (cbase < frame_end && cbase + m->length > frame_lin)
+            return EMS_ERR_CONV_EMS_OVL;
+    }
 
     overlap = regions_overlap(m, &reverse);
     if (overlap && exchange) return EMS_ERR_EXCH_OVERLAP;   /* 97h */

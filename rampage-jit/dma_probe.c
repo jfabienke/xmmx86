@@ -99,19 +99,24 @@ static int dma_peek(unsigned long phys, unsigned char v)
     return 1;
 }
 
+static unsigned int dp_irq_save_cli(void);
+#pragma aux dp_irq_save_cli = "pushf" "pop ax" "cli" value [ax];
+static void dp_irq_restore(unsigned int f);
+#pragma aux dp_irq_restore = "push ax" "popf" parm [ax];
+
 static int dma_xfer(unsigned long src, unsigned long dst)
 {
     unsigned int  n = DMA_N - 1;
     unsigned char st;
-    unsigned int  guard;
+    unsigned int  guard, flags;
 
-    _disable();
+    flags = dp_irq_save_cli();
     outp(DMA_MASK, 0x04);              /* mask ch0 */
     outp(DMA_MASK, 0x05);              /* mask ch1 */
     outp(DMA_FF, 0x00);                /* clear flip-flop */
     outp(DMA_MODE, 0x88);              /* ch0: block, read  (source)     */
     outp(DMA_MODE, 0x85);              /* ch1: block, write (destination) */
-    outp(DMA_STAT, 0x01);             /* command: enable memory-to-memory */
+    outp(DMA_STAT, 0x01);              /* command: enable memory-to-memory */
     outp(DMA_FF, 0x00);
     outp(DMA_CH0_ADDR, (unsigned char)(src & 0xFF));       /* source addr */
     outp(DMA_CH0_ADDR, (unsigned char)((src >> 8) & 0xFF));
@@ -119,22 +124,25 @@ static int dma_xfer(unsigned long src, unsigned long dst)
     outp(DMA_CH1_ADDR, (unsigned char)(dst & 0xFF));       /* dest addr   */
     outp(DMA_CH1_ADDR, (unsigned char)((dst >> 8) & 0xFF));
     outp(DMA_CH1_PAGE, (unsigned char)((dst >> 16) & 0xFF));
-    outp(DMA_CH0_CNT, (unsigned char)(n & 0xFF));           /* count = N-1 */
+    outp(DMA_CH0_CNT, (unsigned char)(n & 0xFF));          /* ch0 count = N-1 */
     outp(DMA_CH0_CNT, (unsigned char)((n >> 8) & 0xFF));
-    outp(DMA_MASK, 0x00);              /* unmask ch0 -> transfer may run */
+    outp(DMA_CH1_CNT, (unsigned char)(n & 0xFF));          /* ch1 count = N-1 (required!) */
+    outp(DMA_CH1_CNT, (unsigned char)((n >> 8) & 0xFF));
+    outp(DMA_MASK, 0x00);              /* unmask ch0 */
+    outp(DMA_MASK, 0x01);              /* unmask ch1 (required for mem-to-mem TC!) */
     outp(DMA_REQ, 0x04);               /* software request ch0 */
-    _enable();
+    dp_irq_restore(flags);
 
     for (guard = 0; guard < 0xF000u; guard++) {   /* bounded wait for TC */
         st = (unsigned char)inp(DMA_STAT);
-        if (st & 0x01) break;          /* ch0 terminal count */
+        if (st & 0x03) break;          /* ch0 or ch1 terminal count */
     }
 
-    _disable();
+    flags = dp_irq_save_cli();
     outp(DMA_MASK, 0x04);              /* re-mask ch0 */
     outp(DMA_MASK, 0x05);              /* re-mask ch1 */
-    outp(DMA_STAT, 0x00);             /* command: disable mem-to-mem (idle) */
-    _enable();
+    outp(DMA_STAT, 0x00);              /* command: disable mem-to-mem (idle) */
+    dp_irq_restore(flags);
 
     return (guard < 0xF000u) ? 1 : 0;
 }

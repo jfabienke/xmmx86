@@ -61,37 +61,57 @@ void uma_scan(uma_map_t *m, const unsigned int *excludes, int n_excludes)
         else                    m->cls[i] = UMA_UNKNOWN;     /* C0000-EFFFF */
     }
 
-    /* 2. option-ROM scan across C0000-EFFFF on 2 KB (0x80-para) boundaries */
+    /* 2. apply user excludes BEFORE probing so excluded adapter MMIO/RAM is
+     *    never touched by uma_probe_writable()! */
+    for (i = 0; i < n_excludes; i++)
+        mark(m, excludes[i], UMA_EXCLUDED);
+
+    /* 3. option-ROM scan across C0000-EFFFF on 2 KB (0x80-para) boundaries.
+     *    Use 32-bit unsigned long for paras/endseg so 64 KB VGA/Option ROMs
+     *    (len512 == 128 -> 128 * 512 == 65536) NEVER overflow 16-bit int to 0! */
     seg = 0xC000u;
     while (seg < 0xF000u) {
         if (uma_read(seg, 0) == 0x55 && uma_read(seg, 1) == 0xAA) {
             unsigned int len512 = uma_read(seg, 2);
             if (len512 > 0 && rom_checksum_ok(seg, len512)) {
-                unsigned int paras = ((len512 * 512u) + 15u) / 16u;
-                unsigned int endseg = (seg + paras + (UMA_BLOCK_PARA - 1u))
-                                      & ~(UMA_BLOCK_PARA - 1u);   /* round to 16K */
-                unsigned int s;
-                for (s = seg; s < endseg && s < 0xF000u; s += UMA_BLOCK_PARA)
-                    mark(m, s, UMA_OPTION_ROM);
-                seg = (seg + paras + 0x7Fu) & ~0x7Fu;             /* past ROM, 2K aln */
+                unsigned long paras  = (unsigned long)len512 << 5;   /* * 32 paras (512/16) */
+                unsigned long endseg = ((unsigned long)seg + paras + (UMA_BLOCK_PARA - 1UL))
+                                       & ~((unsigned long)UMA_BLOCK_PARA - 1UL);
+                unsigned long s, nextseg;
+                for (s = (unsigned long)seg; s < endseg && s < 0xF000UL; s += UMA_BLOCK_PARA)
+                    mark(m, (unsigned int)s, UMA_OPTION_ROM);
+                nextseg = ((unsigned long)seg + paras + 0x7FUL) & ~0x7FUL;
+                if (nextseg >= 0xF000UL || nextseg <= (unsigned long)seg) break;
+                seg = (unsigned int)nextseg;
                 continue;
             }
         }
         seg += 0x80u;
     }
 
-    /* 3. classify remaining C0000-EFFFF blocks by write/read-back */
+    /* 4. classify remaining C0000-EFFFF blocks by write/read-back and multi-offset
+     *    open-bus check (catches 128 KB Flash BIOS E000 blocks whose offset 0 is
+     *    erased 0xFF and mid-block 8 KB NIC shared RAM). */
     for (i = 0; i < UMA_BLOCKS; i++) {
         if (m->cls[i] != UMA_UNKNOWN) continue;
         {
+            static const unsigned int offs[6] = {
+                0x0000u, 0x0100u, 0x1000u, 0x2000u, 0x3000u, 0x3FF0u
+            };
             unsigned int s = uma_block_seg(i);
-            if (uma_probe_writable(s))         m->cls[i] = UMA_RAM;   /* occupied */
-            else if (uma_read(s, 0) == 0xFF)   m->cls[i] = UMA_EMPTY; /* open bus */
-            else                               m->cls[i] = UMA_OPTION_ROM; /* ROM-like */
+            int all_ff = 1, k;
+            if (uma_probe_writable(s)) {
+                m->cls[i] = UMA_RAM;
+            } else {
+                for (k = 0; k < 6; k++) {
+                    if (uma_read(s, offs[k]) != 0xFFu) { all_ff = 0; break; }
+                }
+                m->cls[i] = all_ff ? UMA_EMPTY : UMA_OPTION_ROM;
+            }
         }
     }
 
-    /* 4. user excludes override */
+    /* 5. re-apply user excludes so ROM scan cannot override explicit excludes */
     for (i = 0; i < n_excludes; i++)
         mark(m, excludes[i], UMA_EXCLUDED);
 }

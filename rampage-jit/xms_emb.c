@@ -45,9 +45,11 @@ typedef struct {
     unsigned long size_kb;
 } emb_extent_t;
 
+#define EMB_FREE_MAX (XMS_MAX_HANDLES + 4)
+
 static emb_handle_t  g_h[XMS_MAX_HANDLES];
 static unsigned int  g_nh = 0;
-static emb_extent_t  g_free[XMS_MAX_HANDLES + 1];
+static emb_extent_t  g_free[EMB_FREE_MAX];
 static int           g_freen = 0;
 static unsigned long g_pool_base = 0;   /* KB (used by the host move model) */
 static unsigned long g_pool_end  = 0;   /* KB: base + installed size (fn 88h ECX) */
@@ -98,27 +100,35 @@ static void extent_free(unsigned long base, unsigned long size)
     for (i = 0; i < g_freen; i++) {
         if (g_free[i].base_kb > base) { pos = i; break; }
     }
+
+    /* Merge directly into an adjacent extent before requiring a new slot
+     * (never across TIER_SPLIT). Prevents OOB write at full fragmentation. */
+    if (pos > 0 &&
+        g_free[pos - 1].base_kb + g_free[pos - 1].size_kb == base &&
+        !TIER_SPLIT(base)) {
+        g_free[pos - 1].size_kb += size;
+        if (pos < g_freen &&
+            g_free[pos - 1].base_kb + g_free[pos - 1].size_kb == g_free[pos].base_kb &&
+            !TIER_SPLIT(g_free[pos].base_kb)) {
+            g_free[pos - 1].size_kb += g_free[pos].size_kb;
+            for (i = pos; i < g_freen - 1; i++) g_free[i] = g_free[i + 1];
+            g_freen--;
+        }
+        return;
+    }
+    if (pos < g_freen &&
+        base + size == g_free[pos].base_kb &&
+        !TIER_SPLIT(g_free[pos].base_kb)) {
+        g_free[pos].base_kb = base;
+        g_free[pos].size_kb += size;
+        return;
+    }
+
+    if (g_freen >= (int)EMB_FREE_MAX) return;
     for (i = g_freen; i > pos; i--) g_free[i] = g_free[i - 1];
     g_free[pos].base_kb = base;
     g_free[pos].size_kb = size;
     g_freen++;
-
-    /* coalesce with the following extent, then with the preceding one -- but
-     * NEVER across the fast/slow tier boundary (TIER_SPLIT), so no block straddles. */
-    if (pos + 1 < g_freen &&
-        g_free[pos].base_kb + g_free[pos].size_kb == g_free[pos + 1].base_kb &&
-        !TIER_SPLIT(g_free[pos + 1].base_kb)) {
-        g_free[pos].size_kb += g_free[pos + 1].size_kb;
-        for (i = pos + 1; i < g_freen - 1; i++) g_free[i] = g_free[i + 1];
-        g_freen--;
-    }
-    if (pos > 0 &&
-        g_free[pos - 1].base_kb + g_free[pos - 1].size_kb == g_free[pos].base_kb &&
-        !TIER_SPLIT(g_free[pos].base_kb)) {
-        g_free[pos - 1].size_kb += g_free[pos].size_kb;
-        for (i = pos; i < g_freen - 1; i++) g_free[i] = g_free[i + 1];
-        g_freen--;
-    }
 }
 
 #if !defined(__WATCOMC__) || defined(XMM_CACHE)   /* Phase 4: host + CACHE-blob target */
@@ -133,7 +143,7 @@ static const board_descriptor_t *g_board_bd    = 0;   /* the bank-switched board
 static unsigned int              g_board_frame = 0;   /* its UMA page-frame segment */
 
 typedef struct { unsigned int first_page, page_count; } board_extent_t;
-static board_extent_t g_bfree[XMS_MAX_HANDLES + 1];
+static board_extent_t g_bfree[EMB_FREE_MAX];
 static int            g_bfreen = 0;
 
 #define BOARD_NONE  0xFFFFu
@@ -163,20 +173,24 @@ static void board_free(unsigned int first, unsigned int pages)  /* sorted insert
     if (pages == 0) return;
     pos = g_bfreen;
     for (i = 0; i < g_bfreen; i++) if (g_bfree[i].first_page > first) { pos = i; break; }
+    if (pos > 0 && g_bfree[pos - 1].first_page + g_bfree[pos - 1].page_count == first) {
+        g_bfree[pos - 1].page_count += pages;
+        if (pos < g_bfreen &&
+            g_bfree[pos - 1].first_page + g_bfree[pos - 1].page_count == g_bfree[pos].first_page) {
+            g_bfree[pos - 1].page_count += g_bfree[pos].page_count;
+            for (i = pos; i < g_bfreen - 1; i++) g_bfree[i] = g_bfree[i + 1];
+            g_bfreen--;
+        }
+        return;
+    }
+    if (pos < g_bfreen && first + pages == g_bfree[pos].first_page) {
+        g_bfree[pos].first_page = first;
+        g_bfree[pos].page_count += pages;
+        return;
+    }
+    if (g_bfreen >= (int)EMB_FREE_MAX) return;
     for (i = g_bfreen; i > pos; i--) g_bfree[i] = g_bfree[i - 1];
     g_bfree[pos].first_page = first; g_bfree[pos].page_count = pages; g_bfreen++;
-    if (pos + 1 < g_bfreen &&
-        g_bfree[pos].first_page + g_bfree[pos].page_count == g_bfree[pos + 1].first_page) {
-        g_bfree[pos].page_count += g_bfree[pos + 1].page_count;
-        for (i = pos + 1; i < g_bfreen - 1; i++) g_bfree[i] = g_bfree[i + 1];
-        g_bfreen--;
-    }
-    if (pos > 0 &&
-        g_bfree[pos - 1].first_page + g_bfree[pos - 1].page_count == g_bfree[pos].first_page) {
-        g_bfree[pos - 1].page_count += g_bfree[pos].page_count;
-        for (i = pos; i < g_bfreen - 1; i++) g_bfree[i] = g_bfree[i + 1];
-        g_bfreen--;
-    }
 }
 
 /* Register the detected bank-switched board as an XMS page pool. */
@@ -385,36 +399,25 @@ void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off, unsigned i
      * phantom 64 KB "extent" that pre-empts a bank-switched board. Never probe the
      * HMA: clamp the search base to the top of the HMA. */
     cfg->base_kb      = (g_pool_end < 1088UL) ? 1088UL : g_pool_end;
-    cfg->fast_base_kb = g_pool_base;     /* fast reference for the latency probe */
-    cfg->max_kb       = CACHE_MAX_KB;    /* search bound                         */
+    cfg->fast_base_kb = (g_pool_base < 1088UL) ? 1088UL : g_pool_base;
+    /* On 286 (tier 1), 24-bit LOADALL wraps modulo 16 MB (16384 KB): clamp
+     * max_kb so cache_probe_extent never writes past 16 MB onto IVT 0000:0000! */
+#if XMM_TIER == 1
+    if (cfg->base_kb >= 16384UL) cfg->max_kb = 0UL;
+    else if (CACHE_MAX_KB > 16384UL - cfg->base_kb) cfg->max_kb = 16384UL - cfg->base_kb;
+    else cfg->max_kb = CACHE_MAX_KB;
+#else
+    cfg->max_kb       = CACHE_MAX_KB;
+#endif
     cfg->size_kb      = 0;
-    cfg->board_pages  = 0;               /* Phase 4: 0 unless SEED finds a bank-switched board */
-    cfg->pin_pool     = pin_pool;        /* #73: nonzero = board UMA pinned at INIT; SEED must
-                                          * use this pool count and skip the count walk (the
-                                          * pinned top pages hold the live engine/UMBs). */
+    cfg->board_pages  = 0;
+    cfg->pin_pool     = pin_pool;
     cfg->speed_class  = SPEED_UNKNOWN;
 
     seed = (void (far *)(void)) MK_FP(cache_seg, cache_off + CACHE_OFF_SEED);
-    /* cache_probe_extent / cache_calibrate touch LINEAR addresses >= 1 MB. A20
-     * MUST be on for that: with A20 off, every probe address wraps into
-     * conventional RAM, round-trips its signature there, and the walk latches a
-     * large PHANTOM "extent" that pre-empts the bank-switched board registration.
-     * The first XMS call can arrive with A20 off (FreeDOS, no DOS=HIGH), so
-     * bracket the probe exactly like Move does. */
     {
-        unsigned char a20err;
-        xms_a20_local_enable(&a20err);
-        /* Prove the borrowed mover BEFORE the blob probes with it. g_fast is
-         * normally established lazily by the Move handler (fast_path_ensure,
-         * xms_core.c), but the seed runs on the FIRST XMS call -- before any
-         * Move -- so without this the probe always borrowed an UNPROVEN mover
-         * whose copies all refuse (backend_copy: !g_fast -> -1) and the probe
-         * read open bus everywhere. Same recipe as fast_path_ensure: a throwaway
-         * 1 KB EMB as the >1 MB scratch; A20 is already up (bracket above). On a
-         * machine with no extended pool the alloc fails and the mover stays
-         * unproven -- correctly: there is no linear >1 MB RAM to probe there,
-         * peek fails loud as open bus, and a bank-switched board still registers. */
-        {
+        unsigned char a20err = 0;
+        if (xms_a20_local_enable(&a20err)) {
             unsigned int  sh;
             unsigned char se   = 0;
             unsigned long slin = 0;
@@ -425,9 +428,9 @@ void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off, unsigned i
                 }
                 xms_emb_free(sh, &se);
             }
+            seed();                      /* blob probes + calibrates the board   */
+            xms_a20_local_disable(&a20err);
         }
-        seed();                          /* blob probes + calibrates the board   */
-        xms_a20_local_disable(&a20err);
     }
 
     if (cfg->size_kb) {                  /* linear board -> slow XMS extent (#79) */
@@ -477,11 +480,13 @@ static int board_move_dispatch(unsigned int board_page, unsigned long boff,
 }
 #endif
 
-/* Highest ending linear/physical address of the managed extended pool, in bytes
- * (fn 88h ECX). No paging on a 286/386 in real/unreal mode, so linear == phys. */
+/* Highest ending linear/physical byte address of the managed extended pool
+ * (XMS 3.0 Fn 88h ECX is INCLUSIVE, e.g. 0x003FFFFF for 4 MB, 0xFFFFFFFF at 4 GB). */
 unsigned long xms_emb_highest_addr(void)
 {
-    return g_pool_end * 1024UL;
+    if (g_pool_end == 0UL) return 0UL;
+    if (g_pool_end >= 0x00400000UL) return 0xFFFFFFFFUL;
+    return g_pool_end * 1024UL - 1UL;
 }
 
 int xms_emb_query_free(unsigned long *largest_kb, unsigned long *total_kb)
@@ -543,12 +548,21 @@ int xms_emb_alloc(unsigned long size_kb, unsigned int *handle, unsigned char *er
  * linear address; it is reached only through the windowed Move. */
 int xms_emb_alloc_board(unsigned long size_kb, unsigned int *handle, unsigned char *err)
 {
-    unsigned int i, pages, first;
+    unsigned int  i, pages, first;
+    unsigned long p32;
     for (i = 0; i < g_nh; i++) if (!g_h[i].used) break;
     if (i == g_nh) { if (err) *err = XMS_ERR_NO_HANDLES; return 0; }        /* 0xA1 */
 
-    pages = (unsigned int)((size_kb + 15UL) >> 4);   /* ceil to 16 KB pages */
-    if (pages == 0) pages = 1;
+    /* Guard against 32-bit +15 wraparound AND 16-bit unsigned int truncation
+     * (e.g. XMS 89h >= 1 GB request must fail 0xA0, never grant 16 KB!). */
+    if (size_kb > 0xFFFF0UL) {
+        if (err) *err = XMS_ERR_NO_EXT_MEM;
+        return 0;
+    }
+    p32 = (size_kb + 15UL) >> 4;
+    if (p32 == 0UL) p32 = 1UL;
+    if (p32 > 0xFFFEUL) { if (err) *err = XMS_ERR_NO_EXT_MEM; return 0; }
+    pages = (unsigned int) p32;
     first = board_alloc(pages);
     if (first == BOARD_NONE) { if (err) *err = XMS_ERR_NO_EXT_MEM; return 0; }  /* 0xA0 */
 
@@ -600,9 +614,7 @@ int xms_emb_lock(unsigned int handle, unsigned long *linear, unsigned char *err)
         unsigned char a20err;
         nb = extent_alloc(h->size_kb);                    /* a fast linear destination */
         if (nb == EMB_NONE) { if (err) *err = XMS_ERR_LOCK_FAIL; return 0; }     /* 0xAD */
-        xms_a20_local_enable(&a20err);                    /* A20 up for the >1 MB write */
-        if (a20err) {                                     /* enable failed: can't migrate */
-            xms_a20_local_disable(&a20err);
+        if (!xms_a20_local_enable(&a20err)) {             /* enable failed (already rolled back) */
             extent_free(nb, h->size_kb);
             if (err) *err = XMS_ERR_LOCK_FAIL; return 0;                         /* 0xAD */
         }
@@ -640,14 +652,14 @@ int xms_emb_lock(unsigned int handle, unsigned long *linear, unsigned char *err)
         if (nb == EMB_NONE) {
             /* fast (and all) full: lock in place; nothing was allocated to free */
         } else if (nb + h->size_kb <= g_slow_base_kb) {   /* a wholly-FAST block */
-            unsigned char a20err;
-            int rc;
-            xms_a20_local_enable(&a20err);                /* A20 up for the >1 MB copy */
-            rc = a20err ? -1                              /* enable failed: do NOT copy */
-                        : g_xfer_copy_lin((uint32_t)(nb * 1024UL),
-                                          (uint32_t)(h->base_kb * 1024UL),
-                                          (uint32_t)(h->size_kb * 1024UL));
-            xms_a20_local_disable(&a20err);               /* balance the enable */
+            unsigned char a20err = 0;
+            int rc = -1;
+            if (xms_a20_local_enable(&a20err)) {          /* A20 up for the >1 MB copy */
+                rc = g_xfer_copy_lin((uint32_t)(nb * 1024UL),
+                                     (uint32_t)(h->base_kb * 1024UL),
+                                     (uint32_t)(h->size_kb * 1024UL));
+                xms_a20_local_disable(&a20err);
+            }
             if (rc == 0) { extent_free(h->base_kb, h->size_kb); h->base_kb = nb; }
             else         { extent_free(nb, h->size_kb); }  /* A20/copy failed: stay slow */
         } else {
@@ -692,7 +704,27 @@ int xms_emb_realloc(unsigned int handle, unsigned long new_kb, unsigned char *er
     if (!h)      { if (err) *err = XMS_ERR_INVALID_HANDLE; return 0; }  /* 0xA2 */
     if (h->lock) { if (err) *err = XMS_ERR_LOCKED;         return 0; }  /* 0xAB */
 #if !defined(__WATCOMC__) || defined(XMM_CACHE)
-    if (h->on_board) { if (err) *err = XMS_ERR_NO_EXT_MEM; return 0; }  /* board realloc: later */
+    if (h->on_board) {
+        unsigned int cur_p = (unsigned int)(h->size_kb >> 4);
+        if (new_kb == h->size_kb) { if (err) *err = 0; return 1; }
+        if (new_kb == 0UL) {
+            board_free(h->board_page, cur_p);
+            h->on_board = 0; h->board_page = 0; h->base_kb = 0; h->size_kb = 0;
+            if (err) *err = 0;
+            return 1;
+        }
+        if (new_kb < h->size_kb) {
+            unsigned int new_p = (unsigned int)((new_kb + 15UL) >> 4);
+            if (new_p == 0) new_p = 1;
+            if (new_p < cur_p) board_free((unsigned int)(h->board_page + new_p),
+                                          (unsigned int)(cur_p - new_p));
+            h->size_kb = (unsigned long) new_p * 16UL;
+            if (err) *err = 0;
+            return 1;
+        }
+        if (err) *err = XMS_ERR_NO_EXT_MEM;
+        return 0;
+    }
 #endif
 
     if (new_kb == h->size_kb) { if (err) *err = 0; return 1; }
@@ -710,7 +742,24 @@ int xms_emb_realloc(unsigned int handle, unsigned long new_kb, unsigned char *er
     } else {                                          /* grow */
         if (h->size_kb == 0) {                        /* fresh allocation */
             unsigned long base = extent_alloc(new_kb);
-            if (base == EMB_NONE) { if (err) *err = XMS_ERR_NO_EXT_MEM; return 0; }
+            if (base == EMB_NONE) {
+#if !defined(__WATCOMC__) || defined(XMM_CACHE)
+                if (g_bfreen > 0 && new_kb <= 0xFFFF0UL) {
+                    unsigned long p32 = (new_kb + 15UL) >> 4;
+                    if (p32 == 0UL) p32 = 1UL;
+                    if (p32 <= 0xFFFEUL) {
+                        unsigned int first = board_alloc((unsigned int) p32);
+                        if (first != BOARD_NONE) {
+                            h->on_board = 1; h->board_page = first;
+                            h->base_kb = 0; h->size_kb = p32 * 16UL;
+                            if (err) *err = 0;
+                            return 1;
+                        }
+                    }
+                }
+#endif
+                if (err) *err = XMS_ERR_NO_EXT_MEM; return 0;
+            }
             h->base_kb = base; h->size_kb = new_kb;
             if (err) *err = 0;
             return 1;
@@ -746,7 +795,14 @@ static int resolve(unsigned int handle, unsigned long offset, unsigned long leng
     if (handle == 0) {
         unsigned long seg = (offset >> 16) & 0xFFFFUL;
         unsigned long off = offset & 0xFFFFUL;
-        *linear = seg * 16UL + off;
+        unsigned long lin = seg * 16UL + off;
+        /* Conventional + HMA real-mode ceiling is 0x10FFF0 (FFFF:FFFF + 1).
+         * Reject wraparound / >1 MB+64 KB spills out of handle == 0! */
+        if (length > 0x10FFF0UL || lin > 0x10FFF0UL - length) {
+            if (err) *err = err_offset;
+            return 0;
+        }
+        *linear = lin;
         return 1;
     } else {
         emb_handle_t *h = handle_get(handle);
@@ -802,9 +858,14 @@ int xms_emb_move(const xms_move_t *m, unsigned char *err)
                 if (err) *err = src_board ? XMS_ERR_SRC_OFFSET : XMS_ERR_DST_OFFSET;
                 return 0;
             }
-            if (other_handle == 0) {                                    /* board <-> conventional */
+            if (other_handle == 0) {                                    /* board <-> conventional/HMA */
                 other_lin = ((other_off >> 16) & 0xFFFFUL) * 16UL + (other_off & 0xFFFFUL);
-                other_is_ext = 0;
+                if (m->length > 0x10FFF0UL || other_lin > 0x10FFF0UL - m->length) {
+                    if (err) *err = src_board ? XMS_ERR_DST_OFFSET : XMS_ERR_SRC_OFFSET;
+                    return 0;
+                }
+                /* HMA (>= 0x100000) or 1 MB crossing requires A20 + linear mover! */
+                other_is_ext = (other_lin >= 0x100000UL || other_lin + m->length > 0x100000UL) ? 1 : 0;
             } else {                                                    /* board <-> extended */
                 ho = handle_get(other_handle);                         /* linear (board<->board excluded) */
                 if (!ho) { if (err) *err = src_board ? XMS_ERR_DST_HANDLE : XMS_ERR_SRC_HANDLE; return 0; }

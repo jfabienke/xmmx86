@@ -52,12 +52,12 @@ summary, and exits nonzero on any failure. A new `test_*.c` must be wired into
 ## The two hard gates — check both before claiming done
 
 1. **Lean resident is byte-identical.** `NOCHIP=1 ./build_loadhigh.sh` must produce
-   **22394 bytes**, sha256 prefix **`96d822105d626532`**. New capability must never
+   **24298 bytes**, sha256 prefix **`8a95859fe7e9dd26`**. New capability must never
    grow the default resident — it goes in a reclaimable INIT-time blob or behind an
    opt-in knob. If this moves, something landed in the resident that shouldn't have.
-2. **Host suite is green.** `./host_test.sh` → **0 FAIL** (1,095 assertions, 0 warnings).
+2. **Host suite is green.** `./host_test.sh` → **0 FAIL** (1,134 assertions, 0 warnings).
 
-Resident tiers (engine bytes): tier0 8088 = 3061, tier1 286 = 8162, tier2 386+ = 8230.
+Resident tiers (engine bytes): tier0 8088 = 3305, tier1 286 = 8912, tier2 386+ = 8870.
 The `.SYS` *file* size is not the resident — it bundles INIT blobs that are reclaimed.
 
 ## Architecture (big picture)

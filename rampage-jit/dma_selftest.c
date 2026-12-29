@@ -23,6 +23,7 @@
  *============================================================================*/
 
 #include "dma.h"
+#include "gxfer.h"
 
 extern int xms_a20_query(void);        /* XMS fn 07h: 1 = A20 enabled */
 
@@ -37,9 +38,8 @@ int dma_selftest(void)
     /* #2 A20 held (the fast path requires a global enable while DMA is live) */
     if (!xms_a20_query()) return DMA_ST_A20;
 
-    /* #3 LOADALL round-trip: two distinct buffers get distinct signatures and
-     *    read back unswapped -> the mover reaches extended DMA memory and
-     *    addresses distinct physical addresses distinctly. */
+    /* #3 LOADALL/unreal round-trip: prove g_fast on buffer `a` if a NIC calls
+     *    dma_selftest() before any client has issued XMS Fn 0Bh (Move). */
     c.min_phys  = 0UL;
     c.max_phys  = DMA_ISA_MAX_PHYS;
     c.len       = 64;
@@ -49,6 +49,9 @@ int dma_selftest(void)
     c.pool      = DMA_POOL_XDMABUF;
     if (dma_alloc(&c, &a) != 0) return DMA_ST_ROUNDTRIP;
     if (dma_alloc(&c, &b) != 0) { dma_free(&a); return DMA_ST_ROUNDTRIP; }
+#if defined(__WATCOMC__)
+    if (!g_xfer_fast()) (void) g_xfer_self_test((uint32_t) a.phys);
+#endif
     xmem_write16(a.phys, 0xA5A5u);
     xmem_write16(b.phys, 0x5A5Au);
     if (xmem_read16(a.phys) != 0xA5A5u || xmem_read16(b.phys) != 0x5A5Au) {

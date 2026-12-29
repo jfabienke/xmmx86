@@ -154,6 +154,13 @@ int main(void)
     chk("pci_present() == 0 on pre-386 without PCI BIOS", pci_present() == 0);
     chk("ops_pci.probe() == 0 on pre-386", ops_pci.probe() == 0);
 
+    /* ---- disambiguated blacklist: VIA 1106:3091 + 0686 MUST reject, not fall through ---- */
+    printf("[blacklist: VIA 1106:3091 + 0686 rejected]\n");
+    pcisim_reset();
+    pcisim_add(0x0000, 0x1106, 0x3091);
+    pcisim_add(0x0038, 0x1106, 0x0686);
+    chk("VIA 3091 + 0686 blacklisted -> probe() == 0", ops_pci.probe() == 0);
+
     printf("--------------------------------------------\n");
     printf("ck_pci: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

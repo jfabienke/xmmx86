@@ -79,9 +79,13 @@ static int bd_probe_kingston(const board_descriptor_t *bd)
         ok = ((io_read_byte(base + 4) & 0x03) == 0x02) && (io_read_byte(base + 3) == 0xAA);
     }
 
-    io_write_byte(base + 2, 0x00);                   /* leave register 0 unmapped (page 0x3FF) */
-    io_write_byte(base + 3, 0xFF);
-    io_write_byte(base + 4, 0x03);
+    if (ok) {
+        io_write_byte(base + 2, 0x00);               /* leave register 0 unmapped (page 0x3FF) */
+        io_write_byte(base + 3, 0xFF);
+        io_write_byte(base + 4, 0x03);
+    } else {
+        io_write_byte(base + 5, ctl);                /* restore original ctl on probe miss */
+    }
     return ok;
 }
 
@@ -130,6 +134,9 @@ static void cfg_write(unsigned char reg, unsigned char val)
  * bd->io_base, which the runtime map (EMIT_KINGSTON_C631) drives. Returns 1 on success,
  * 0 if reg 0x6D is not writable (chipset absent) -- restoring reg 0x6D and enabling
  * nothing. INIT-only; the 0x22/0x23 seam makes it host-testable; idempotent. */
+static unsigned char g_ct_saved_6d;
+static unsigned char g_ct_saved_b0;
+
 int bd_chipset_enable(const board_descriptor_t *bd)
 {
     unsigned char saved, r5, ra, reg6d;
@@ -141,6 +148,8 @@ int bd_chipset_enable(const board_descriptor_t *bd)
 
     /* Detect: reg 0x6D low-nibble writability round-trip. */
     saved = cfg_read(0x6Du);
+    g_ct_saved_6d = saved;
+    g_ct_saved_b0 = cfg_read(0xB0u);
     cfg_write(0x6Du, (unsigned char)((saved & 0xF0u) | 0x05u));
     r5 = (unsigned char)(cfg_read(0x6Du) & 0x0Fu);
     cfg_write(0x6Du, (unsigned char)((saved & 0xF0u) | 0x0Au));
@@ -158,14 +167,6 @@ int bd_chipset_enable(const board_descriptor_t *bd)
     return 1;
 }
 
-/* Probe a Headland HT12/HT18 chipset EMS mapper (EMIT_INDEX_DATA -- RE'd from 86Box
- * headland.c + HT12MM.SYS and PROVEN on quadt286; docs/re/headland-ht12.md §8). Run the
- * one-time CRI enable (0x1ED selects cr0, 0x1EF sets cr0 bit1 = global EMS-on), map
- * window-0's page-register slot (base_slot for the frame) to a test page via a byte write
- * to the data port (headland.c hl_write: mr = val|0xFF00, so bit9 enable is set), then
- * round-trip two signatures through the frame. Absent -> the frame reads open bus and the
- * round-trip fails. Restores by disabling EMS (cr0=0). INIT-only; the io + bd_mem seams
- * make it host-testable (cksim_headland_install). */
 static int bd_probe_headland(const board_descriptor_t *bd)
 {
     unsigned int  base  = bd->io_base;                 /* data port (0x1EC)      */
@@ -175,22 +176,48 @@ static int bd_probe_headland(const board_descriptor_t *bd)
     unsigned int  slot  = (lin >= 0xC0000UL)           /* window-0 page-register */
                               ? (unsigned int)(((lin - 0x20000UL) >> 14) - 16u)
                               : (unsigned int)((lin >> 14) - 16u);
+    unsigned char orig_cr0, save0;
     int backed;
 
-    io_write_byte(base + 1u, 0x00u);                   /* CRI: select cr0        */
-    io_write_byte(base + 3u, 0x02u);                   /* cr0 = EMS-enable, bank0 */
-    io_write_byte(mar, (unsigned char)slot);           /* MAR = window-0 slot    */
-    io_write_byte(base, 0x01u);                        /* map page 1 (mr enabled) */
+    /* Save cr0, disable Headland EMS first, and verify frame:0 is NOT already
+     * writable RAM (e.g. static UMB or NIC SRAM) -- prevents universal false
+     * positives on non-Headland machines with writable RAM at D000:0000! */
+    io_write_byte(base + 1u, 0x00u);
+    orig_cr0 = io_read_byte(base + 3u);
+    io_write_byte(base + 1u, 0x00u);
+    io_write_byte(base + 3u, (unsigned char)(orig_cr0 & ~0x02u));
+
+    save0 = bd_mem_read(frame, 0u);
+    bd_mem_write(frame, 0u, (unsigned char)(save0 ^ 0x55u));
+    if (bd_mem_read(frame, 0u) == (unsigned char)(save0 ^ 0x55u)) {
+        bd_mem_write(frame, 0u, save0);                /* already writable RAM -> NOT Headland */
+        io_write_byte(base + 1u, 0x00u);
+        io_write_byte(base + 3u, orig_cr0);
+        return 0;
+    }
+
+    /* Enable global Headland EMS (bit 1), map page 1 into window 0, verify RAM appears. */
+    io_write_byte(base + 1u, 0x00u);
+    io_write_byte(base + 3u, (unsigned char)((orig_cr0 == 0xFFu ? 0x00u : orig_cr0) | 0x02u));
+    io_write_byte(mar, (unsigned char)slot);
+    io_write_byte(base, 0x01u);
 
     bd_mem_write(frame, 0u, 0x5Au);
     backed = (bd_mem_read(frame, 0u) == 0x5Au);
-    if (backed) {                                      /* second value rejects a stuck line */
+    if (backed) {
         bd_mem_write(frame, 0u, 0xA5u);
         backed = (bd_mem_read(frame, 0u) == 0xA5u);
     }
 
-    io_write_byte(base + 1u, 0x00u);                   /* disable EMS: cr0 = 0    */
-    io_write_byte(base + 3u, 0x00u);
+    if (backed) {
+        /* Leave global Headland EMS ENABLED (cr0 bit 1 = 1) so runtime idx2 maps
+         * work, while unmapping window 0 (clear bit 9 by writing 0x00 -> disabled). */
+        io_write_byte(mar, (unsigned char)slot);
+        io_write_byte(base, 0x00u);
+    } else {
+        io_write_byte(base + 1u, 0x00u);
+        io_write_byte(base + 3u, orig_cr0);
+    }
     return backed;
 }
 
@@ -231,22 +258,26 @@ int bd_probe(const board_descriptor_t *bd)
     const unsigned char p1 = 0x01, p2 = 0x02;
 
     if (bd == 0) return 0;
-    /* Chipset-EMS mappers (C&T 82C631): detect + program + enable via 0x22/0x23 first;
-     * absent -> no match. Once enabled the chipset presents a Kingston-compatible window,
-     * so fall through to the Kingston probe below to verify it. */
-    if (bd->chipset_enable && !bd_chipset_enable(bd)) return 0;
+    if (bd->chipset_enable) {
+        int ok;
+        if (!bd_chipset_enable(bd)) return 0;
+        ok = bd_probe_kingston(bd);
+        if (!ok) {
+            /* Restore chipset 0x6D & 0xB0 on miss so non-82C631 chipsets stay clean. */
+            cfg_write(0xB0u, g_ct_saved_b0);
+            cfg_write(0x6Du, g_ct_saved_6d);
+        }
+        return ok;
+    }
     if (bd->emitter == EMIT_KINGSTON_C631) return bd_probe_kingston(bd);
     if (bd->emitter == EMIT_INDEX_DATA)    return bd_probe_headland(bd);
     if (!bd->readable) return 0;
     port = window0_port(bd);
     if (port == 0) return 0;
-    bd_program_frame(bd);              /* prog_frame boards: place the frame first */
     if (p1 > bd->max_page || p2 > bd->max_page) return 0;
 
-    /* The written value carries the enable attribute (0x80 on high-offset,
-     * 0x00 on consecutive); both models read the register back as page|0x80
-     * once a valid page is selected. Writing two distinct values and matching
-     * both read-backs rejects a floating bus (always 0xFF) and stuck lines. */
+    /* Round-trip BEFORE bd_program_frame() so non-present boards never get
+     * odd-port frame-latch writes (0x259/0x4259/0x8259). */
     w1 = (unsigned char)(p1 | bd->attr_byte);
     w2 = (unsigned char)(p2 | bd->attr_byte);
 
@@ -255,13 +286,19 @@ int bd_probe(const board_descriptor_t *bd)
     io_write_byte(port, w2);
     r2 = io_read_byte(port);
 
-    if (r1 != (unsigned char)(p1 | 0x80) ||
-        r2 != (unsigned char)(p2 | 0x80)) {
-        io_write_byte(port, bd->unmap_value);      /* leave window 0 unmapped */
-        return 0;                                  /* register model mismatch */
+    if (bd->emitter == EMIT_CONSECUTIVE && bd->attr_byte == 0u) {
+        /* Consecutive readable boards (PicoMEM) read back raw p or p|0x80. */
+        if (!((r1 == p1 && r2 == p2) ||
+              (r1 == (unsigned char)(p1 | 0x80u) && r2 == (unsigned char)(p2 | 0x80u)))) {
+            io_write_byte(port, bd->unmap_value);
+            return 0;
+        }
+    } else if (r1 != (unsigned char)(p1 | 0x80u) ||
+               r2 != (unsigned char)(p2 | 0x80u)) {
+        io_write_byte(port, bd->unmap_value);
+        return 0;
     }
-    /* Registers match; confirm RAM is actually backed at THIS descriptor's frame
-     * (disambiguates same-base boards whose fixed frames differ). */
+    bd_program_frame(bd);              /* registers matched -> safe to latch frame */
     return bd_frame_backed(bd);
 }
 

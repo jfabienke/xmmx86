@@ -269,12 +269,34 @@ const chipset_ops_t ops_sis_85c401 = {
 
 /*============================================================================
  * Class B: 0x22 index / 0x24 data  (OPTi / C&T-28x / SiS)
+ *
+ * SAFETY: on Intel PIIX/ICH PCI boards and discrete IBM 5170 AT decoders, I/O
+ * ports 0x24-0x25 alias Master 8259A PIC ports 0x20-0x21. Writing bit 4 = 1 to
+ * 0x24 issues 8259A ICW1 and locks up the machine! Detect PIC aliasing before
+ * any 0x24 probe by checking whether 0x25 mirrors 0x21 (IMR != 0xFF) AND 0x24
+ * mirrors 0x20.
  *============================================================================*/
+#if defined(__WATCOMC__)
+static unsigned int sh_irq_save_cli(void);
+#pragma aux sh_irq_save_cli = "pushf" "pop ax" "cli" value [ax];
+static void sh_irq_restore(unsigned int f);
+#pragma aux sh_irq_restore = "push ax" "popf" parm [ax];
+#endif
 
-/*--- /C=07  C&T 82C281/282/283 (386SX) -------------------------------------
- * Detect: reg 0x11 bit3 clear. Force-open 0x12=0xFF, 0x13=0xF0 -> enable reg
- * 0x12 = C/D per-16K (r0-7), reg 0x13 HIGH nibble = E (r8-11 -> bit 4+(r-8)),
- * active high. WP reg 0x11 per-64K + bit7 remap [INFERRED] left untouched.      */
+static unsigned int g_remp384_reclaimed_kb = 0;
+unsigned int ck_shadow_reclaimed_kb(void)   { return g_remp384_reclaimed_kb; }
+void         ck_shadow_reset_reclaimed(void){ g_remp384_reclaimed_kb = 0; }
+
+static int pic_port24_aliased(void)
+{
+    unsigned char imr = io_read_byte(0x21);
+    unsigned char p25 = io_read_byte(0x25);
+    if (imr != 0xFFu && p25 == imr && io_read_byte(0x24) == io_read_byte(0x20))
+        return 1;
+    return 0;
+}
+
+/*--- /C=07  C&T 82C281/282/283 (386SX) -------------------------------------*/
 static void c07_bits(int region, unsigned char *rr, int *rb,
                      unsigned char *wr, int *wb, unsigned char *er, int *eb)
 {
@@ -285,7 +307,9 @@ static void c07_bits(int region, unsigned char *rr, int *rb,
 static const shadow_desc_t d_c07 = { 0x22, 0x24, 0, 0, 0, 0, 0, c07_bits };
 static int c07_probe(void)
 {
-    unsigned char r11 = legacy_read_reg(0x22, 0x24, 0x11);
+    unsigned char r11;
+    if (pic_port24_aliased()) return 0;
+    r11 = legacy_read_reg(0x22, 0x24, 0x11);
     if (r11 == 0xFF) return 0;             /* floating bus */
     return (r11 & 0x08) ? 0 : 1;
 }
@@ -318,7 +342,9 @@ static void c08_bits(int region, unsigned char *rr, int *rb,
 static const shadow_desc_t d_c08 = { 0x22, 0x24, 0, 0, 0, 0, 0, c08_bits };
 static int c08_probe(void)
 {
-    unsigned char r32 = legacy_read_reg(0x22, 0x24, 0x32);
+    unsigned char r32;
+    if (pic_port24_aliased()) return 0;
+    r32 = legacy_read_reg(0x22, 0x24, 0x32);
     if (r32 == 0xFF) return 0;
     return (r32 & 0x08) ? 0 : 1;
 }
@@ -349,7 +375,9 @@ static void c09_bits(int region, unsigned char *rr, int *rb,
 static const shadow_desc_t d_c09 = { 0x22, 0x24, 0, 0, 0, 0, 0, c09_bits };
 static int c09_probe(void)
 {
-    unsigned char r26 = legacy_read_reg(0x22, 0x24, 0x26);
+    unsigned char r26;
+    if (pic_port24_aliased()) return 0;
+    r26 = legacy_read_reg(0x22, 0x24, 0x26);
     if (r26 == 0xFF) return 0;
     return (r26 & 0x40) ? 0 : 1;
 }
@@ -381,7 +409,9 @@ static void c14_bits(int region, unsigned char *rr, int *rb,
 static const shadow_desc_t d_c14 = { 0x22, 0x24, 0, 0, 0, 0, 0, c14_bits };
 static int c14_probe(void)
 {
-    unsigned char r15 = legacy_read_reg(0x22, 0x24, 0x15);
+    unsigned char r15;
+    if (pic_port24_aliased()) return 0;
+    r15 = legacy_read_reg(0x22, 0x24, 0x15);
     if (r15 == 0xFF) return 0;
     return (r15 & 0x40) ? 0 : 1;
 }
@@ -512,7 +542,10 @@ static void scamp_ungate_remap(void)
 {
     unsigned char v = legacy_read_reg(0xEC, 0xED, SCAMP_RAMMAP);
     if (v & SCAMP_REMP384)
+    if (v & SCAMP_REMP384) {
         legacy_write_reg(0xEC, 0xED, SCAMP_RAMMAP, (unsigned char)(v & ~SCAMP_REMP384));
+        g_remp384_reclaimed_kb = 384u;     /* notify stub to deduct 384 KB from ext_mem! */
+    }
 }
 
 static int c12_probe(void)
@@ -528,47 +561,14 @@ static int c12_shadow_set(int r, int m)
 }
 static int c12_shadow_get(int r)        { return packed2_get(&d_scamp, r); }
 
-/*--- SCAMP non-cacheable region (/C=12): a single base+size NC window at config
- * index 0x0D (base) + 0x0E (size), both in 64 KB units. Register model lifted from
- * cache-kit NCCONFIG.C config_nc_vlsi. Used to keep a DMA-NIC extended-memory buffer
- * cache-coherent (the mm_make_noncacheable seam -> chip_nc_set -> here). Two caveats
- * carried honestly: (1) the 0x0D/0x0E indices are INFERRED from cache-kit (its own
- * "TODO verify"), so this is host-golden + real-iron-gated; (2) unlike a shadow UMB,
- * non-cacheability cannot be write/read-back VERIFIED from software, so it is
- * best-effort -- register-readback (scamp_nc_read) is the only self-check. */
-#define SCAMP_NC_BASE  0x0D            /* base, 64 KB units */
-#define SCAMP_NC_SIZE  0x0E            /* size, 64 KB units (0 = window off) */
-static int scamp_nc_write(int idx, unsigned long base_kb, unsigned long size_kb)
-{
-    unsigned long base_u = base_kb >> 6;   /* /64 KB */
-    unsigned long size_u = size_kb >> 6;
-    if (idx != 0) return HAL_ERR_PARAM;
-    if ((base_kb & 63UL) || (size_kb & 63UL)) return HAL_ERR_PARAM;   /* 64 KB aligned */
-    if (base_u > 255UL || size_u == 0 || size_u > 255UL) return HAL_ERR_PARAM;
-    legacy_write_reg(0xEC, 0xED, SCAMP_NC_BASE, (unsigned char)base_u);
-    legacy_write_reg(0xEC, 0xED, SCAMP_NC_SIZE, (unsigned char)size_u);
-    return HAL_OK;
-}
-static int scamp_nc_clear(int idx)
-{
-    if (idx != 0) return HAL_ERR_PARAM;
-    legacy_write_reg(0xEC, 0xED, SCAMP_NC_SIZE, 0);   /* size 0 -> NC window disabled */
-    return HAL_OK;
-}
-static int scamp_nc_read(int idx, nc_region_t *r)
-{
-    if (idx != 0 || r == 0) return HAL_ERR_PARAM;
-    r->base_kb = (unsigned long)legacy_read_reg(0xEC, 0xED, SCAMP_NC_BASE) << 6;
-    r->size_kb = (unsigned long)legacy_read_reg(0xEC, 0xED, SCAMP_NC_SIZE) << 6;
-    r->active  = (unsigned char)(r->size_kb != 0);
-    return HAL_OK;
-}
-
+/* NOTE: SCAMP 0xEC/0xED index 0x0E is ABAXS (A0000-BFFFF VGA shadow access)!
+ * Writing an inferred NC size to 0x0E remaps VGA graphics RAM to shadow DRAM
+ * and blacks out video. SCAMP is a cacheless 286/386SX chipset -> nc_count = 0. */
 const chipset_ops_t ops_vlsi_scamp = {
     "VLSI SCAMP (VL82C31x)", "VLSI", "B", 64,
     c12_probe,
     shadow_cache_stub, hal_stub_unsupported_i, generic_invd_flush, 0,
-    1, 64, 255UL * 64, scamp_nc_read, scamp_nc_write, scamp_nc_clear,  /* one 64K-granular NC window */
+    0, 0, 0, hal_stub_nc_read, hal_stub_unsupported_iull, hal_stub_unsupported_i,
     8, c12_shadow_get, c12_shadow_set,     /* C/D 16K window (C0000-DFFFF) */
     generic_port92_a20_get, generic_port92_a20_set,
     32, 0x00, reg_read_ecED, reg_write_ecED,
@@ -804,17 +804,29 @@ static int c02_seg(int region) { return 2 + (region >> 2); }   /* C0000->bit2, D
 static unsigned int vl20x_read16(void)
 {
     int i; unsigned char rer, wpr;
+#if defined(__WATCOMC__)
+    unsigned int flags = sh_irq_save_cli();
+#endif
     for (i = 0; i < 8; i++) (void)io_read_byte(0x9F);   /* 8 don't-care IN = arm */
     rer = io_read_byte(0x9F);                           /* access 9  = RER */
     wpr = io_read_byte(0x9F);                           /* access 10 = WPR */
+#if defined(__WATCOMC__)
+    sh_irq_restore(flags);
+#endif
     return ((unsigned int)rer << 8) | wpr;
 }
 static void vl20x_write16(unsigned int ax)
 {
     int i;
+#if defined(__WATCOMC__)
+    unsigned int flags = sh_irq_save_cli();
+#endif
     for (i = 0; i < 8; i++) io_write_byte(0x9F, (unsigned char)(ax & 0xFFu));   /* 8 arm OUT */
     io_write_byte(0x9F, (unsigned char)((ax >> 8) & 0xFFu));                    /* access 9  = RER */
-    io_write_byte(0x9F, (unsigned char)(ax & 0xFFu));                          /* access 10 = WPR */
+    io_write_byte(0x9F, (unsigned char)(ax & 0xFFu));                           /* access 10 = WPR */
+#if defined(__WATCOMC__)
+    sh_irq_restore(flags);
+#endif
 }
 
 static int c02_probe(void)
@@ -990,19 +1002,31 @@ static void c17_refresh(void)
 { (void)io_read_byte(0x822); (void)io_read_byte(0x822); (void)io_read_byte(0x822); }
 static void c17_read2(unsigned char *r0, unsigned char *r1)
 {
+#if defined(__WATCOMC__)
+    unsigned int flags = sh_irq_save_cli();
+#endif
     c17_refresh();
     io_write_byte(0x22, 0x83);
     *r0 = io_read_byte(0x23);      /* Register 00 */
     *r1 = io_read_byte(0x23);      /* Register 01 */
     c17_refresh();
+#if defined(__WATCOMC__)
+    sh_irq_restore(flags);
+#endif
 }
 static void c17_write2(unsigned char r0, unsigned char r1)
 {
+#if defined(__WATCOMC__)
+    unsigned int flags = sh_irq_save_cli();
+#endif
     c17_refresh();
     io_write_byte(0x22, 0x83);
     io_write_byte(0x23, r0);       /* Register 00 */
     io_write_byte(0x23, r1);       /* Register 01 */
     c17_refresh();
+#if defined(__WATCOMC__)
+    sh_irq_restore(flags);
+#endif
 }
 static int c17_probe(void)
 {
@@ -1113,13 +1137,27 @@ const chipset_ops_t ops_sis_85c310 = {
 
 static unsigned int tact_read16(unsigned int addr)
 {
+    unsigned int v;
+#if defined(__WATCOMC__)
+    unsigned int flags = sh_irq_save_cli();
+#endif
     io_write_word(TACT_ADDR_PORT, addr);
-    return io_read_word(TACT_DATA_PORT);
+    v = io_read_word(TACT_DATA_PORT);
+#if defined(__WATCOMC__)
+    sh_irq_restore(flags);
+#endif
+    return v;
 }
 static void tact_write16(unsigned int addr, unsigned int val)
 {
+#if defined(__WATCOMC__)
+    unsigned int flags = sh_irq_save_cli();
+#endif
     io_write_word(TACT_ADDR_PORT, addr);
     io_write_word(TACT_DATA_PORT, val);
+#if defined(__WATCOMC__)
+    sh_irq_restore(flags);
+#endif
 }
 
 /* 16K page id (phys>>14) of our C0000-based region (0..11 = C0000-EFFFF). */
@@ -1130,13 +1168,16 @@ static unsigned int tact_page(int region) { return TACT_C0_PAGE + (unsigned int)
 static void tact_ungate_remap(void)
 {
     unsigned int v = tact_read16(TACT_R_SHCTL);
-    if (v & TACT_PRESENT)
+    if (v & TACT_PRESENT) {
         tact_write16(TACT_R_SHCTL, v & ~TACT_PRESENT);
+        g_remp384_reclaimed_kb = 384u;
+    }
 }
 
 static int c16_probe(void)
 {
     unsigned int id, iob, r6, r7;
+    if (pic_port24_aliased()) return 0;
     id = tact_read16(TACT_R_ID);
     if (id == 0xFFFFu) return 0;                     /* floating word bus            */
     if (id & 0x0FFFu)  return 0;                     /* CONFIRMED: reg0 low 12 bits 0 */

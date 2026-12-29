@@ -70,13 +70,11 @@ static gxfer_cpu_t detect_cpu(void) { return g_forced; }
 
 static int backend_copy(uint32_t dst, uint32_t src, uint32_t len)
 {
-    /* 286/8086 move in <=64 KB passes; 386 in one flat pass -- result is the
-     * same for non-overlap, but this exercises the chunk loop the real movers
-     * use. Forward semantics (matches rep movs). */
     uint32_t chunk = (g_cpu == GXFER_CPU_386_PLUS) ? len : 0x10000UL;
     uint32_t done = 0;
-    if ((unsigned long) dst + len > GXFER_MODEL_SIZE) return -1;
-    if ((unsigned long) src + len > GXFER_MODEL_SIZE) return -1;
+    if ((unsigned long) len > GXFER_MODEL_SIZE) return -1;
+    if ((unsigned long) dst > GXFER_MODEL_SIZE - (unsigned long) len) return -1;
+    if ((unsigned long) src > GXFER_MODEL_SIZE - (unsigned long) len) return -1;
     while (done < len) {
         uint32_t n = len - done;
         uint32_t i;
@@ -115,7 +113,7 @@ static int backend_copy(uint32_t dst, uint32_t src, uint32_t len)
 #endif
         return -1;                        /* fast path unproven / not in this tier -> MOVE unavailable */
     case GXFER_CPU_286:
-#if XMM_TIER == 1
+#if XMM_TIER == 1 || defined(XMM_ALL_MOVERS)
         if (g_fast) return loadall_xfer(dst, src, len);   /* LOADALL: 286 only */
 #endif
         return -1;                        /* fast path unproven / not in this tier */
@@ -150,7 +148,11 @@ int g_xfer_copy_lin(uint32_t dst_lin, uint32_t src_lin, uint32_t len)
 {
     if (len == 0) return 0;
     if (!(g_flags & GXFER_F_OVER1MB) &&
-        (dst_lin >= 0x100000UL || src_lin >= 0x100000UL)) return -1;   /* no >1 MB path */
+        (len > 0x100000UL || dst_lin > 0x100000UL - len ||
+         src_lin > 0x100000UL - len)) return -1;  /* no >1 MB path or 1 MB wrap */
+    if (g_cpu == GXFER_CPU_286 &&
+        (len > 0x1000000UL || dst_lin > 0x1000000UL - len ||
+         src_lin > 0x1000000UL - len)) return -1; /* 286 24-bit 16 MB ceiling */
     if (!(g_flags & GXFER_F_OVER64K) && len > 0x10000UL) return -1;
     return backend_copy(dst_lin, src_lin, len);
 }

@@ -17,16 +17,19 @@
         bits 16
         cpu  8086                       ; base capability: ck286 detect is 8086-safe I/O
 
-        segment _TEXT  public class=CODE  use16
-        segment _ITEXT public class=ITEXT use16
-        segment _DATA  public class=DATA  use16
-        segment _BSS   public class=BSS   use16
+        segment _TEXT  public class=CODE     use16
+        segment _ITEXT public class=ITEXT    use16
+        segment _DATA  public class=DATA     use16
+        segment _BSS   public class=BSS      use16
+        segment _CTAIL public class=CODEINIT use16
         group DGROUP _TEXT _ITEXT _DATA _BSS
 
         segment _TEXT
 
-        extern chipset_umb_provision_   ; chipset_umb.c
-                                        ; unsigned int chipset_umb_provision(uint excl_seg, uint excl_para)
+        extern chipset_umb_provision_   ; unsigned int chipset_umb_provision(uint excl_seg, uint excl_para)
+        extern chipset_umb_reclaimed_kb_; unsigned int chipset_umb_reclaimed_kb(void)
+        extern chipset_umb_add_excl_    ; void chipset_umb_add_excl(uint lo, uint hi)
+        extern chipset_umb_clear_excl_  ; void chipset_umb_clear_excl(void)
 
 ;----------------------------------------------------------------------------
 ; Entry table at the blob base (offset 0). `strict near` forces the 3-byte E9
@@ -37,42 +40,79 @@ chip_blob_base:
 
 ;----------------------------------------------------------------------------
 ; chip_provision_thunk: the stub far-calls this at INIT -- BEFORE uma_find -- with
-; AX = excl_seg, DX = excl_para (a live bank-switch board frame to reserve; 0/0 =
-; none). Runs on the blob's private stack (small-model C needs SS=DS=blob seg);
-; the args are stashed before AX is reused for the stack switch, then reloaded
-; into the Watcom register-ABI arg slots (AX, DX). Returns AX = blocks shadow-
-; enabled. I/O + memory pokes only, no mover, no manager state -> CONFIG.SYS-safe.
+;   AX = excl_seg, DX = excl_para (board frame to reserve; 0/0 = none),
+;   BX = offset of excl_tbl in CS (stub segment = blob segment),
+;   CX = excl_cnt (0..4 user /EXCLUDE= / /ADAPTER* ranges).
+; Runs on a 1536-byte private stack (PCI BIOS Spec v2.1 requires up to 1 KB
+; stack for INT 1Ah!). Returns DX:AX = (reclaimed_kb << 16) | blocks_enabled.
 ;----------------------------------------------------------------------------
 chip_provision_thunk:
+        pushf
+        cli
+        cld
         mov     [cs:chip_excl_seg], ax          ; stash args before AX/stack reuse
         mov     [cs:chip_excl_para], dx
+        mov     [cs:chip_etbl_off], bx
+        mov     [cs:chip_etbl_cnt], cx
         mov     [cs:chip_isave_ss], ss
         mov     [cs:chip_isave_sp], sp
+        mov     bp, sp
+        mov     dx, [bp]                        ; saved caller FLAGS
         mov     ax, cs
-        cli
         mov     ss, ax
         mov     sp, chip_init_stack_top
-        sti
         mov     ds, ax
         mov     es, ax
-        mov     ax, [cs:chip_excl_seg]          ; arg1 = excl_seg (Watcom: AX)
-        mov     dx, [cs:chip_excl_para]         ; arg2 = excl_para (Watcom: DX)
-        call    chipset_umb_provision_
-        cli
-        mov     ss, [cs:chip_isave_ss]
-        mov     sp, [cs:chip_isave_sp]
+        test    dh, 02h
+        jz      .nosti
         sti
-        retf                                    ; AX = blocks provisioned
+.nosti:
+        call    chipset_umb_clear_excl_
+        mov     cx, [chip_etbl_cnt]
+        jcxz    .noexcl
+        mov     si, [chip_etbl_off]
+.exlp:
+        push    cx
+        push    si
+        mov     ax, [si]                        ; excl lo (in same CS segment)
+        mov     dx, [si+2]                      ; excl hi
+        call    chipset_umb_add_excl_
+        pop     si
+        pop     cx
+        add     si, 4
+        loop    .exlp
+.noexcl:
+        mov     ax, [chip_excl_seg]             ; arg1 = excl_seg (Watcom: AX)
+        mov     dx, [chip_excl_para]            ; arg2 = excl_para (Watcom: DX)
+        call    chipset_umb_provision_          ; -> AX = blocks provisioned
+        push    ax
+        call    chipset_umb_reclaimed_kb_       ; -> AX = REMP384 reclaimed KB (0 or 384)
+        mov     dx, ax                          ; DX = reclaimed_kb
+        pop     ax                              ; AX = blocks provisioned
+        cli
+        mov     ss, [chip_isave_ss]
+        mov     sp, [chip_isave_sp]
+        popf
+        retf
 
 ;----------------------------------------------------------------------------
-; Blob BSS (NOT zeroed -- every field is written before it is read, the same
-; discipline the EMS/CACHE blobs rely on). A private stack for the C call.
+; Blob BSS (emitted inside eng_chip.bin thanks to _CTAIL in CODEINIT below, so
+; DOS load-size checks and the 64 KB build check cover chip_init_stack_top!).
 ;----------------------------------------------------------------------------
         segment _BSS
         alignb 2
 chip_excl_seg:      resw 1
 chip_excl_para:     resw 1
+chip_etbl_off:      resw 1
+chip_etbl_cnt:      resw 1
 chip_isave_ss:      resw 1
 chip_isave_sp:      resw 1
-chip_init_stack:    resb 512
+%ifdef PCI_CHIP
+chip_init_stack:    resb 1536                   ; >= 1 KB PCI BIOS INT 1Ah stack + locals
+%else
+chip_init_stack:    resb 512                    ; pure port I/O (no INT 1Ah PCI BIOS)
+%endif
 chip_init_stack_top:
+
+        segment _CTAIL
+        dw      0                               ; forces wlink to emit _BSS into eng_chip.bin

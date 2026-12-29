@@ -48,20 +48,22 @@ int main(void)
 {
     printf("=== XDMABUF reserve hardening (dma_nc, host) ===\n\n");
 
-    /* ---- Piece 1: SCAMP non-cacheable programmer ---- */
-    printf("[dma_mark_noncacheable: SCAMP NC window]\n");
+    /* ---- Piece 1: SCAT/Forex non-cacheable programmer (protects SCAMP 0x0E!) ---- */
+    printf("[dma_mark_noncacheable: SCAT 0x1C & Forex 0x15 NC boundary]\n");
     dma_nc_sim_reset();
     check("no chipset -> not marked (0)",        dma_mark_noncacheable(8192UL, 256UL) == 0);
-    dma_nc_sim_scamp(0xD0);                        /* SCAMP: (0xD0 & 0xF8) == 0xD0 */
-    check("SCAMP -> marked (1)",                  dma_mark_noncacheable(8192UL, 256UL) == 1);
-    check("  base reg 0x0D = 8192/64 = 128",      dma_nc_sim_reg(0x0D) == 128);
-    check("  size reg 0x0E = 256/64 = 4",         dma_nc_sim_reg(0x0E) == 4);
-    dma_nc_sim_reset(); dma_nc_sim_scamp(0xE0);    /* TOPCAT sig -> NOT SCAMP */
-    check("TOPCAT signature -> not marked",       dma_mark_noncacheable(8192UL, 256UL) == 0);
-    dma_nc_sim_reset(); dma_nc_sim_scamp(0xD0);
-    check("unaligned size -> 0",                  dma_mark_noncacheable(8192UL, 100UL) == 0);
+    dma_nc_sim_scamp(0xD0);
+    check("SCAMP -> NOT marked (protects ABAXS 0x0E)", dma_mark_noncacheable(8192UL, 256UL) == 0);
+    dma_nc_sim_scat();
+    check("SCAT -> marked (1)",                   dma_mark_noncacheable(8192UL, 256UL) == 1);
+    check("  SCAT boundary reg 0x1C = 8192/64 = 128", dma_nc_sim_reg(0x1C) == 128);
+    check("SCAT unaligned base rounds down to 64K",
+          dma_mark_noncacheable(8200UL, 128UL) == 1 && dma_nc_sim_reg(0x1C) == 128);
     check("size 0 -> 0",                          dma_mark_noncacheable(8192UL, 0UL) == 0);
-    check("size > 16 MB range -> 0",              dma_mark_noncacheable(8192UL, 256UL * 64UL) == 0);
+    check("base > 16 MB range -> 0",              dma_mark_noncacheable(256UL * 64UL, 64UL) == 0);
+    dma_nc_sim_forex();
+    check("Forex -> marked (1)",                  dma_mark_noncacheable(15360UL, 128UL) == 1);
+    check("  Forex boundary reg 0x15 = 15 MB",    dma_nc_sim_reg(0x15) == 15);
 
     /* ---- Piece 2: span DRAM confirmation ---- */
     printf("\n[dma_readback_ok: pure decision]\n");

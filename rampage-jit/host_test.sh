@@ -319,6 +319,25 @@ else
 fi
 
 echo
+echo "### XMS + DMA_NIC build check (xms_core.c -DDMA_NIC) ###"
+T19="$(mktemp -t rampage_dmanic_core.XXXXXX)"; add_tmp "$T19"
+"$CC" -Wall -Wextra -std=c89 -DDMA_NIC -o "$T19" \
+    xms_core.c xms_a20.c xms_hma.c xms_emb.c xms_umb.c ext_mem.c mm_provider.c ck_io.c \
+    gxfer.c board.c jit.c xms_board_move.c dma_alloc.c dma_nc.c dma_selftest.c xmem.c test_xms_core.c
+"$T19"
+
+echo
+echo "### Remaining real-mode ASM modules (NASM assemble check) ###"
+if command -v nasm >/dev/null 2>&1; then
+    for f in ckcpu.asm ckhigh.asm chip_head.asm ems_head.asm cache_head.asm; do
+        TMPO="$(mktemp -t rampage_asm.XXXXXX)"; add_tmp "$TMPO"
+        nasm -f obj "$f" -o "$TMPO" && echo "$f: assembles OK"
+    done
+else
+    echo "asm checks: skipped (nasm not on PATH)"
+fi
+
+echo
 echo "### DMA xmem/xpkt primitives (over g_xfer) test ###"
 T14="$(mktemp -t rampage_xmem_test.XXXXXX)"
 "$CC" -Wall -Wextra -std=c89 -o "$T14" gxfer.c xmem.c test_xmem.c

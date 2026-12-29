@@ -69,12 +69,17 @@ static int board_map_page(mm_provider_t *self, unsigned char window, unsigned in
 static int board_block_set(mm_provider_t *self, mm_region_t r, int mode)
 {
     board_state_t *st = bstate(self);
-    int w;
+    int w, b, n;
 
     if (mode == MM_MODE_RW) {
         w = bd_window_for_seg(st->bd, r.seg);
         if (w < 0) return MM_ERR_PARAM;
-        return board_map_page(self, (unsigned char)w, st->next_page++);
+        n = (r.blocks > 0) ? (int)r.blocks : 1;
+        for (b = 0; b < n; b++) {
+            int rc = board_map_page(self, (unsigned char)(w + b), st->next_page++);
+            if (rc != MM_OK) return rc;
+        }
+        return MM_OK;
     }
     if (mode == MM_MODE_ROM) return MM_UNSUP;   /* TODO: unmap window */
     return MM_UNSUP;                            /* MM_MODE_RO: card can't shadow ROM */

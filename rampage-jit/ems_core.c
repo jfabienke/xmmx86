@@ -224,9 +224,19 @@ unsigned char ems_map_page(unsigned int handle, unsigned int logical, unsigned c
  *============================================================================*/
 unsigned char ems_dealloc(unsigned int handle)
 {
-    unsigned int p, next;
+    unsigned int p, next, w;
 
-    if (!handle_ok(handle)) return EMS_ERR_INVALID_HANDLE;
+    if (!handle_ok(handle))     return EMS_ERR_INVALID_HANDLE;
+    if (g_handle[handle].saved) return EMS_ERR_SAVE_MAP;      /* LIM 3.2/4.0: 0x86 */
+
+    /* Unmap any physical window currently pointing at a page owned by this handle
+     * so freed pages never stay physically mapped and alias future allocations. */
+    for (w = 0; w < g_ems_win_avail; w++) {
+        if (g_window[w] != EMS_NIL && g_window[w] < g_total_pages &&
+            g_owner[g_window[w]] == (unsigned char) handle) {
+            (void)window_set(EMS_NIL, (unsigned char) w);
+        }
+    }
 
     p = g_handle[handle].first;
     while (p != EMS_NIL) {
@@ -449,6 +459,13 @@ unsigned char ems_phys_restore(const unsigned int pages[EMS_PHYS_PAGES])
 {
     unsigned int w;
     unsigned char rc;
+    /* Pre-validate ALL entries before mutating any hardware window: rejects
+     * out-of-range page numbers AND prevents callers from mapping /EMSHIGH's
+     * pinned residency page (>= g_total_pages) via INT 67h AH=4Eh! */
+    for (w = 0; w < g_ems_win_avail; w++) {
+        if (pages[w] != EMS_NIL && pages[w] >= g_total_pages)
+            return EMS_ERR_CORRUPT_SRC;
+    }
     for (w = 0; w < g_ems_win_avail; w++) {   /* never touch a pinned window */
         rc = window_set(pages[w], (unsigned char) w);   /* EMS_NIL => unmap */
         if (rc != EMS_OK) return rc;
@@ -476,9 +493,9 @@ unsigned char ems_map_multi(unsigned int handle, unsigned int count,
 {
     unsigned int  i, frame = g_frame_seg;
 
+    if (!handle_ok(handle))      return EMS_ERR_INVALID_HANDLE;
     if (count == 0)              return EMS_OK;
     if (count > EMS_PHYS_PAGES)  return EMS_ERR_PHYS_RANGE;   /* only 4 windows */
-    if (!handle_ok(handle))      return EMS_ERR_INVALID_HANDLE;
 
     for (i = 0; i < count; i++) {
         unsigned int logical = pairs[2 * i];
@@ -487,7 +504,8 @@ unsigned char ems_map_multi(unsigned int handle, unsigned int count,
         unsigned char rc;
 
         if (by_segment) {
-            if (phys < frame) return EMS_ERR_PHYS_RANGE;
+            if (phys < frame || ((phys - frame) & 0x03FFu) != 0)
+                return EMS_ERR_PHYS_RANGE;                    /* must be 16 KB-aligned */
             window = (phys - frame) / 0x400u;
         } else {
             window = phys;
@@ -728,12 +746,14 @@ void ems_dispatch(ems_regs_t *r)
             for (w = 0; w < EMS_PHYS_PAGES; w++) snap[w] = get_word(r->ds, r->si + w * 2u);
             ems_set_ah(r, ems_phys_restore(snap));
             break;
-        case EMS_SUB_PMAP_GETSET:             /* ES:DI <- current, then DS:SI -> new */
+        case EMS_SUB_PMAP_GETSET: {           /* ES:DI <- current, DS:SI -> new (alias-safe!) */
+            unsigned int newmap[EMS_PHYS_PAGES];
+            for (w = 0; w < EMS_PHYS_PAGES; w++) newmap[w] = get_word(r->ds, r->si + w * 2u);
             ems_phys_snapshot(snap);
             for (w = 0; w < EMS_PHYS_PAGES; w++) put_word(r->es, r->di + w * 2u, snap[w]);
-            for (w = 0; w < EMS_PHYS_PAGES; w++) snap[w] = get_word(r->ds, r->si + w * 2u);
-            ems_set_ah(r, ems_phys_restore(snap));
+            ems_set_ah(r, ems_phys_restore(newmap));
             break;
+        }
         case EMS_SUB_PMAP_SIZE:               /* AL = save-array size in bytes */
             r->ax = (unsigned int)(((unsigned int)EMS_OK << 8) | (EMS_PHYS_PAGES * 2u));
             break;

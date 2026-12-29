@@ -261,24 +261,12 @@ int main(void)
     cs->shadow_set(2, SHADOW_DISABLED);
     chk("SCAMP DISABLED leaves RAMMAP untouched", cksim_get_reg(0x03) == 0x00);
 
-    /* NC region (DMA-safe non-cacheable window): base+size at index 0x0D/0x0E in
-     * 64 KB units (lifted from cache-kit config_nc_vlsi) -- the mm_make_noncacheable
-     * -> chip_nc_set -> nc_write path used to keep a DMA-NIC buffer coherent. */
-    chk("SCAMP advertises 1 NC region", cs->nc_count == 1);
-    chk("SCAMP NC granularity 64 KB", cs->nc_granularity == 64);
-    chk("nc_write(0, 4096KB, 128KB) OK", cs->nc_write(0, 4096UL, 128UL) == HAL_OK);
-    chk("  base reg 0x0D = 4096/64 = 64", cksim_get_reg(0x0D) == 64);
-    chk("  size reg 0x0E = 128/64 = 2", cksim_get_reg(0x0E) == 2);
-    {
-        nc_region_t nr;
-        chk("nc_read base = 4096 KB", cs->nc_read(0, &nr) == HAL_OK && nr.base_kb == 4096UL);
-        chk("nc_read size = 128 KB, active", nr.size_kb == 128UL && nr.active);
-    }
-    chk("nc_write rejects unaligned size", cs->nc_write(0, 4096UL, 100UL) == HAL_ERR_PARAM);
-    chk("nc_write rejects idx != 0", cs->nc_write(1, 4096UL, 128UL) == HAL_ERR_PARAM);
-    chk("unaligned/idx rejects didn't touch regs", cksim_get_reg(0x0D) == 64 && cksim_get_reg(0x0E) == 2);
-    chk("nc_clear(0) OK", cs->nc_clear(0) == HAL_OK);
-    chk("  clear -> size reg 0x0E = 0 (window off)", cksim_get_reg(0x0E) == 0);
+    /* SCAMP 0xEC/0xED reg 0x0E is ABAXS (A0000-BFFFF VGA shadow access): NEVER
+     * advertise NC or touch 0x0E! */
+    cksim_set_reg(0x0E, 0x00);
+    chk("SCAMP nc_count == 0 (0x0E is ABAXS VGA shadow)", cs->nc_count == 0);
+    chk("SCAMP nc_write returns UNSUP and preserves 0x0E",
+        cs->nc_write(0, 4096UL, 128UL) == HAL_ERR_UNSUP && cksim_get_reg(0x0E) == 0x00);
 
     printf("\n[VLSI TOPCAT /C=13]\n");
     cksim_reset(); cksim_set_ports(0xEC, 0xED);

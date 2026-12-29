@@ -157,8 +157,21 @@ int ems_detect_level(int arg)
 {
     int tier          = arg & 0xFF;
     unsigned char cap = (unsigned char)((arg >> 8) & 0xFF);
-    const board_descriptor_t *bd = bd_detect(tier);
+    const board_descriptor_t *bd;
 
+    /* If /EMSHIGH already pinned window 3 into the live engine's residency
+     * page, DO NOT re-run bd_count_pages() -- mapping page cnt-1 into window 0
+     * aliases the live engine at window 3 and clobbers byte 0 (`jmp xms_entry`)!
+     * g_det (in _DATA) was already populated by ems_uma_pin(). */
+    if (!g_ems_unpinned && g_det.bd != 0) {
+        g_ems_level = (g_det.pages >= EMS_AUTO_40_MIN_PAGES)
+                    ? EMS_VERSION_BCD : EMS_VERSION_32;
+        if (cap == EMS_VERSION_32)
+            g_ems_level = EMS_VERSION_32;
+        return (int)g_ems_level;
+    }
+
+    bd = bd_detect(tier);
     g_det.bd = bd;
     if (bd == 0) {                                  /* no recognized board */
         g_det.frame = 0;
@@ -195,6 +208,11 @@ unsigned int ems_uma_pin(int arg)
     const board_descriptor_t *bd;
     unsigned int cnt, port, val;
     int base;
+
+    /* ems_uma_pin runs BEFORE uma_find (engine not yet pinned in window 3):
+     * clear any prior pin state so re-detects in tests or retries probe fresh. */
+    g_ems_unpinned = 1u;
+    g_det.bd       = 0;
 
     if (ems_detect_level(arg) == 0) return 0;
     bd  = g_det.bd;

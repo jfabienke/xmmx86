@@ -48,6 +48,7 @@
 
         section _BSS class=BSS align=2
 loadall_save:   resb 102                ; saved physical 0x800..0x865 (DOS-owned)
+loadall_gdt:    resb 6                  ; saved SGDT (limit:2, base:3, pad:1)
 
         section _TEXT public align=16 class=CODE
 
@@ -83,7 +84,9 @@ _loadall_move:
         mov     [bx+OFF_BP], bp
         mov     [bx+OFF_SP], sp         ; SP at LOADALL (balanced push/pop below)
 
-        ; CS descriptor cache: base = CS<<4, code (0x9B), limit 0xFFFF
+        ; CS descriptor cache: base = CS<<4, real-mode RW access (0x93), limit 0xFFFF.
+        ; Real 286 silicon loads 0x93 (not 0x9B) on real-mode far transfers so CS:
+        ; writes do not fault #GP before the next far jump/retf reloads CS.
         mov     ax, cs
         mov     dx, ax
         shl     ax, 4
@@ -91,7 +94,7 @@ _loadall_move:
         mov     ax, dx
         shr     ax, 12
         mov     [bx+OFF_CS_DESC+2], al
-        mov     byte [bx+OFF_CS_DESC+3], 9Bh
+        mov     byte [bx+OFF_CS_DESC+3], 93h
         mov     word [bx+OFF_CS_DESC+4], 0FFFFh
 
         ; SS descriptor cache: base = SS<<4, data (0x93), limit 0xFFFF
@@ -105,15 +108,22 @@ _loadall_move:
         mov     byte [bx+OFF_SS_DESC+3], 93h
         mov     word [bx+OFF_SS_DESC+4], 0FFFFh
 
-        ; GDT (unused in real mode): base 0, limit 0xFFFF
-        xor     ax, ax
+        ; Preserve live GDTR across LOADALL (SGDT order: [limit:2][base:3][pad:1]
+        ; -> LOADALL order: [base:3][0][limit:2])
+        sgdt    [loadall_gdt]
+        mov     ax, [loadall_gdt+2]
         mov     [bx+OFF_GDT], ax
+        mov     al, [loadall_gdt+4]
         mov     [bx+OFF_GDT+2], al
-        mov     word [bx+OFF_GDT+4], 0FFFFh
+        mov     byte [bx+OFF_GDT+3], 0
+        mov     ax, [loadall_gdt+0]
+        mov     [bx+OFF_GDT+4], ax
 
         ; IDT: real-mode IVT base 0, limit 0x3FF (so post-LOADALL sti is safe)
+        xor     ax, ax
         mov     [bx+OFF_IDT], ax
         mov     [bx+OFF_IDT+2], al
+        mov     byte [bx+OFF_IDT+3], 0
         mov     word [bx+OFF_IDT+4], 03FFh
 
         ; --- save physical 0x800..0x865 -> loadall_save (DGROUP) ---

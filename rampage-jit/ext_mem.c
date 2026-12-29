@@ -9,64 +9,65 @@
 
 #include "ext_mem.h"
 
+/*--- boot-time INT 15h AH=88h capture (set by xmmeng.asm before init) ------*/
+static unsigned int g_boot_ext_kb    = 0;
+static int          g_boot_ext_valid = 0;
+
+void ext_mem_set_boot_kb(unsigned int kb, int valid)
+{
+    g_boot_ext_kb    = kb;
+    g_boot_ext_valid = valid ? 1 : 0;
+}
+
 /*--- sizing ----------------------------------------------------------------*/
 #if defined(__WATCOMC__)
 #include <conio.h>
 #pragma intrinsic(inp, outp)        /* emit IN/OUT inline -- no inp_/outp_ lib calls */
 
-/* INT 15h AH=88h -> AX = KB of contiguous extended memory above 1 MB; CF set if
- * the call is unsupported. We run at device-init, before any XMM hooks INT 15h,
- * so the BIOS value is the true installed size.
- *
- * A #pragma aux inline INT replaces int86(): issuing this one software interrupt
- * directly avoids dragging the C runtime's general INT-dispatch machinery
- * (int86_/int86x_/_DoINTR_/segread_/__PIA, ~900 bytes) into the resident engine.
- * Returns DX:AX as an unsigned long -- DX = 1 if CF was set (unsupported), else 0;
- * AX = KB of extended memory. */
+/* INT 15h AH=88h -> DX:AX where DX = 1 if CF set (unsupported), else 0; AX = KB. */
 extern unsigned long bios_ext_int15(void);
 #pragma aux bios_ext_int15 =        \
     "mov  ah, 88h"                  \
+    "clc"                           \
     "int  15h"                      \
     "sbb  dx, dx"                   \
     "neg  dx"                       \
     value  [dx ax]                  \
     modify [ax bx cx dx];
 
-static unsigned long bios_ext_kb(void)
-{
-    unsigned long v = bios_ext_int15();   /* DX:AX; DX != 0 means CF set (unsupported) */
-    return (v >= 0x10000UL) ? 0UL : v;
-}
-
-/* CMOS extended-memory size (KB): register 0x17 low byte, 0x18 high byte. */
-static unsigned char cmos_read(unsigned char reg)
-{
-    outp(0x70, reg);
-    return (unsigned char) inp(0x71);
-}
+/* Atomic CMOS read (CLI protects index port 0x70 -> data port 0x71 from IRQs). */
+static unsigned char cmos_read_cli(unsigned char reg);
+#pragma aux cmos_read_cli =         \
+    "pushf"                         \
+    "cli"                           \
+    "out  70h, al"                  \
+    "in   al, 71h"                  \
+    "popf"                          \
+    parm   [al]                     \
+    value  [al];
 
 static unsigned long cmos_ext_kb(void)
 {
-    unsigned long lo = (unsigned long) cmos_read(0x17);
-    unsigned long hi = (unsigned long) cmos_read(0x18);
+    unsigned long lo = (unsigned long) cmos_read_cli(0x17);
+    unsigned long hi = (unsigned long) cmos_read_cli(0x18);
     return (hi << 8) | lo;
 }
 
 unsigned long ext_mem_size_kb(void)
 {
-    unsigned long kb = bios_ext_kb();   /* preferred: the documented BIOS call */
-    if (kb == 0UL) kb = cmos_ext_kb();  /* fallback: raw CMOS                   */
-    return kb;
+    unsigned long v;
+    if (g_boot_ext_valid) return (unsigned long) g_boot_ext_kb;
+    v = bios_ext_int15();               /* DX != 0 => CF=1 (unsupported) */
+    if (v >= 0x10000UL) return cmos_ext_kb();  /* fallback ONLY when CF=1! */
+    return v;                           /* CF=0, AX=0 => genuinely 0 KB free */
 }
 
 #ifdef DMA_NIC
-/* INT 15h AX=E801h -> AX = KB of extended memory in the 1-16 MB range (BX = 64 KB
- * blocks above 16 MB, which we ignore -- ISA DMA can't reach past 16 MB anyway).
- * E801's 1-16 MB field is split precisely at the 15-16 MB hole boundary, so it is
- * our hole-honoring cap. CF set (DX=1 here) => unsupported (pre-~1994 BIOS). */
+/* INT 15h AX=E801h -> AX = KB of extended memory in the 1-16 MB range. */
 extern unsigned long bios_ext_e801(void);
 #pragma aux bios_ext_e801 =         \
     "mov  ax, 0E801h"               \
+    "clc"                           \
     "int  15h"                      \
     "sbb  dx, dx"                   \
     "neg  dx"                       \
@@ -75,16 +76,22 @@ extern unsigned long bios_ext_e801(void);
 
 static unsigned long bios_ext_e801_kb(void)
 {
-    unsigned long v = bios_ext_e801();   /* DX:AX; DX != 0 => CF (unsupported) */
+    unsigned long v = bios_ext_e801();
     return (v >= 0x10000UL) ? 0UL : v;
 }
 
 unsigned long ext_hole_honoring_kb(unsigned long reported_kb)
 {
     unsigned long cap  = reported_kb;
-    unsigned long e801 = bios_ext_e801_kb();   /* 1-16 MB extent, honors the hole */
-    unsigned long h88  = bios_ext_kb();        /* contiguous, stops at first hole  */
-    if (e801 && e801 < cap) cap = e801;        /* clamp only; never raise          */
+    unsigned long e801 = bios_ext_e801_kb();
+    unsigned long h88;
+    if (g_boot_ext_valid) {
+        h88 = (unsigned long) g_boot_ext_kb;
+    } else {
+        unsigned long v = bios_ext_int15();
+        h88 = (v >= 0x10000UL) ? 0UL : v;
+    }
+    if (e801 && e801 < cap) cap = e801;
     if (h88  && h88  < cap) cap = h88;
     return cap;
 }

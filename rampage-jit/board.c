@@ -59,11 +59,11 @@ const board_descriptor_t board_lotech_2mb = {
     0, 0                   /* prog_frame, chipset_enable */
 };
 
-/* PicoMEM (EMS mode): Lo-tech-compatible but base 0x268, frame D000/E000,
- * up to 256 pages, readable registers. */
+/* PicoMEM (EMS mode): Lo-tech-compatible, base 0x268, frame D000/E000,
+ * up to 255 pages (0..254; 0xFF is unmap_value), readable registers. */
 const board_descriptor_t board_picomem_ems = {
     "PicoMEM (EMS)", EMIT_CONSECUTIVE,
-    0x0268, 0xE000, 4, 255, 0, 0x00, 0xFF,
+    0x0268, 0xE000, 4, 254, 0, 0x00, 0xFF,
     COMMIT_NONE, 0, 1, 8,  /* readable; bus_width 8-bit ISA */
     BUS8,                  /* slot_compat: native 8-bit */
     0, 0                   /* prog_frame, chipset_enable */
@@ -616,6 +616,7 @@ int bd_unmap_io(const board_descriptor_t *bd, unsigned char window,
 
 int bd_window_for_seg(const board_descriptor_t *bd, unsigned int seg)
 {
+    if ((seg & 0x03FFu) != 0u) return -1;            /* must be 16 KB-aligned */
     switch (bd->emitter) {
     case EMIT_AST_RAMPAGE:
         /* window = seg_hi >> 2 = seg >> 10  (0xD000 -> 52) */

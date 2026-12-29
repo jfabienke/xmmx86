@@ -80,10 +80,13 @@ link_eng() {   # $1=out  $2=OFFSET clause ("" for base 0)  $3=map opt  $4=objs
 
 derive_reloc() {  # $1=base0 $2=base+0x800 $3=base+0x1000 $4=out
   B0="$1" B8="$2" B16="$3" OUT="$4" python3 -c '
-import os
+import os, sys
 def rd(p): return open(p,"rb").read()
 b0,b8,b16 = rd(os.environ["B0"]), rd(os.environ["B8"]), rd(os.environ["B16"])
-n = min(len(b0), len(b8), len(b16))
+if not (len(b0) == len(b8) == len(b16) and len(b0) > 0):
+    sys.stderr.write("ERROR: derive_reloc length mismatch: %d / %d / %d\n" % (len(b0), len(b8), len(b16)))
+    sys.exit(1)
+n = len(b0)
 def w(b,i): return b[i] | (b[i+1] << 8)
 out = bytearray(); cnt = 0
 for i in range(0, n - 1):
@@ -257,7 +260,7 @@ fi
 # no-ops on machines with no recognized shadow chipset, so it is harmless there.
 # The blob is INIT-only (reclaimed, zero resident bytes) but adds ~8 KB to the .SYS
 # file on disk. Build the lean, byte-identical resident (no chipset UMBs) with NOCHIP=1.
-if [ -z "$NOCHIP" ]; then CHIP=1; fi
+if [ -z "$NOCHIP" ] && [ -z "$CACHE" ]; then CHIP=1; fi
 CHIP_STUB=""
 if [ -n "$CHIP" ]; then
   echo "== CHIP: building the chipset shadow-RAM UMB blob (default; NOCHIP=1 to omit) =="
@@ -285,7 +288,7 @@ if [ -n "$CHIP" ]; then
   for c in chipset_umb ck286 ck_shadow ck_io umamap uma_io; do
     wcc $CFLAGS -dXMM_TIER=1 $DMAD $PCID -fo=$c.chip.obj $c.c
   done
-  nasm -f obj chip_head.asm -o chip_head.obj
+  nasm -f obj $PCID chip_head.asm -o chip_head.obj
   CHIPOBJS="chip_head.obj,chipset_umb.chip.obj,ck286.chip.obj,ck_shadow.chip.obj,ck_io.chip.obj,umamap.chip.obj,uma_io.chip.obj${DMAOBJ}${PCIOBJ}"
   link_eng eng_chip.bin  ""             "op map=eng_chip.map" "$CHIPOBJS"
   link_eng eng_chipa.bin "OFFSET=0x800"  ""                   "$CHIPOBJS"
@@ -315,7 +318,12 @@ HIGH=""                                   # load-high is AUTO since the #73 prom
 nasm -f obj -dENG_END0=$E0 -dENG_END1=$E1 -dENG_END2=$E2 $EMS_STUB $CACHE_STUB $CHIP_STUB $HIGH xmmx86.asm -o xmmx86.obj
 wlink op quiet ORDER CLNAME CODE CLNAME ITEXT format raw bin name xmmx86.sys file xmmx86.obj
 
-echo "built xmmx86.sys ($(wc -c < xmmx86.sys) bytes)  high=auto${EMS:+  EMS=on}"
+SYSSZ=$(wc -c < xmmx86.sys | tr -d '[:space:]')
+if [ "$SYSSZ" -ge 65536 ]; then
+  echo "ERROR: xmmx86.sys ($SYSSZ bytes) exceeds 64 KB single-segment limit!"
+  exit 1
+fi
+echo "built xmmx86.sys ($SYSSZ bytes)  high=auto${EMS:+  EMS=on}"
 
 # tidy the per-tier intermediates (keep the maps + reloc/bin for inspection;
 # keep eng_ems.bin + reloc_ems.bin -- the stub incbin's them)

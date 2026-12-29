@@ -137,9 +137,11 @@ unsigned int dma_mark_noncacheable(unsigned long base_kb, unsigned long size_kb)
 int          dma_span_is_dram(unsigned long base_phys, unsigned long len);
 int          dma_readback_ok(const unsigned int *wrote, const unsigned int *got, int n);
 #if !defined(__WATCOMC__)
-/* host-only sim for the SCAMP register file (test_dma_nc.c) */
+/* host-only sim for the NC register file (test_dma_nc.c) */
 void          dma_nc_sim_reset(void);
-void          dma_nc_sim_scamp(unsigned char sig);   /* present + reg0 = sig */
+void          dma_nc_sim_scamp(unsigned char sig);   /* SCAMP (no NC reg; 0x0E is ABAXS) */
+void          dma_nc_sim_scat(void);                 /* SCAT 0x22/0x23 (0x1C boundary)   */
+void          dma_nc_sim_forex(void);                /* Forex 0x22/0x23 (0x15 boundary)  */
 unsigned char dma_nc_sim_reg(unsigned char reg);
 #endif
 

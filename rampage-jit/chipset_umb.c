@@ -24,28 +24,102 @@
 
 #include "umamap.h"
 #include "ck_hal.h"
+#ifdef PCI_CHIP
+#include "ck_pci.h"
+#endif
 
 #define UMA_C0000_SEG   0xC000u    /* shadow region 0 == C0000 (ck286 convention) */
 #define UMA_BLK_PARA    0x400u     /* 16 KB in paragraphs                          */
 
+extern unsigned int ck_shadow_reclaimed_kb(void);
+extern void         ck_shadow_reset_reclaimed(void);
+
+/* User /EXCLUDE= / /ADAPTER* ranges passed by chip_head.asm (max 4 pairs).
+ * Lives in _DATA (initialized non-zero sentinel? chip_head.asm calls
+ * chipset_umb_clear_excl() unconditionally before populating). */
+#define CHIP_MAX_USER_EXCL 4
+static struct { unsigned int lo, hi; } g_user_excl[CHIP_MAX_USER_EXCL];
+static int g_user_excl_n = 0;
+
+void chipset_umb_clear_excl(void) { g_user_excl_n = 0; }
+void chipset_umb_add_excl(unsigned int lo, unsigned int hi)
+{
+    if (g_user_excl_n < CHIP_MAX_USER_EXCL && lo < hi) {
+        g_user_excl[g_user_excl_n].lo = lo;
+        g_user_excl[g_user_excl_n].hi = hi;
+        g_user_excl_n++;
+    }
+}
+
+unsigned int chipset_umb_reclaimed_kb(void)
+{
+    return ck_shadow_reclaimed_kb();
+}
+
+/* Expand an arbitrary [lo, hi) paragraph range into every 16 KB UMA block it
+ * overlaps (even partial/unaligned ranges < 16 KB). */
+static void add_excl_range(unsigned int *excl, int *nexcl,
+                           unsigned int lo, unsigned int hi)
+{
+    unsigned long s, e;
+    if (lo >= hi) return;
+    s = (unsigned long)lo & ~((unsigned long)UMA_BLK_PARA - 1UL);
+    e = ((unsigned long)hi + (UMA_BLK_PARA - 1UL)) & ~((unsigned long)UMA_BLK_PARA - 1UL);
+    for (; s < e && s < 0x10000UL && *nexcl < UMA_BLOCKS; s += UMA_BLK_PARA) {
+        if (s >= UMA_FIRST_SEG) excl[(*nexcl)++] = (unsigned int)s;
+    }
+}
+
+/* Return whether ALL 16 KB blocks sharing the hardware shadow-enable bit with
+ * `region` are UMA_EMPTY. Prevents coarse-granular chipsets (32/64/128/192 KB)
+ * from mapping uninitialized DRAM over a live VGA/option/system ROM sibling! */
+static int group_all_empty(const chipset_ops_t *cs, const uma_map_t *map, int region)
+{
+    int first = region, count = 1, r;
+
+#ifdef PCI_CHIP
+    if (cs == &ops_pci) {
+        count = pci_region_granularity(region, &first);
+    } else
+#endif
+    if (cs == &ops_sis_85c310) {
+        /* c17: C000-CFFF = 64 KB (regions 0..3); D000-DFFF enables C+D = 128 KB (0..7) */
+        first = 0;
+        count = (region >= 4) ? 8 : 4;
+    } else if (cs == &ops_vlsi_vl82c20x || cs == &ops_ct_neat) {
+        /* 64 KB granularity */
+        first = region & ~3;
+        count = 4;
+    } else if (cs == &ops_ct_scat || cs == &ops_sis_85c401 || cs == &ops_forex_frx36c300) {
+        /* 32 KB ROMCS / WP granularity */
+        first = region & ~1;
+        count = 2;
+    }
+
+    for (r = first; r < first + count; r++) {
+        unsigned int seg = UMA_C0000_SEG + (unsigned int)r * UMA_BLK_PARA;
+        int idx = (int)((seg - UMA_FIRST_SEG) / UMA_BLK_PARA);
+        if (idx < 0 || idx >= UMA_BLOCKS) return 0;
+        if (map->cls[idx] != UMA_EMPTY)   return 0;
+    }
+    return 1;
+}
+
 #ifdef DMA_GATE
-/* Opt-in (DMAGATE=1): before offering a shadowed block as a UMB, prove an 8237
- * DMA cycle can reach it -- a block the CPU can write but DMA cannot is unsafe
- * for disk/floppy/NIC buffers. Self-calibrating + fail-open: if the DMA test is
- * untrusted on this machine (e.g. an emulator without an autonomous 8237, or a
- * chipset without mem-to-mem) the gate disables itself and nothing is excluded.
- * See dma_probe.c. */
 #include "dma_probe.h"
 #if defined(__WATCOMC__)
 #include <i86.h>
-static unsigned char dma_scratch[64];   /* [0..15]=DMA source, [32..47]=control */
+/* 128-byte buffer guarantees a 48-byte aligned slice that NEVER straddles a
+ * 64 KB physical boundary (required by the 8237 16-bit address counter). */
+static unsigned char dma_scratch[128];
 #endif
 static void umb_dma_gate_init(void)
 {
 #if defined(__WATCOMC__)
     unsigned char far *p = (unsigned char far *)dma_scratch;
     unsigned long base = ((unsigned long)FP_SEG(p) << 4) + FP_OFF(p);
-    dma_probe_init(base, base + 32);
+    if ((base & 0xFFFFUL) > (0x10000UL - 48UL)) base += 64UL;
+    dma_probe_init(base, base + 32UL);
 #else
     dma_probe_init(0x8000UL, 0x8100UL);    /* host sim: fixed conventional scratch */
 #endif
@@ -64,15 +138,15 @@ unsigned int chipset_umb_provision(unsigned int excl_seg, unsigned int excl_para
     int           nexcl = 0, ncand, i;
     unsigned int  done = 0;
 
+    ck_shadow_reset_reclaimed();
     cs = ck286_detect();
     if (cs == 0 || cs->shadow_regions == 0) return 0;   /* no shadow-UMB chipset */
 
-    /* Expand the reserved frame into its 16 KB block segments. */
-    {
-        unsigned int s = excl_seg, p = excl_para;
-        for (; p >= UMA_BLK_PARA && nexcl < UMA_BLOCKS; s += UMA_BLK_PARA, p -= UMA_BLK_PARA)
-            excl[nexcl++] = s;
-    }
+    /* Expand the reserved board frame AND all user /EXCLUDE= ranges. */
+    if (excl_para > 0 && (unsigned long)excl_seg + excl_para <= 0x10000UL)
+        add_excl_range(excl, &nexcl, excl_seg, (unsigned int)(excl_seg + excl_para));
+    for (i = 0; i < g_user_excl_n; i++)
+        add_excl_range(excl, &nexcl, g_user_excl[i].lo, g_user_excl[i].hi);
 
     uma_scan(&map, excl, nexcl);                        /* classify: skip ROM/video/excl */
     ncand = uma_umb_candidates(&map, cand, UMA_BLOCKS);
@@ -87,6 +161,7 @@ unsigned int chipset_umb_provision(unsigned int excl_seg, unsigned int excl_para
         if (seg < UMA_C0000_SEG) continue;              /* A/B video: not a shadow region */
         region = (int)((seg - UMA_C0000_SEG) / UMA_BLK_PARA);
         if (region >= (int)cs->shadow_regions) continue;
+        if (!group_all_empty(cs, &map, region)) continue; /* never shadow over live ROM sibling! */
         if (cs->shadow_set(region, SHADOW_RW) != HAL_OK) continue;
 #ifdef DMA_GATE
         if (!uma_verify_block(seg) ||                    /* aliased/partial-decode shadow */

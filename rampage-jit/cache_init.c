@@ -128,9 +128,16 @@ unsigned long cache_uma_pin(int tier)
  * copy thunk is IF-preserving for exactly this reason. One-time, on the first
  * XMS call, riding the same lazy g_xfer window as cache_probe_extent.
  *--------------------------------------------------------------------------*/
-#define BENCH_SMALL   512UL      /* small sample: copy this many bytes/rep   */
-#define BENCH_BIG    4096UL      /* big sample:   copy this many bytes/rep   */
-#define BENCH_REP      16        /* reps/sample (more PIT counts -> less noise) */
+/* Smaller 8 KB total sample (2048 B x 4 reps) stays well under PIT Mode 3's
+ * 27.46 ms wrap period even on a 6 MHz 286 ISA card and keeps CLI < 10 ms. */
+#define BENCH_SMALL   256UL      /* small sample: copy this many bytes/rep   */
+#define BENCH_BIG    2048UL      /* big sample:   copy this many bytes/rep   */
+#define BENCH_REP       4        /* reps/sample                              */
+
+static unsigned int ci_irq_save_cli(void);
+#pragma aux ci_irq_save_cli = "pushf" "pop ax" "cli" value [ax];
+static void ci_irq_restore(unsigned int f);
+#pragma aux ci_irq_restore = "push ax" "popf" parm [ax];
 
 /* PIT ch0 read-back latch: count is the live system-timer counter, decremented
  * at 1.193182 MHz. Latch (cmd 0x00 = latch ch0), then read lo,hi from 0x40. */
@@ -143,20 +150,20 @@ static unsigned int pit_read(void)
     return (unsigned int) lo | ((unsigned int) hi << 8);
 }
 
-/* Time BENCH_REP borrowed-mover copies of `len` bytes dst<-src under cli; the
- * count returned is PIT ticks elapsed (counter counts DOWN, hence c0-c1). */
+/* Time BENCH_REP borrowed-mover copies of `len` bytes dst<-src under cli;
+ * preserves caller IF via pushf/popf instead of forcing STI. */
 static unsigned int bench_copy(unsigned long dst, unsigned long src, unsigned int len)
 {
-    unsigned int c0, c1, k;
+    unsigned int c0, c1, k, flags;
     g_cache_cfg.bench_dst = dst;
     g_cache_cfg.bench_src = src;
     g_cache_cfg.bench_len = len;
-    _disable();
+    flags = ci_irq_save_cli();
     c0 = pit_read();
     for (k = 0; k < BENCH_REP; ++k)
         g_cache_cfg.copy();                 /* IF-preserving thunk -> stays cli */
     c1 = pit_read();
-    _enable();
+    ci_irq_restore(flags);
     return (unsigned int) ((c0 - c1) & 0xFFFFU);
 }
 

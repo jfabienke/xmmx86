@@ -172,10 +172,10 @@ int main(void)
     cksim_board_set_installed(0u);
     check("count: no RAM at page 0 -> 0",            bd_count_pages(&board_ems5150t) == 0u);
 
-    /* consecutive (PicoMEM) full population -> max_page+1 = 256 */
+    /* consecutive (PicoMEM) full population -> max_page+1 = 255 (0xFF is unmap_value) */
     cksim_reset();
-    cksim_board_install(0x0268, 0 /*consecutive*/, 4, 255);
-    check("count: full PicoMEM -> 256 pages",        bd_count_pages(&board_picomem_ems) == 256u);
+    cksim_board_install(0x0268, 0 /*consecutive*/, 4, 254);
+    check("count: full PicoMEM -> 255 pages (0xFF unmap)", bd_count_pages(&board_picomem_ems) == 255u);
 
     /* non-probeable family (AST: no window-0 page-register port) -> 0 */
     cksim_reset();

@@ -361,6 +361,10 @@ int main(void)
         check("lean: 44h map still OK", AH(r) == EMS_OK);
         r = call(EMS_FN_SAVE_MAP, 0, 0, h);
         check("lean: 47h save still OK", AH(r) == EMS_OK);
+        r = call(EMS_FN_DEALLOC, 0, 0, h);
+        check("lean: 45h dealloc with saved map -> 0x86", AH(r) == EMS_ERR_SAVE_MAP);
+        r = call(EMS_FN_RESTORE_MAP, 0, 0, h);
+        check("lean: 48h restore still OK", AH(r) == EMS_OK);
         r = callf(EMS_FN_ALL_PAGES, 0, 0, 0, 0, 0, 0x3A00u, 0);  /* 4Dh: 3.2, not gated */
         check("lean: 4Dh all-pages still OK", AH(r) == EMS_OK);
         r = call(EMS_FN_DEALLOC, 0, 0, h);

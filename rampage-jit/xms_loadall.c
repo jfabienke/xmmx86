@@ -44,9 +44,23 @@ unsigned long loadall_chunk_bytes(unsigned long remaining)
 }
 
 #if defined(__WATCOMC__)
+static unsigned int la_irq_save_cli(void);
+#pragma aux la_irq_save_cli = "pushf" "pop ax" "cli" value [ax];
+static void la_irq_restore(unsigned int f);
+#pragma aux la_irq_restore = "push ax" "popf" parm [ax];
+
+/* Static DGROUP bounce buffers (safe under CLI and immune to SS != DS). */
+static unsigned char la_sb[2];
+static unsigned char la_db[2];
+
 int loadall_xfer(unsigned long dst_lin, unsigned long src_lin, unsigned long len)
 {
     unsigned char buf[LOADALL_BUF_SIZE];
+    /* 286 LOADALL is strictly 24-bit (16 MB ceiling); refuse wrapping spans. */
+    if (len > 0x1000000UL || src_lin > 0x1000000UL - len ||
+        dst_lin > 0x1000000UL - len) {
+        return -1;
+    }
     while (len >= 2UL) {
         unsigned long chunk = loadall_chunk_bytes(len) & ~1UL;
         unsigned int  words = (unsigned int)(chunk >> 1);
@@ -58,23 +72,33 @@ int loadall_xfer(unsigned long dst_lin, unsigned long src_lin, unsigned long len
         len     -= chunk;
     }
     if (len == 1UL) {
-        /* Copy the single trailing odd byte via a 2-byte read-modify-write so
-         * general g_xfer odd-length callers match the host byte model. */
-        unsigned char sb[2], db[2];
-        unsigned long s_lin = ((unsigned long) FP_SEG((void __far *) sb) << 4) +
-                              (unsigned long) FP_OFF((void __far *) sb);
-        unsigned long d_lin = ((unsigned long) FP_SEG((void __far *) db) << 4) +
-                              (unsigned long) FP_OFF((void __far *) db);
+        /* Copy the single trailing odd byte atomically under CLI. Align the
+         * 2-byte word downward on 64 KB boundaries (e.g. 0x9FFFF / 0xFFFFFF)
+         * so we never touch an adjacent segment, VGA latch, or wrap 24-bit
+         * 0xFFFFFF + 1 onto IVT 0x000000! */
+        unsigned long s_base = (src_lin > 0UL && (src_lin & 0xFFFFUL) == 0xFFFFUL)
+                               ? (src_lin - 1UL) : src_lin;
+        unsigned long d_base = (dst_lin > 0UL && (dst_lin & 0xFFFFUL) == 0xFFFFUL)
+                               ? (dst_lin - 1UL) : dst_lin;
+        unsigned int  s_idx  = (unsigned int)(src_lin - s_base);
+        unsigned int  d_idx  = (unsigned int)(dst_lin - d_base);
+        unsigned long s_lin  = ((unsigned long) FP_SEG((void __far *) la_sb) << 4) +
+                               (unsigned long) FP_OFF((void __far *) la_sb);
+        unsigned long d_lin  = ((unsigned long) FP_SEG((void __far *) la_db) << 4) +
+                               (unsigned long) FP_OFF((void __far *) la_db);
+        unsigned int  flags  = la_irq_save_cli();
+
         memset(buf, 0, sizeof buf);
-        loadall_build_move(buf, src_lin, s_lin, 1u);
+        loadall_build_move(buf, s_base, s_lin, 1u);
         loadall_move(buf);
         memset(buf, 0, sizeof buf);
-        loadall_build_move(buf, dst_lin, d_lin, 1u);
+        loadall_build_move(buf, d_base, d_lin, 1u);
         loadall_move(buf);
-        db[0] = sb[0];
+        la_db[d_idx] = la_sb[s_idx];
         memset(buf, 0, sizeof buf);
-        loadall_build_move(buf, d_lin, dst_lin, 1u);
+        loadall_build_move(buf, d_lin, d_base, 1u);
         loadall_move(buf);
+        la_irq_restore(flags);
     }
     return 0;
 }

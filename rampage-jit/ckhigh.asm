@@ -16,7 +16,7 @@
 
 running_high_:
         mov     ax, cs
-        cmp     ax, 0F800h
+        cmp     ax, 0FF00h
         jb      .low
         mov     ax, 1
         ret

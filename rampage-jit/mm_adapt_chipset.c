@@ -38,11 +38,17 @@ static int seg_to_region(const chipset_ops_t *ops, unsigned int seg)
 static int chip_block_set(mm_provider_t *self, mm_region_t r, int mode)
 {
     const chipset_ops_t *ops = (const chipset_ops_t *)self->priv;
-    int idx;
+    int idx, b, n;
     if (ops->shadow_regions == 0) return MM_UNSUP;
     idx = seg_to_region(ops, r.seg);
     if (idx < 0) return MM_ERR_PARAM;
-    return ops->shadow_set(idx, mode);   /* MM_MODE_* == SHADOW_* */
+    n = (r.blocks > 0) ? (int)r.blocks : 1;
+    if (idx + n > ops->shadow_regions) return MM_ERR_PARAM;
+    for (b = 0; b < n; b++) {
+        int rc = ops->shadow_set(idx + b, mode);   /* MM_MODE_* == SHADOW_* */
+        if (rc != HAL_OK) return rc;
+    }
+    return MM_OK;
 }
 
 static int chip_block_get(mm_provider_t *self, unsigned int seg, int *mode)

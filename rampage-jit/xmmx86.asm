@@ -81,11 +81,13 @@ header:
 rh_off    dw    0
 rh_seg    dw    0
 old_2f    dd    0
+old_15    dd    0                        ; chained INT 15h vector (tier >= 1)
 eng_entry dd    0                        ; far ptr to the engine (UMB:0, or low fallback)
+cur_tier  db    0                        ; CPU tier (0=8086, 1=286, 2=386+)
+boot_ext_ok db  0                        ; 1 iff INT 15h AH=88h succeeded at DEVICE= INIT
+boot_ext_kb_v dw 0                       ; INT 15h AH=88h KB minus any REMP384 teardown
 ; A placed init-only blob (EMS on tier 0, or RAM-board caching on tier 1/2) needs
-; cur_tier + a resident copy of the engine extent. NEED_BLOBINIT gates the shared
-; state; the per-blob state follows under its own switch. The two are tier-
-; exclusive, so they are never both placed (but a build may carry both).
+; a resident copy of the engine extent.
 %ifdef EMS
 %define NEED_BLOBINIT 1
 %endif
@@ -93,7 +95,6 @@ eng_entry dd    0                        ; far ptr to the engine (UMB:0, or low 
 %define NEED_BLOBINIT 1
 %endif
 %ifdef NEED_BLOBINIT
-cur_tier  db    0                        ; CPU tier (0/1/2): EMS on tier 0, caching on 1/2
 r_engend     dw 0                        ; RESIDENT copy of sel_engend: the _ITEXT sel_* are
                                          ; clobbered by the engine copy-down + *_reloc_copy,
                                          ; so the post-copy resident-end math must not re-read them
@@ -141,6 +142,7 @@ cache_cur_base dw 0                      ; current base of the in-image blob rel
                                          ; UMA-pin pre-pass relocates the image for blob_cache and
                                          ; runs it in place, so relocation must be delta-composable
 pin_pool_v     dw 0                      ; #73: pool page count when board UMA was pinned (0 = none)
+pin_frame_v    dw 0                      ; 64 KB base frame seg of pinned board (for CHIP exclude)
 board_flag     db 0                      ; board axis: 1 = INIT detect found a board -> x-variant
                                          ; engine selected, blob placed, CACHE_PARA reserved
 CACHE_OFF_SEED   equ 0                   ; caching blob entry offsets (cache_head.asm ABI)
@@ -168,7 +170,9 @@ strategy:
         retf
 
 interrupt:
-        ; 8086-safe (a real 8088 has no #UD trap): save/restore GP regs explicitly. #69
+        ; 8086-safe (a real 8088 has no #UD trap): save/restore GP regs + FLAGS. #69
+        pushf
+        cld
         push    ax
         push    cx
         push    dx
@@ -196,6 +200,7 @@ interrupt:
         pop     dx
         pop     cx
         pop     ax
+        popf
         retf
 
 ;----------------------------------------------------------------------------
@@ -206,9 +211,15 @@ int2f_handler:
         je      .installed
         cmp     ax, 4310h
         je      .getentry
+        cmp     word [cs:old_2f+2], 0
+        jnz     .chain2f
+        cmp     word [cs:old_2f], 0
+        jz      .ret2f
+.chain2f:
         jmp     far [cs:old_2f]
 .installed:
         mov     al, 80h
+.ret2f:
         iret
 .getentry:
         push    cs
@@ -217,9 +228,38 @@ int2f_handler:
         iret
 
 ;----------------------------------------------------------------------------
-; xms_entry trampoline (resident). Far-jmp to wherever the engine lives.
+; INT 15h handler (resident, hooked on tier >= 1): report 0 KB extended memory
+; for AH=88h so later INT 15h clients (VDISK/caches/extenders) do not double-
+; allocate the XMS pool. Chain all other functions to old_15.
+;----------------------------------------------------------------------------
+int15_handler:
+        cmp     ah, 88h
+        je      .ext0
+        cmp     word [cs:old_15+2], 0
+        jnz     .chain15
+        cmp     word [cs:old_15], 0
+        jz      .ret15
+.chain15:
+        jmp     far [cs:old_15]
+.ext0:
+        xor     ax, ax
+        push    bp
+        mov     bp, sp
+        and     byte [bp+6], 0FEh       ; clear caller CF on IRET frame
+        pop     bp
+.ret15:
+        iret
+
+;----------------------------------------------------------------------------
+; xms_entry trampoline (resident): XMS 2.0/3.0 mandatory hookable 5-byte header
+; (EB 03 90 90 90 = jmp short $+5; nop; nop; nop) before the far jmp.
 ;----------------------------------------------------------------------------
 xms_entry_tramp:
+        jmp     short .xms_go
+        nop
+        nop
+        nop
+.xms_go:
         jmp     far [cs:eng_entry]
 
 %ifdef EMS
@@ -399,11 +439,11 @@ cache_present:
         mov     es, [cs:eng_entry+2]
         mov     bx, [cs:eng_entry]
         mov     ax, [cs:cache_seg]
-        mov     [es:bx+8], ax           ; boot_cache_seg
+        mov     [es:bx+12], ax          ; boot_cache_seg
         mov     ax, [cs:cache_base_off]
-        mov     [es:bx+10], ax          ; boot_cache_off
+        mov     [es:bx+14], ax          ; boot_cache_off
         mov     ax, [cs:pin_pool_v]
-        mov     [es:bx+12], ax          ; boot_pin_pool (#73: 0 = no board-UMA pin)
+        mov     [es:bx+16], ax          ; boot_pin_pool (#73: 0 = no board-UMA pin)
         pop     es
         mov     byte [cs:cache_kept], 1
         ret
@@ -502,6 +542,12 @@ finalize_low:
         pop     es
         mov     word [cs:eng_entry], init_base
         mov     [cs:eng_entry+2], cs
+        ; Pass DEVICE= INIT INT 15h AH=88h capture into engine boot header (offsets 8,10)
+        mov     ax, [cs:boot_ext_kb_v]
+        mov     [cs:init_base+8], ax
+        xor     ax, ax
+        mov     al, [cs:boot_ext_ok]
+        mov     [cs:init_base+10], ax
 %ifdef EMS
         call    ems_present             ; tier-0: place + probe the EMS blob (sets ems_kept + r_ems_end)
 %endif
@@ -540,9 +586,21 @@ init_base:
 do_init:
         call    parse_opts              ; /CLAIM= /EXCLUDE= /ADAPTER* /VERIFY (#72)
         call    detect_tier             ; AL = 0 (8086) / 1 (286) / 2 (386+)
-%ifdef NEED_BLOBINIT
-        mov     [cs:cur_tier], al       ; remember tier; ems_present/cache_present gate on it
-%endif
+        mov     [cs:cur_tier], al       ; remember tier (gates INT 15h, CHIP, EMS, CACHE)
+        ; Capture BIOS INT 15h AH=88h extended memory NOW (before CHIP REMP384
+        ; teardown and before hooking INT 15h AH=88h -> 0). Tier 1/2 only.
+        cmp     al, 1
+        jb      .no15cap
+        push    ax
+        mov     ah, 88h
+        clc
+        int     15h
+        jc      .no15cf
+        mov     [cs:boot_ext_kb_v], ax
+        mov     byte [cs:boot_ext_ok], 1
+.no15cf:
+        pop     ax
+.no15cap:
 %ifdef CACHE
         ; --- board axis of tier-tailoring: run the caching blob's I/O-only
         ;     DETECT in place in the load image BEFORE selecting the engine, so
@@ -600,15 +658,13 @@ do_init:
         ; the safe fallback. The probe window is conservative (D000..E000,
         ; 55AA-skip, /EXCLUDE= honored); opt out with /CLAIM=0-0 if a rig
         ; misbehaves.
+        ; Opt-out via /CLAIM=0-0 (or any empty range uma_lo >= uma_hi): skip all
+        ; UMA pinning, CHIP shadow provisioning, and uma_find -> straight to .low.
+        mov     ax, [cs:uma_lo]
+        cmp     ax, [cs:uma_hi]
+        jae     .low
+
 %ifdef CACHE
-        ; --- #73 board-backed UMA pre-pass: BEFORE uma_find, ask the caching blob
-        ;     to mint writable UMA out of a detected board -- pin its top two pages
-        ;     into frame windows 2+3 and leave them mapped. uma_find then finds a
-        ;     genuinely writable 32 KB run and the normal HIGH path does the rest.
-        ;     The blob runs IN PLACE in the load image: relocate its words for
-        ;     base = blob_cache (delta-tracked, so the final placement re-bases
-        ;     them) and far-call CACHE_OFF_UMAPIN. I/O + frame pokes only: INIT-
-        ;     safe. Returns DX:AX = (pool_pages << 16) | claim_seg, 0 = no pin.
         cmp     byte [cs:cur_tier], 1
         jb      .nopin                  ; caching (and pinning) is tier 1/2 only
         cmp     byte [cs:board_flag], 0
@@ -630,18 +686,11 @@ do_init:
         test    ax, ax
         jz      .nopin                  ; no board / not pinnable: probe as before
         mov     [cs:pin_pool_v], dx     ; pool pages (installed count minus the 2 pinned)
+        and     ax, 0F000h              ; 64 KB board frame base (excludes unmapped W0+W1 from CHIP)
+        mov     [cs:pin_frame_v], ax
 .nopin:
 %endif
 %ifdef EMS
-        ; --- /EMSHIGH pre-pass (opt-in): BEFORE uma_find, ask the EMS blob to
-        ;     pin its frame's TOP page into window 3 and leave it mapped -- one
-        ;     16 KB run of genuinely-writable UMA, exactly enough for the whole
-        ;     tier-0 driver (stub-adjacent engine + EMS blob ~15.3 KB). uma_find
-        ;     then claims it naturally and the stock HIGH path relocates. The
-        ;     provider drops to a 3-window client frame (fn 58h reports it) and
-        ;     the pinned page leaves the EMS pool -- STRICT 3.2 CLIENTS THAT
-        ;     ASSUME THE 4-PAGE FRAME BREAK, which is why this is opt-in only.
-        ;     In-image delta reloc, same technique as the board-axis pre-pass. ---
         cmp     byte [cs:emshigh_flag], 0
         je      .nemspin
         cmp     byte [cs:cur_tier], 0
@@ -662,19 +711,27 @@ do_init:
 .npcap: call    far [cs:ems_det_ptr]
         pop     es
         pop     ds
-        ; AX = claim segment or 0 -- either way uma_find decides (a pinned
-        ; window is simply found as writable UMA; 0 falls back LOW).
+        ; If /EMSHIGH pinned window 3 (C000/D000/E000 frame) and the user did
+        ; not pass an explicit /CLAIM=, target uma_find directly at that window!
+        test    ax, ax
+        jz      .nemspin
+        cmp     byte [cs:claim_set], 0
+        jne     .nemspin
+        mov     [cs:uma_lo], ax
+        add     ax, 0400h               ; 16 KB pinned window
+        mov     [cs:uma_hi], ax
 .nemspin:
 %endif
 %ifdef CHIP
-        ; --- chipset shadow-RAM UMB pre-pass (#126): BEFORE uma_find, on ANY
-        ;     machine, detect the motherboard chipset and shadow-enable empty UMA
-        ;     blocks as R/W RAM so uma_find claims a bigger writable run. Runs the
-        ;     blob IN PLACE (reloc for base = blob_chip, then far-call). ck286_detect
-        ;     no-ops with no shadow-RAM chipset, so this is harmless everywhere.
-        ;     Passes excl 0/0: uma_scan's empty-block classifier naturally skips any
-        ;     region a board pre-pass already pinned (it reads back as writable RAM,
-        ;     not an open-bus empty), so no explicit frame exclude is needed. ---
+        ; --- chipset shadow-RAM UMB pre-pass (#126): tier 1/2 (286+) ONLY!
+        ;     NEVER run on tier 0 (8088 PC/XT), where 0x22/0x23 aliases Master
+        ;     8259A PIC ports 0x20/0x21 (writing 0x17 issues ICW1!).
+        ;     Pass all user /EXCLUDE= slots (BX=excl_tbl, CX=excl_cnt) plus any
+        ;     pinned board's 64 KB frame (AX=excl_seg, DX=excl_para) so unmapped
+        ;     board windows and excluded adapters are never shadowed over.
+        ;     Returns DX = REMP384 reclaimed KB (subtracted from boot_ext_kb_v). ---
+        cmp     byte [cs:cur_tier], 1
+        jb      .nochip
         mov     ax, blob_chip
         mov     [cs:chip_base_off], ax
         call    chip_reloc_words        ; rebase the in-image blob for base = blob_chip
@@ -684,11 +741,34 @@ do_init:
         mov     [cs:chip_prov_ptr+2], ax
         push    ds
         push    es
-        xor     ax, ax                  ; excl_seg  = 0 (no explicit board frame)
+        xor     ax, ax                  ; excl_seg  = 0 (unless CACHE board present)
         xor     dx, dx                  ; excl_para = 0
-        call    far [cs:chip_prov_ptr]  ; -> AX = blocks shadow-enabled (ignored; uma_find claims)
+%ifdef CACHE
+        mov     ax, [cs:pin_frame_v]
+        test    ax, ax
+        jz      .chip_nofrm
+        mov     dx, 1000h               ; reserve full 64 KB board frame (W0..W3)
+.chip_nofrm:
+%endif
+        mov     bx, excl_tbl
+        xor     cx, cx
+        mov     cl, [cs:excl_cnt]
+        call    far [cs:chip_prov_ptr]  ; -> DX:AX = (reclaimed_kb<<16)|blocks
         pop     es
         pop     ds
+        ; Deduct any REMP384 teardown KB from boot_ext_kb_v so XMS never hands
+        ; out the vanished top 384 KB as open-bus extended memory.
+        test    dx, dx
+        jz      .nochip
+        cmp     byte [cs:boot_ext_ok], 0
+        je      .nochip
+        cmp     [cs:boot_ext_kb_v], dx
+        jae     .sub_remp
+        mov     word [cs:boot_ext_kb_v], 0
+        jmp     .nochip
+.sub_remp:
+        sub     [cs:boot_ext_kb_v], dx
+.nochip:
 %endif
         mov     ax, [cs:sel_engpara]
 %ifdef EMS
@@ -722,10 +802,16 @@ do_init:
         rep     movsb
         pop     ds
 
-        ; --- eng_entry -> UMB:0 ---
+        ; --- eng_entry -> UMB:0, pass boot INT 15h capture into header ---
         mov     ax, [cs:umb_seg]
         mov     word [cs:eng_entry], 0
         mov     [cs:eng_entry+2], ax
+        mov     es, ax
+        mov     ax, [cs:boot_ext_kb_v]
+        mov     [es:8], ax              ; boot_ext_kb
+        xor     ax, ax
+        mov     al, [cs:boot_ext_ok]
+        mov     [es:10], ax             ; boot_ext_valid
 
 %ifdef LHTRACE
         mov     al, 06Ah                ; stage: high-placed, INT 2Fh next
@@ -904,7 +990,7 @@ sel_engend  dw  0
 sel_engpara dw  0
 
 ;----------------------------------------------------------------------------
-; hook_2f: chain + install our INT 2Fh handler
+; hook_2f: chain + install our INT 2Fh handler (and INT 15h AH=88h on tier >= 1)
 ;----------------------------------------------------------------------------
 hook_2f:
         mov     ax, 352Fh
@@ -917,6 +1003,16 @@ hook_2f:
         mov     dx, int2f_handler
         mov     ax, 252Fh
         int     21h
+        cmp     byte [cs:cur_tier], 1
+        jb      .no15hook
+        mov     ax, 3515h
+        int     21h
+        mov     [cs:old_15], bx
+        mov     [cs:old_15+2], es
+        mov     dx, int15_handler
+        mov     ax, 2515h
+        int     21h
+.no15hook:
         pop     ds
         ret
 
@@ -982,14 +1078,17 @@ uma_find:
 %endif
         mov     al, [es:2]              ; ROM size in 512-byte blocks
         xor     ah, ah
+        push    cx                      ; preserve live UMB run paragraph count!
         mov     cl, 5
         shl     ax, cl                  ; x 32 paragraphs (512/16)
+        pop     cx
         jnz     .skiprom
         mov     ax, 0020h
 .skiprom:
         cmp     word [cs:umb_seg], 0
         jne     .lockrun
         add     bx, ax
+        jc      .none                   ; prevent 16-bit wrap into IVT 0000:0000!
         mov     dx, bx
         xor     cx, cx
         jmp     .scan
@@ -1023,6 +1122,7 @@ uma_find:
         mov     [cs:umb_seg], dx        ; lock the run start
 .grow:
         inc     bx
+        jz      .none                   ; prevent 16-bit wrap past 0xFFFF
         jmp     .scan
 .bad:
         mov     [es:0], ah              ; restore (best effort)
@@ -1030,6 +1130,7 @@ uma_find:
         cmp     word [cs:umb_seg], 0
         jne     .lockrun
         inc     bx
+        jz      .none
         mov     dx, bx
         xor     cx, cx
         jmp     .scan
@@ -1058,11 +1159,11 @@ excl_cnt     db 0               ; number of active /EXCLUDE= / /ADAPTER* windows
              db 0
 excl_tbl     times (EXCL_MAX * 2) dw 0  ; (lo, hi) pairs
 verify_flag  db 0               ; /VERIFY: extra probe pass
+claim_set    db 0               ; 1 iff user explicitly passed /CLAIM=
 
 ;----------------------------------------------------------------------------
 ; parse_opts (#72): scan the DEVICE= command line for /CLAIM=lo-hi, /EXCLUDE=lo-
-; hi, /ADAPTERRAM=lo-hi, /ADAPTERROM=lo-hi, /VERIFY. Segments are 4 hex digits.
-; /ADAPTER* alias /EXCLUDE for the claimer. 8086-safe; init-only.
+; hi, /ADAPTERRAM=lo-hi, /ADAPTERROM=lo-hi, /VERIFY.
 ;----------------------------------------------------------------------------
 parse_opts:
         push    ds
@@ -1076,6 +1177,8 @@ parse_opts:
         test    al, al
         jz      .done
         cmp     al, 00Dh
+        je      .done
+        cmp     al, 00Ah
         je      .done
         cmp     al, '/'
         jne     .scan
@@ -1110,6 +1213,7 @@ parse_opts:
         jnc     .scan
         mov     [cs:uma_lo], cx
         mov     [cs:uma_hi], dx
+        mov     byte [cs:claim_set], 1
         jmp     .scan
 .o_excl:
         call    parse_range
@@ -1195,17 +1299,18 @@ kw_try:
         clc
         ret
 
-; parse_range: ds:si -> "=HHHH-HHHH". Out cx=lo seg, dx=hi seg, CF=1 if ok.
+; parse_range: ds:si -> "=HHHH-HHHH" (1-4 hex digits per seg, so /CLAIM=0-0 works).
+; Never consumes CR/LF/NUL on mismatch so .scan never overruns into next CONFIG.SYS line.
 parse_range:
-        lodsb
-        cmp     al, '='
+        cmp     byte [si], '='
         jne     .rno
+        inc     si
         call    parse_hex4
         jnc     .rno
         mov     cx, bx
-        lodsb
-        cmp     al, '-'
+        cmp     byte [si], '-'
         jne     .rno
+        inc     si
         call    parse_hex4
         jnc     .rno
         mov     dx, bx
@@ -1215,27 +1320,31 @@ parse_range:
         clc
         ret
 
-; parse_hex4: ds:si -> exactly 4 hex digits -> bx, CF=1 if ok, si advanced.
+; parse_hex4: ds:si -> 1..4 hex digits -> bx, CF=1 if ok, si advanced.
 parse_hex4:
         push    cx
-        mov     cx, 4
+        xor     cx, cx                  ; digit count (1..4)
         xor     bx, bx
 .h4:
         mov     al, [si]
         call    hexval
-        jnc     .h4bad
+        jnc     .h4end
         shl     bx, 1
         shl     bx, 1
         shl     bx, 1
         shl     bx, 1
         or      bl, al
         inc     si
-        loop    .h4
+        inc     cx
+        cmp     cx, 4
+        jb      .h4
+.h4end:
+        test    cx, cx
         pop     cx
+        jz      .h4bad
         stc
         ret
 .h4bad:
-        pop     cx
         clc
         ret
 

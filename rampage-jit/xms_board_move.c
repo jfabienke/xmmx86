@@ -81,11 +81,9 @@ static void xb_frame_copy(unsigned int frame_seg, unsigned int within,
     unsigned char far *bp;         /* NB: one `far` per declarator -- `far *bp, *op` */
     unsigned char far *op;         /* would leave op NEAR (segment truncated). */
     unsigned int i;
-    if (other_is_ext) {
-        /* The other endpoint is extended memory (>1 MB), not real-mode addressable.
-         * The CACHE blob reaches g_xfer only through the borrowed-mover thunk, so
-         * copy through the xb_ext_copy seam (cache_move.c: cfg->copy per chunk); the
-         * engine has A20 up around the whole far-call. */
+    if (other_is_ext || other_lin >= 0x100000UL || other_lin + (unsigned long) len > 0x100000UL) {
+        /* Extended memory (>1 MB) or HMA (>= 0x100000): never truncate
+         * (other_lin >> 4) to 16-bit 0x0000 (IVT)! Route through xb_ext_copy. */
         extern void xb_ext_copy(unsigned long frame_lin, unsigned long other_lin,
                                 int to_board, unsigned int len);
         unsigned long frame_lin = (unsigned long) frame_seg * 16UL + within;
@@ -102,6 +100,7 @@ static void xb_frame_copy(unsigned int frame_seg, unsigned int within,
 #else
 /*--- host simulation: a board-page array reached through the seams ----------*/
 #include <string.h>
+#include "gxfer.h"
 extern unsigned char *gxfer_test_mem(void);            /* the g_xfer host model */
 
 #define XB_SIM_PAGES 64u                                /* 1 MB of simulated board */
@@ -114,16 +113,18 @@ static void xb_bank(const board_descriptor_t *bd, unsigned int frame_seg, unsign
     sim_win_page = (unsigned char) page;                /* single-window MVP */
 }
 
-/* The board side stays in sim_board (NOT the flat g_xfer model, which frame_seg<<4
- * would alias into low conv); the other endpoint is the g_xfer model at other_lin.
- * conv vs ext is a no-op distinction on the host: both are the single flat model. */
 static void xb_frame_copy(unsigned int frame_seg, unsigned int within,
                           unsigned long other_lin, int to_board, int other_is_ext,
                           unsigned int len)
 {
-    unsigned char *bp = sim_board[sim_win_page] + within;
-    unsigned char *op = gxfer_test_mem() + other_lin;
+    unsigned long msz = (unsigned long) gxfer_test_mem_size();
+    unsigned char *bp;
+    unsigned char *op;
     (void) frame_seg; (void) other_is_ext;
+    if (sim_win_page >= XB_SIM_PAGES || within + (unsigned long) len > 16384UL) return;
+    if (other_lin > msz || (unsigned long) len > msz - other_lin) return;
+    bp = sim_board[sim_win_page] + within;
+    op = gxfer_test_mem() + other_lin;
     if (to_board) memcpy(bp, op, len); else memcpy(op, bp, len);
 }
 

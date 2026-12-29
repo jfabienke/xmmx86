@@ -55,15 +55,17 @@ unsigned char cache_classify(unsigned int tf_small, unsigned int tf_big,
                              unsigned int tb_small, unsigned int tb_big,
                              unsigned int *ratio_x256)
 {
-    int           slope_fast  = (int) tf_big - (int) tf_small;
-    int           slope_board = (int) tb_big - (int) tb_small;
+    /* Use 32-bit signed long so 16-bit Watcom int never overflows negative for
+     * PIT tick deltas in 32768..65535 on slow 286 ISA boards! */
+    long          slope_fast  = (long) tf_big - (long) tf_small;
+    long          slope_board = (long) tb_big - (long) tb_small;
     unsigned long ratio;
 
     if (ratio_x256) *ratio_x256 = 0;
 
     /* timer too coarse to resolve the fast extent -> decline to classify */
-    if (slope_fast < CACHE_SLOPE_MIN) return SPEED_UNKNOWN;
-    if (slope_board < 0) slope_board = 0;   /* board faster than fast -> clamp to 0 */
+    if (slope_fast < (long) CACHE_SLOPE_MIN) return SPEED_UNKNOWN;
+    if (slope_board < 0L) slope_board = 0L;   /* board faster than fast -> clamp to 0 */
 
     ratio = ((unsigned long) slope_board * 256UL) / (unsigned long) slope_fast;
     if (ratio_x256) *ratio_x256 = (unsigned int)(ratio > 0xFFFFUL ? 0xFFFFUL : ratio);

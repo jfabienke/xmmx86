@@ -68,118 +68,116 @@ cache_blob_base:
 ; left = blob seg (the caller restores its own).
 ;----------------------------------------------------------------------------
 cache_detect_thunk:
+        pushf
+        cli
+        cld
         mov     [cs:g_cache_tier], al   ; stash the tier the stub passed (AL) before AX is reused
         mov     [cs:cache_isave_ss], ss
         mov     [cs:cache_isave_sp], sp
         mov     ax, cs
-        cli
         mov     ss, ax
         mov     sp, cache_init_stack_top
-        sti
         mov     ds, ax
         mov     es, ax
-        mov     al, [cs:g_cache_tier]
+        mov     al, [g_cache_tier]
         cbw                             ; AX = tier
         call    cache_detect_board_     ; int cache_detect_board(int tier)
         cli
-        mov     ss, [cs:cache_isave_ss]
-        mov     sp, [cs:cache_isave_sp]
-        sti
+        mov     ss, [cache_isave_ss]
+        mov     sp, [cache_isave_sp]
+        popf
         retf                            ; AX = 0 none / nonzero keep
 
-;----------------------------------------------------------------------------
-; cache_umapin_thunk (#73): the stub far-calls this at INIT -- BEFORE uma_find --
-; to mint writable UMA out of the board: detect (I/O-only), count the installed
-; pages (frame pokes, INIT-safe: no mover), pin the TOP TWO pages into frame
-; windows 2+3, and return the claim. AL = tier in (like DETECT); returns
-; DX:AX = (pool_pages << 16) | claim_seg, or DX:AX = 0 when no board / not
-; pinnable. The restore sequence must not clobber DX:AX (the long return).
-;----------------------------------------------------------------------------
 cache_umapin_thunk:
+        pushf
+        cli
+        cld
         mov     [cs:g_cache_tier], al   ; stash the tier (AL) before AX is reused
         mov     [cs:cache_isave_ss], ss
         mov     [cs:cache_isave_sp], sp
         mov     ax, cs
-        cli
         mov     ss, ax
         mov     sp, cache_init_stack_top
-        sti
         mov     ds, ax
         mov     es, ax
-        mov     al, [cs:g_cache_tier]
+        mov     al, [g_cache_tier]
         cbw                             ; AX = tier
         call    cache_uma_pin_          ; unsigned long cache_uma_pin(int tier) -> DX:AX
         cli
-        mov     ss, [cs:cache_isave_ss]
-        mov     sp, [cs:cache_isave_sp]
-        sti
+        mov     ss, [cache_isave_ss]
+        mov     sp, [cache_isave_sp]
+        popf
         retf                            ; DX:AX = (pool_pages << 16) | claim_seg
 
-;----------------------------------------------------------------------------
-; cache_seed_entry: the resident engine far-calls this on the FIRST XMS call,
-; once g_xfer is up, it has wired the cache_seam mover pair, and poked the
-; [g_cache_base_kb, g_cache_max_kb] search window into the blob's DATA. Sizes the
-; board's contiguous slow extent on the blob's private stack; the engine then
-; reads g_cache_size_kb back and splices the extent into the EMB free list.
-;----------------------------------------------------------------------------
 cache_seed_entry:
+        pushf
+        cli
+        cld
         mov     [cs:cache_isave_ss], ss
         mov     [cs:cache_isave_sp], sp
+        mov     bp, sp
+        mov     dx, [bp]                ; saved caller FLAGS
         mov     ax, cs
-        cli
         mov     ss, ax
         mov     sp, cache_init_stack_top
-        sti
         mov     ds, ax
         mov     es, ax
+        test    dh, 02h
+        jz      .seed_nosti
+        sti
+.seed_nosti:
         call    cache_seed_             ; void cache_seed(void)
         cli
-        mov     ss, [cs:cache_isave_ss]
-        mov     sp, [cs:cache_isave_sp]
-        sti
+        mov     ss, [cache_isave_ss]
+        mov     sp, [cache_isave_sp]
+        popf
         retf
 
 ;----------------------------------------------------------------------------
-; cache_move_entry: the resident engine far-calls this (CACHE_OFF_MOVE) to run a
-; windowed XMS Move over the bank-switched board (Phase 4, §8). The engine has
-; marshalled the params into g_cache_cfg.mv_* and (for an extended endpoint) has
-; A20 up. Runs on the blob's private stack, like SEED; the walk banks pages and
-; copies through the frame, reaching >1 MB only via the borrowed mover (cfg->copy,
-; which the engine wired at seed). Reuses cache_isave_ss/sp -- Move never nests
-; with SEED (SEED is one-time at the first XMS call; Move is a later XMS call).
+; cache_move_entry: runtime windowed XMS Move over the bank-switched board.
+; Preserves caller IF/DF (never forces STI) and saves caller SS:SP on the
+; private stack.
 ;----------------------------------------------------------------------------
 cache_move_entry:
-        mov     [cs:cache_isave_ss], ss
-        mov     [cs:cache_isave_sp], sp
-        mov     ax, cs
+        pushf
         cli
+        cld
+        mov     bx, ss
+        mov     dx, sp
+        mov     bp, sp
+        mov     cx, [bp]                ; saved caller FLAGS
+        mov     ax, cs
         mov     ss, ax
         mov     sp, cache_init_stack_top
-        sti
+        push    bx                      ; caller SS
+        push    dx                      ; caller SP
         mov     ds, ax
         mov     es, ax
+        test    ch, 02h                 ; re-enable IF only if caller had IF=1
+        jz      .mv_nosti
+        sti
+.mv_nosti:
         call    cache_board_move_       ; void cache_board_move(void)
         cli
-        mov     ss, [cs:cache_isave_ss]
-        mov     sp, [cs:cache_isave_sp]
-        sti
+        pop     dx
+        pop     bx
+        mov     ss, bx
+        mov     sp, dx
+        popf
         retf
 
 ;----------------------------------------------------------------------------
-; Initialised DATA (copied with the blob; the blob's BSS is NOT zeroed -- every
-; field below and the cache_init globals are written before they are read, the
-; same discipline ems_detect_thunk relies on).
+; Initialised DATA
 ;----------------------------------------------------------------------------
         segment _DATA
 g_cache_tier    db 1                    ; detected tier (1/2), poked by the stub
 
 ;----------------------------------------------------------------------------
-; Blob BSS. A small private stack for the detect / seed calls (small-model C
-; needs SS=DS=blob seg).
+; Blob BSS
 ;----------------------------------------------------------------------------
         segment _BSS
         alignb 2
 cache_isave_ss:     resw 1
 cache_isave_sp:     resw 1
-cache_init_stack:   resb 256
+cache_init_stack:   resb 512
 cache_init_stack_top:

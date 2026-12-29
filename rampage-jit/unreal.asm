@@ -36,20 +36,29 @@ gdt_ptr:
 g_xfer_unreal_:
         push    bp
         mov     bp, sp
-        pushf
+        sub     sp, 6                   ; [bp-6] saved caller GDTR (6 bytes)
+        pushf                           ; [bp-8] caller FLAGS (incl. IF & DF)
+        push    eax                     ; preserve caller EAX[31:16]!
         push    ds
         push    es
         push    ebx
         push    ecx
+        push    edx
         push    esi
         push    edi
+
+        ; Refuse cleanly in V86 / protected mode (PE=1) instead of faulting #GP(0)
+        smsw    dx
+        test    dl, 1
+        jnz     .fail
 
         mov     bx, ax                  ; DS:bx -> op (DS still caller's)
         mov     edi, [bx+0]             ; dst linear
         mov     esi, [bx+4]             ; src linear
-        mov     ecx, [bx+8]             ; len
+        mov     edx, [bx+8]             ; total remaining bytes
 
-        ; gdt_ptr.base = (CS << 4) + offset(gdt)
+        ; Save caller GDTR and compute gdt_ptr.base = (CS << 4) + offset(gdt)
+        sgdt    [bp-6]
         xor     eax, eax
         mov     ax, cs
         shl     eax, 4
@@ -57,33 +66,79 @@ g_xfer_unreal_:
         mov     [cs:gdt_ptr+2], eax
 
         cld
+        test    edx, edx
+        jz      .ok
+
+        ; Chunk in <= 64 KB passes so hardware IRQs are serviced between chunks
+        ; (if caller had IF=1), re-arming unreal mode per chunk in case an ISR
+        ; entered protected mode and shrank DS/ES limits back to 64 KB.
+.chunk:
+        mov     ecx, edx
+        cmp     ecx, 00010000h
+        jbe     .clen
+        mov     ecx, 00010000h
+.clen:
+        sub     edx, ecx
+
         cli
         lgdt    [cs:gdt_ptr]
         mov     eax, cr0
         or      al, 1
         mov     cr0, eax                ; -> protected mode
-        mov     ax, 8                   ; flat data selector
+        mov     ax, 8                   ; flat 4 GB data selector
         mov     ds, ax
         mov     es, ax
         mov     eax, cr0
         and     al, 0FEh
-        mov     cr0, eax                ; -> real mode; DS/ES keep the 4 GB limit
+        mov     cr0, eax                ; -> real mode; DS/ES keep 4 GB limit
+        xor     ax, ax                  ; load base=0 selector so NMI push/pop DS/ES
+        mov     ds, ax                  ; stays base=0 instead of shifting +0x80!
+        mov     es, ax
 
         ; copy ESI -> EDI, ECX bytes, 32-bit addressing, bases = 0
-        push    ecx
+        mov     ebx, ecx
         shr     ecx, 2
         a32 rep movsd
-        pop     ecx
+        mov     ecx, ebx
         and     ecx, 3
         a32 rep movsb
 
+        ; Restore caller GDTR before any brief IRQ window
+        lgdt    [bp-6]
+        test    edx, edx
+        jz      .ok
+        test    byte [bp-7], 02h        ; caller had IF=1?
+        jz      .chunk
+        sti
+        nop
+        jmp     .chunk
+
+.ok:
         pop     edi
         pop     esi
+        pop     edx
         pop     ecx
         pop     ebx
         pop     es                      ; reload -> real-mode base, 64K limit
         pop     ds
-        popf
-        pop     bp
+        pop     eax                     ; restores EAX[31:16]
         xor     ax, ax                  ; return 0
+        popf
+        mov     sp, bp
+        pop     bp
+        ret
+
+.fail:
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        pop     es
+        pop     ds
+        pop     eax                     ; restores EAX[31:16]
+        mov     ax, 0FFFFh              ; return -1 (V86/PM unavailable)
+        popf
+        mov     sp, bp
+        pop     bp
         ret

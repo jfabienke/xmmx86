@@ -97,8 +97,8 @@ int main(void)
     r = call(XMS_FN_VERSION, 0, 0);
     check("286: HMA-exists flag SET in DX",     (r.dx & 1u) == 1u);
     r = call(XMS_FN_QUERY_FREE, 0, 0);
-    check("286: largest free == 4096 KB",       r.ax == 4096u);
-    check("286: total free == 4096 KB",         r.dx == 4096u);
+    check("286: largest free == 4032 KB (HMA reserved)", r.ax == 4032u);
+    check("286: total free == 4032 KB (HMA reserved)",   r.dx == 4032u);
 
     printf("\n--------------------------------------------\n");
     printf("8086 degenerate-path host tests: %d passed, %d failed\n", g_pass, g_fail);

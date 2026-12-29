@@ -103,20 +103,39 @@ static int a20_desired(void) { return (g_global || g_local > 0) ? 1 : 0; }
 extern int running_high(void);          /* ckhigh.asm: CS >= 0xF800 (HMA only; UMBs honor A20 disable) */
 #endif
 
+/* Forward declaration for target physical verification in a20_apply(). */
+static int a20_phys_test(void);
+
 static int a20_apply(int on)
 {
+    int rc;
 #if defined(__WATCOMC__)
-    /* When the engine itself is relocated into the HMA it executes from FFFF:xxxx,
-     * so A20 must stay on -- physically dropping it would unmap our own code. The
-     * ref-count is still tracked (Query reflects it); only the physical disable is
-     * suppressed. NOTE: do NOT extend this to "HMA allocated by a client" -- a
-     * client (MS-DOS go-high) tests A20 by enabling AND disabling it (05/06/05); if
-     * Disable is a no-op while DOS owns the HMA, that test sees A20 stuck on and
-     * the boot hangs. Real XMS managers honour Local Disable; so do we. */
+    unsigned int tries;
     if (!on && running_high()) return HAL_OK;
 #endif
     if (g_method < 0) xms_a20_select(XMS_A20_AUTO);
-    return a20_raw_set(on);
+    rc = a20_raw_set(on);
+#if defined(__WATCOMC__)
+    if (rc == HAL_OK) {
+        for (tries = 0; tries < 256u; tries++) {
+            if (a20_phys_test() == (on ? 1 : 0)) return HAL_OK;
+        }
+        /* KBC did not flip physical A20 (8042-less / PS/2 / fast-A20 only):
+         * try Port 0x92 fallback and switch g_method if it works. */
+        if (g_method == XMS_A20_KBC) {
+            if (generic_port92_a20_set(on) == HAL_OK) {
+                for (tries = 0; tries < 64u; tries++) {
+                    if (a20_phys_test() == (on ? 1 : 0)) {
+                        g_method = XMS_A20_FAST;
+                        return HAL_OK;
+                    }
+                }
+            }
+        }
+        return HAL_ERR_UNSUP;
+    }
+#endif
+    return rc;
 }
 
 /*--- physical line query: 1 MB address-wrap probe --------------------------
@@ -156,8 +175,13 @@ static int a20_phys_test(void)
 /*--- XMS functions ---------------------------------------------------------*/
 int xms_a20_global_enable(unsigned char *err)
 {
+    int prev = g_global;
     g_global = 1;
-    if (a20_apply(1) != HAL_OK) { if (err) *err = XMS_ERR_A20; return 0; }
+    if (a20_apply(1) != HAL_OK) {
+        g_global = prev;                        /* roll back on HW failure */
+        if (err) *err = XMS_ERR_A20;
+        return 0;
+    }
     if (err) *err = 0;
     return 1;
 }
@@ -178,7 +202,11 @@ int xms_a20_local_enable(unsigned char *err)
 {
     if (g_local == 0xFFFFu) { if (err) *err = XMS_ERR_A20; return 0; }  /* count overflow */
     g_local++;
-    if (a20_apply(a20_desired()) != HAL_OK) { if (err) *err = XMS_ERR_A20; return 0; }
+    if (a20_apply(a20_desired()) != HAL_OK) {
+        g_local--;                              /* roll back refcount on HW failure! */
+        if (err) *err = XMS_ERR_A20;
+        return 0;
+    }
     if (err) *err = 0;
     return 1;
 }

@@ -80,17 +80,14 @@ int main(void)
     chk("D000 enabled (region4 -> field8 -> 0x10 map bit)", (cksim_get_reg(0x10) & 0x01) != 0);
     chk("C000 ROM NOT shadowed (field4 -> 0x0F bit0 clear)", (cksim_get_reg(0x0F) & 0x01) == 0);
 
-    /* --- DMA-buffer non-cacheable marking (the DMANIC=1 consumer): SCAMP marks an
-     * extended-memory (>1 MB) XDMABUF reserve NC via chipset_umb_dma_noncacheable.
-     * An 8 MB base is impossible for the seg-bounded mm path -- the whole reason
-     * this KB-addressed entry point lives in the CHIP blob. --- */
-    printf("\n[SCAMP DMA non-cacheable: 8 MB XDMABUF reserve]\n");
+    /* --- SCAMP does NOT clobber reg 0x0E (ABAXS VGA shadow) on DMA-NC --- */
+    printf("\n[SCAMP DMA non-cacheable: refuses to protect ABAXS 0x0E]\n");
     cksim_reset();
     cksim_set_ports(0xEC, 0xED);
-    cksim_set_reg(0x00, 0xD0);             /* SCAMP signature */
-    chk("mark 8 MB / 256 KB NC -> 1", chipset_umb_dma_noncacheable(8192UL, 256UL) == 1);
-    chk("  base reg 0x0D = 8192/64 = 128 (>1 MB, seg path can't express)", cksim_get_reg(0x0D) == 128);
-    chk("  size reg 0x0E = 256/64 = 4", cksim_get_reg(0x0E) == 4);
+    cksim_set_reg(0x00, 0xD0);
+    cksim_set_reg(0x0E, 0x00);
+    chk("SCAMP DMA-NC -> 0 (no-op, preserves 0x0E)",
+        chipset_umb_dma_noncacheable(8192UL, 256UL) == 0 && cksim_get_reg(0x0E) == 0x00);
 
     /* SCAT now also has NC (boundary reg 0x1C, 64 KB units): the general blob path
      * detects it and programs the boundary = base (15 MB here -> 0x1C = 240). */

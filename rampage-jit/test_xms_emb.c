@@ -174,7 +174,8 @@ static void test_tiered(void)
     xms_emb_query_free(&largest, &total);
     check("tiered: total == 256 (fast+board)",                total   == 256UL);
     check("tiered: largest == 128 (largest single extent)",   largest == 128UL);
-    check("tiered: highest addr == 1408 KB",   xms_emb_highest_addr() == 1408UL * 1024UL);
+    check("tiered: highest byte == 1408 KB - 1 (inclusive)",
+          xms_emb_highest_addr() == 1408UL * 1024UL - 1UL);
 
     /* fast-first: the first two allocs fill fast, the third spills to the board */
     err = 1; xms_emb_alloc(64UL, &h1, &err);
@@ -511,6 +512,22 @@ static void test_move_overflow_and_overlap(void)
     ok = 1;
     for (i = 0; i < 32; i++) if (ext[i] != (unsigned char)(0x30 + 16 + i)) ok = 0;
     check("forward overlap preserved bytes", ok);
+
+    /* handle == 0 conventional/HMA > 0x10FFF0 wraparound MUST be rejected */
+    m.length = 0xFFFFFFFEUL; m.src_handle = 0; m.src_offset = 0x20000000UL;
+    m.dst_handle = 0; m.dst_offset = 0x10000000UL;
+    err = 0;
+    check("handle==0 4GB wraparound -> 0xA4",
+          xms_emb_move(&m, &err) == 0 && err == XMS_ERR_SRC_OFFSET);
+
+    /* xms_emb_alloc_board >= 1 GB MUST NOT truncate to 16 KB (16-bit pages) */
+    xms_board_pool_init(0, 0xD000u, 0u, 32u);
+    err = 0;
+    {
+        unsigned int bh = 0;
+        check("board alloc 1 GB -> 0xA0 (no 16-bit page truncation)",
+              xms_emb_alloc_board(0x100000UL, &bh, &err) == 0 && err == XMS_ERR_NO_EXT_MEM);
+    }
 }
 
 int main(void)

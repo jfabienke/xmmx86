@@ -38,27 +38,41 @@ void xmem_copy_from_low(uint32_t dst_phys, const void __far *src, uint16_t len)
     g_xfer_copy_lin(dst_phys, conv_lin(src), (uint32_t) len);     /* conv -> ext */
 }
 
-/*--- scalar accessors (small bounce through a conventional word) -------------*/
+/*--- scalar accessors (small bounce through a DGROUP word) ------------------*/
+#if defined(__WATCOMC__)
+static unsigned int xm_irq_save_cli(void);
+#pragma aux xm_irq_save_cli = "pushf" "pop ax" "cli" value [ax];
+static void xm_irq_restore(unsigned int f);
+#pragma aux xm_irq_restore = "push ax" "popf" parm [ax];
+static unsigned char xmem_b2[2];
+#endif
+
 uint16_t xmem_read16(uint32_t phys)
 {
 #if defined(__WATCOMC__)
-    unsigned char b2[2];
-    g_xfer_copy_lin(conv_lin(b2), phys, 2UL);
-    return (uint16_t)(b2[0] | ((uint16_t) b2[1] << 8));
+    unsigned int flags = xm_irq_save_cli();
+    int rc = g_xfer_copy_lin(conv_lin((void __far *) xmem_b2), phys, 2UL);
+    uint16_t val = (rc == 0)
+        ? (uint16_t)(xmem_b2[0] | ((uint16_t) xmem_b2[1] << 8))
+        : 0xFFFFu;                                  /* refused -> open bus */
+    xm_irq_restore(flags);
+    return val;
 #else
     unsigned char *m = gxfer_test_mem();
-    g_xfer_copy_lin(0x10UL, phys, 2UL);             /* scratch at linear 0x10 */
-    return (uint16_t)(m[0x10] | ((uint16_t) m[0x11] << 8));
+    if (g_xfer_copy_lin(0x14UL, phys, 2UL) != 0)    /* distinct from write scratch 0x10 */
+        return 0xFFFFu;
+    return (uint16_t)(m[0x14] | ((uint16_t) m[0x15] << 8));
 #endif
 }
 
 void xmem_write16(uint32_t phys, uint16_t value)
 {
 #if defined(__WATCOMC__)
-    unsigned char b2[2];
-    b2[0] = (unsigned char)(value & 0xFF);
-    b2[1] = (unsigned char)(value >> 8);
-    g_xfer_copy_lin(phys, conv_lin(b2), 2UL);
+    unsigned int flags = xm_irq_save_cli();
+    xmem_b2[0] = (unsigned char)(value & 0xFF);
+    xmem_b2[1] = (unsigned char)(value >> 8);
+    g_xfer_copy_lin(phys, conv_lin((void __far *) xmem_b2), 2UL);
+    xm_irq_restore(flags);
 #else
     unsigned char *m = gxfer_test_mem();
     m[0x10] = (unsigned char)(value & 0xFF);

@@ -33,6 +33,11 @@ void ems_bank_out(unsigned int port, unsigned char val);
     0xEE    /* out dx, al */     \
     0x9D    /* popf       */     \
     parm [dx] [al] modify exact [];
+
+static unsigned int ems_irq_save_cli(void);
+#pragma aux ems_irq_save_cli = "pushf" "pop ax" "cli" value [ax];
+static void ems_irq_restore(unsigned int f);
+#pragma aux ems_irq_restore = "push ax" "popf" parm [ax];
 #endif
 
 /*--- bound board ----------------------------------------------------------*/
@@ -101,12 +106,29 @@ static unsigned char ems_board_map(unsigned int board_page, unsigned char window
     }
 #endif
 
+#if defined(__WATCOMC__)
+    {
+        /* Serialize static g_mapbuf[64] synthesis + execution under CLI so a
+         * re-entrant ISR INT 67h cannot overwrite g_mapbuf mid-emission/call. */
+        unsigned int flags = ems_irq_save_cli();
+        n = unmap ? bd_synthesize_unmap(g_bd, g_mapbuf, (unsigned char)nw)
+                  : bd_synthesize_map(g_bd, g_mapbuf, (unsigned char)nw, board_page);
+        if (n == 0) {
+            ems_irq_restore(flags);
+            return EMS_ERR_PHYS_RANGE;
+        }
+        g_maplen = (unsigned int)n;
+        ems_exec_primitive();
+        ems_irq_restore(flags);
+    }
+#else
     n = unmap ? bd_synthesize_unmap(g_bd, g_mapbuf, (unsigned char)nw)
               : bd_synthesize_map(g_bd, g_mapbuf, (unsigned char)nw, board_page);
     if (n == 0) return EMS_ERR_PHYS_RANGE;                /* window/page off board */
     g_maplen = (unsigned int)n;
 
     ems_exec_primitive();
+#endif
     return EMS_OK;
 }
 
