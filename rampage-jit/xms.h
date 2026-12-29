@@ -210,7 +210,7 @@ int  xms_emb_alloc_board(unsigned long size_kb, unsigned int *handle, unsigned c
  * + window into the blob, far-calls its SEED to size the board's slow extent,
  * then registers it via xms_emb_add_slow. pin_pool relays the stub's #73 board-UMA
  * pin (boot header offset 12): nonzero = pool page count, SEED must not re-walk. */
-void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off,
+int  cache_drive_seed(unsigned int cache_seg, unsigned int cache_off,
                       unsigned int pin_pool);
 #endif
 

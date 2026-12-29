@@ -37,11 +37,13 @@ void loadall_build_move(unsigned char *buf, unsigned long ds_base,
     buf[LOADALL_OFF_CX + 1] = (unsigned char)((words >> 8) & 0xFFu);
 }
 
+#ifndef XMM_ENGINE
 unsigned long loadall_chunk_bytes(unsigned long remaining)
 {
     if (remaining >= 0x10000UL) return 0x10000UL;   /* one rep movsw <= 64 KB */
     return remaining;
 }
+#endif
 
 #if defined(__WATCOMC__)
 static unsigned int la_irq_save_cli(void);

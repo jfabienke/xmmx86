@@ -289,7 +289,9 @@ int xms_a20_move_leave(int saved_phys, unsigned char *err)
 
 int xms_a20_query(void) { return a20_phys_test(); }
 
+#ifndef XMM_ENGINE
 /*--- introspection (conformance harness) -----------------------------------*/
 unsigned int xms_a20_local_count(void) { return g_local; }
 int          xms_a20_global_state(void) { return g_global; }
 void         xms_a20_reset(void) { g_local = 0; g_global = 0; g_move_pin = 0; }
+#endif

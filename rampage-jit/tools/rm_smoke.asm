@@ -141,18 +141,23 @@ harness_start:
         mov     si, msg_banner
         call    ser_puts
 
-        ; --- TEST 1: C6 + MR2: test bare /CLAIM=D00-E000 AND all 3 bad variants in isolation ---
-        mov     si, cmd_bad_bare        ; bare /CLAIM=D00-E000 (no /CLAIM=0-0): 0D00:0000 MUST stay 0xCAFE
+        ; --- TEST 1: C6 + MR2: distinguishable malformed /CLAIM= checks ---
+        ; 1a) Bare /CLAIM=D00-E000: must NOT touch 0D00:0000
+        mov     si, cmd_bad_bare
         call    test_bad_claim_bare
         jc      .c6_fail
-        mov     si, cmd_bad_1           ; /CLAIM=0-0 /CLAIM=D00-E000 (must not override 0-0)
-        call    test_bad_claim
+        ; 1b-d) Valid writable /CLAIM=B800-C000 (32 KB VGA text RAM in QEMU!)
+        ;       followed by each malformed /CLAIM= variant: if rejected, driver
+        ;       loads HIGH into B800:0000 (rh_end_off < 1000h); if erroneously
+        ;       accepted, driver falls back LOW or corrupts 0D00:0000 -> FAIL!
+        mov     si, cmd_bad_1           ; /CLAIM=B800-C000 /CLAIM=D00-E000
+        call    test_bad_claim_high
         jc      .c6_fail
-        mov     si, cmd_bad_2           ; /CLAIM=0-0 /CLAIM=D000-E0000 (5-digit hex)
-        call    test_bad_claim
+        mov     si, cmd_bad_2           ; /CLAIM=B800-C000 /CLAIM=D000-E0000
+        call    test_bad_claim_high
         jc      .c6_fail
-        mov     si, cmd_bad_3           ; /CLAIM=0-0 /CLAIM=D000-D000 (nonzero empty range)
-        call    test_bad_claim
+        mov     si, cmd_bad_3           ; /CLAIM=B800-C000 /CLAIM=D000-D000
+        call    test_bad_claim_high
         jc      .c6_fail
         mov     si, msg_c6_ok
         call    ser_puts
@@ -174,10 +179,13 @@ harness_start:
         mov     ax, 0x2000
         call    call_driver_init
 
-        ; --- TEST 2: C2 resident-end >= 3900h + poison reclaimed tail with 0xCC ---
+        ; --- TEST 2: C2 exact resident-end (>= MIN_RES_END) + poison tail 0xCC ---
+%ifndef MIN_RES_END
+%define MIN_RES_END 0x3BE0
+%endif
         cmp     word [rh_end_seg], 0x2000
         jne     .c2_fail
-        cmp     word [rh_end_off], 0x3900
+        cmp     word [rh_end_off], MIN_RES_END
         jb      .c2_fail
         ; Simulate DOS reclaiming [2000:rh_end_off .. 2000:FFFF] by filling 0xCC (INT 3)
         push    es
@@ -228,37 +236,55 @@ harness_start:
         jmp     .done
 
 .t4:
-        ; --- TEST 4: CR5 IVT 15h untouched after INIT AND after XMS AH=00h ---
+        ; --- TEST 4: CR5 IVT 15h untouched after INIT AND after XMS AH=00h,
+        ;     AND cold AH=00h preserves ALL upper 16-bit halves EAX..EBP[31:16]
+        ;     even when firmware INT 15h/88h clobbers them! ---
         mov     ax, [0x15*4]
         cmp     ax, [orig_15]
         jne     .cr5pre_fail
         mov     ax, [0x15*4+2]
         cmp     ax, [orig_15+2]
         jne     .cr5pre_fail
-        mov     bp, 0x1234
-        mov     si, 0x2345
-        mov     di, 0x3456
-        mov     ah, 0x00
+        ; Temporarily hook INT 15h with firmware-clobbering stub (CR5!)
+        cli
+        mov     word [0x15*4], int15_clobber
+        mov     word [0x15*4+2], 0
+        sti
+        mov     eax, 0x11110000
+        mov     ebx, 0x22220000
+        mov     ecx, 0x33334444
+        mov     edx, 0x55550000
+        mov     esi, 0x66662345
+        mov     edi, 0x77773456
+        mov     ebp, 0x88881234
         call    far [xms_fp]
-        cmp     ax, 0x0300
-        jne     .cr5pre_fail
-        cmp     bx, 0x0301
-        jne     .cr5pre_fail
-        cmp     dx, 1                   ; 8M QEMU -> HMA exists
-        jne     .cr5pre_fail
-        cmp     bp, 0x1234
-        jne     .cr5pre_fail
-        cmp     si, 0x2345
-        jne     .cr5pre_fail
-        cmp     di, 0x3456
-        jne     .cr5pre_fail
-        ; IVT 15h MUST STILL be unhooked after Version-only call (CR5!)
-        mov     ax, [0x15*4]
-        cmp     ax, [orig_15]
-        jne     .cr5pre_fail
-        mov     ax, [0x15*4+2]
-        cmp     ax, [orig_15+2]
-        jne     .cr5pre_fail
+        ; Check all 7 full 32-bit registers before touching them
+        cmp     eax, 0x11110300
+        jne     .cr5pre_restore_fail
+        cmp     ebx, 0x22220301
+        jne     .cr5pre_restore_fail
+        cmp     ecx, 0x33334444
+        jne     .cr5pre_restore_fail
+        cmp     edx, 0x55550001         ; 8M QEMU -> HMA exists, EDX[31:16] intact
+        jne     .cr5pre_restore_fail
+        cmp     esi, 0x66662345
+        jne     .cr5pre_restore_fail
+        cmp     edi, 0x77773456
+        jne     .cr5pre_restore_fail
+        cmp     ebp, 0x88881234
+        jne     .cr5pre_restore_fail
+        ; IVT 15h MUST STILL point to our int15_clobber (not hooked by AH=00h!)
+        cmp     word [0x15*4], int15_clobber
+        jne     .cr5pre_restore_fail
+        cmp     word [0x15*4+2], 0
+        jne     .cr5pre_restore_fail
+        ; Restore original BIOS INT 15h before live 88h check
+        cli
+        mov     ax, [orig_15]
+        mov     [0x15*4], ax
+        mov     ax, [orig_15+2]
+        mov     [0x15*4+2], ax
+        sti
         mov     ah, 0x88
         clc
         int     15h
@@ -268,6 +294,13 @@ harness_start:
         mov     si, msg_cr5pre_ok
         call    ser_puts
         jmp     .t5
+.cr5pre_restore_fail:
+        cli
+        mov     ax, [orig_15]
+        mov     [0x15*4], ax
+        mov     ax, [orig_15+2]
+        mov     [0x15*4+2], ax
+        sti
 .cr5pre_fail:
         mov     si, msg_cr5pre_fail
         call    ser_puts
@@ -283,6 +316,8 @@ harness_start:
         jne     .cr1_fail
         mov     [handles+0], dx
 
+        ; Verify IVT 15h hooked to 2000h AND reclaimed 0xCC tail was NOT touched
+        ; by lazy initialization's BSS-zero (MR7)!
         cmp     word [0x15*4+2], 0x2000
         jne     .cr5post_fail
         mov     ah, 0x88
@@ -291,6 +326,17 @@ harness_start:
         jc      .cr5post_fail
         test    ax, ax
         jnz     .cr5post_fail
+        push    es
+        mov     ax, 0x2000
+        mov     es, ax
+        mov     di, [rh_end_off]
+        xor     cx, cx
+        sub     cx, di
+        mov     al, 0xCC
+        cld
+        repe    scasb
+        pop     es
+        jne     .cr5post_fail           ; FAIL if lazy init wrote past rh_end_off!
         mov     si, msg_cr5post_ok
         call    ser_puts
 
@@ -337,6 +383,14 @@ harness_start:
         jnz     .cr1_fail
         cmp     bl, 0xA6
         jne     .cr1_fail
+
+        ; Pre-fill conv_dst[0..15] with 0xAA so a no-op read cannot falsely pass (MR7)!
+        mov     cx, 16
+        xor     bx, bx
+.prefill_h2:
+        mov     byte [conv_dst+bx], 0xAA
+        inc     bx
+        loop    .prefill_h2
 
         ; Read adjacent H2[0..15] -> conv_dst (with ES=0 explicitly, MR7!) and
         ; verify BOTH: (1) != selftest_pat AND (2) == untouched zeroed RAM!
@@ -659,6 +713,27 @@ harness_start:
         cli
         hlt
 
+; Firmware-clobbering INT 15h/88h wrapper (CR5): calls real BIOS INT 15h, then
+; intentionally corrupts ALL 7 32-bit GP upper halves + non-AX low words!
+int15_clobber:
+        cmp     ah, 0x88
+        jne     .i15_chain
+        pushf
+        call    far [cs:orig_15]
+        push    ax
+        mov     eax, 0xDEAD0000
+        pop     ax                      ; preserve real BIOS AX, clobber EAX[31:16]
+        mov     ebx, 0xDEAD1111
+        mov     ecx, 0xDEAD2222
+        mov     edx, 0xDEAD3333
+        mov     esi, 0xDEAD4444
+        mov     edi, 0xDEAD5555
+        mov     ebp, 0xDEAD6666
+        clc
+        retf    2
+.i15_chain:
+        jmp     far [cs:orig_15]
+
 ; Bare /CLAIM=D00-E000 test (no /CLAIM=0-0): must NOT touch 0D00:0000!
 test_bad_claim_bare:
         push    si
@@ -702,12 +777,13 @@ test_bad_claim_bare:
         stc
         ret
 
-; Test one malformed /CLAIM= string (DS:SI) on a fresh 3000:0000 driver copy.
-; Returns CF=0 if 0D00:0000 untouched AND driver fell back to low load (no bogus UMB).
-test_bad_claim:
+; Test one malformed /CLAIM= string following valid /CLAIM=B800-C000 (32 KB
+; writable VGA RAM in headless QEMU): if the malformed /CLAIM= is REJECTED,
+; B800-C000 stays active and driver loads HIGH (rh_end_off < 1000h) with
+; 0D00:0000 untouched; if ACCEPTED, driver falls back low or corrupts 0D00 (MR7)!
+test_bad_claim_high:
         push    si
         call    restore_bios_ivt
-        ; Copy clean 64 KB image 2000:0000 -> 3000:0000
         push    ds
         push    es
         mov     ax, 0x2000
@@ -721,7 +797,6 @@ test_bad_claim:
         rep     movsw
         pop     es
         pop     ds
-        ; Plant sentinel at 0D00:0000
         push    es
         mov     ax, 0x0D00
         mov     es, ax
@@ -735,21 +810,21 @@ test_bad_claim:
         mov     ax, 0x3000
         call    call_driver_init
         call    restore_bios_ivt
-        ; Verify 0D00:0000 sentinel intact AND resident-end stays full low (>= 3900h)
+        ; Verify 0D00:0000 untouched AND driver loaded HIGH (rh_end_off < 1000h)!
         push    es
         mov     ax, 0x0D00
         mov     es, ax
         mov     ax, [es:0]
         pop     es
         cmp     ax, 0xCAFE
-        jne     .tbc_fail
+        jne     .tbch_fail
         cmp     word [rh_end_seg], 0x3000
-        jne     .tbc_fail
-        cmp     word [rh_end_off], 0x3900
-        jb      .tbc_fail
+        jne     .tbch_fail
+        cmp     word [rh_end_off], 0x1000
+        jae     .tbch_fail
         clc
         ret
-.tbc_fail:
+.tbch_fail:
         stc
         ret
 
@@ -876,9 +951,9 @@ rh_cmd_seg dw   0
 
 cmd_low      db "XMMX86.SYS /CLAIM=0-0", 13, 10, 0
 cmd_bad_bare db "XMMX86.SYS /CLAIM=D00-E000", 13, 10, 0
-cmd_bad_1    db "XMMX86.SYS /CLAIM=0-0 /CLAIM=D00-E000", 13, 10, 0
-cmd_bad_2    db "XMMX86.SYS /CLAIM=0-0 /CLAIM=D000-E0000", 13, 10, 0
-cmd_bad_3    db "XMMX86.SYS /CLAIM=0-0 /CLAIM=D000-D000", 13, 10, 0
+cmd_bad_1    db "XMMX86.SYS /CLAIM=B800-C000 /CLAIM=D00-E000", 13, 10, 0
+cmd_bad_2    db "XMMX86.SYS /CLAIM=B800-C000 /CLAIM=D000-E0000", 13, 10, 0
+cmd_bad_3    db "XMMX86.SYS /CLAIM=B800-C000 /CLAIM=D000-D000", 13, 10, 0
 
 mv_len  dd 0
 mv_sh   dw 0
@@ -890,13 +965,13 @@ conv_src times 64 db 0
 conv_dst times 64 db 0
 
 msg_banner      db "=== XMMX86 Hardened Real-Mode QEMU Test (SS=5000 != CS=2000) ===", 13, 10, 0
-msg_c6_ok       db "  PASS  C6+MR2: All 3 bad /CLAIM= variants rejected in isolation", 13, 10, 0
-msg_c6_fail     db "  FAIL  C6+MR2: Bad /CLAIM= corrupted RAM or claimed UMB!", 13, 10, 0
-msg_c2_ok       db "  PASS  C2: Low-load resident-end >= 3900h + reclaimed tail poisoned 0xCC", 13, 10, 0
+msg_c6_ok       db "  PASS  C6+MR2: All 3 malformed /CLAIM= variants rejected (distinguishable high vs low)", 13, 10, 0
+msg_c6_fail     db "  FAIL  C6+MR2: Malformed /CLAIM= corrupted RAM or overrode B800-C000!", 13, 10, 0
+msg_c2_ok       db "  PASS  C2: Exact low-load resident-end verified + reclaimed tail poisoned 0xCC", 13, 10, 0
 msg_c2_fail     db "  FAIL  C2: Low-load resident-end truncated!", 13, 10, 0
 msg_abi_ok      db "  PASS  ABI: INT 2Fh 4300/4310 -> ES=2000h + EB 03 90 90 90 header", 13, 10, 0
 msg_abi_fail    db "  FAIL  ABI: INT 2Fh segment or hook header mismatch!", 13, 10, 0
-msg_cr5pre_ok   db "  PASS  CR5+C1: IVT 15h unhooked after INIT & AH=00h (BP/SI/DI kept)", 13, 10, 0
+msg_cr5pre_ok   db "  PASS  CR5+C1: IVT 15h unhooked after INIT & AH=00h (all 32-bit EAX..EBP upper halves kept)", 13, 10, 0
 msg_cr5pre_fail db "  FAIL  CR5+C1: IVT 15h hooked early or AH=00h canary mismatch!", 13, 10, 0
 msg_cr5post_ok  db "  PASS  CR5: IVT 15h hooked to 2000h & AH=88h->0 on 1st non-Version call", 13, 10, 0
 msg_cr5post_fail db "  FAIL  CR5: IVT 15h hook or AH=88h->0 failed on 1st non-Version call!", 13, 10, 0

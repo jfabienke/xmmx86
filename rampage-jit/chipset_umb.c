@@ -124,10 +124,24 @@ static int group_all_empty(const chipset_ops_t *cs, const uma_map_t *map, int re
         /* SCAT: per-16K shadow enable, but shared 32K ROMCS (0x48) & WP (0x49) */
         first = region & ~1;
         count = 2;
-    } else if (cs == &ops_sis_85c310 && region >= 4) {
-        /* SiS 85C310 128K mode maps C+D together: never enable D if C has ROM/excl */
-        first = 0;
-        count = 8;
+    } else if (cs == &ops_sis_85c310) {
+        if (region >= 4) {
+            /* SiS 85C310 128K mode maps C+D together: never enable D if C has ROM/excl */
+            first = 0;
+            count = 8;
+        } else {
+            /* HR6: if 128 KB shadow is ALREADY active (CEN=1, 128K=1, RDEN=1),
+             * setting global WREN for C would also make excluded D writable! */
+            unsigned char r0 = 0, r1 = 0;
+            ck_sis310_snap(&r0, &r1);
+            if ((r0 & 0x01u) && (r0 & 0x08u) && (r1 & 0x40u)) {
+                first = 0;
+                count = 8;
+            } else {
+                first = 0;
+                count = 4;
+            }
+        }
     } else {
         count = enable_group(cs, region, &first);
     }

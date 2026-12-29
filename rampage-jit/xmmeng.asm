@@ -115,14 +115,25 @@ xms_entry:
         jmp     short .v_setret
 .v_cold:
         ; Genuinely cold before first non-Version call: query live INT 15h/88h
-        ; preserving ALL caller GP & segment regs, and deduct boot_recl_kb
-        ; (stored in boot_ext_kb while boot_ext_valid == 0).
+        ; preserving ALL caller registers (full 32-bit EAX..EBP upper halves on
+        ; tier 2 so firmware can never corrupt ECX/ESI/EDI/EBP or EAX/EBX/EDX
+        ; high words - CR5!).
+%if XMM_TIER >= 2
+        push    eax                     ; [bp+28]
+        push    ebx                     ; [bp+24]
+        push    ecx                     ; [bp+20]
+        push    edx                     ; [bp+16]
+        push    esi                     ; [bp+12]
+        push    edi                     ; [bp+8]
+        push    ebp                     ; [bp+4]
+%else
         push    cx
         push    si
         push    di
         push    bp
-        push    ds
-        push    es
+%endif
+        push    ds                      ; [bp+2]
+        push    es                      ; [bp+0]
         mov     ah, 88h
         clc
         int     15h
@@ -162,12 +173,30 @@ xms_entry:
         jb      .v_pop
         mov     dx, 1
 .v_pop:
+%if XMM_TIER >= 2
+        mov     bp, sp
+        mov     word [ss:bp+28], 0300h  ; low AX=0300h, EAX[31:16] preserved
+        mov     word [ss:bp+24], 0301h  ; low BX=0301h, EBX[31:16] preserved
+        mov     [ss:bp+16], dx          ; low DX=0/1,   EDX[31:16] preserved
+        pop     es
+        pop     ds
+        pop     ebp
+        pop     edi
+        pop     esi
+        pop     edx
+        pop     ecx
+        pop     ebx
+        pop     eax
+        popf
+        retf
+%else
         pop     es
         pop     ds
         pop     bp
         pop     di
         pop     si
         pop     cx
+%endif
 .v_setret:
 %endif
         mov     ax, 0300h               ; XMS_VERSION_BCD (set AFTER firmware call)
@@ -312,7 +341,9 @@ xms_entry:
         mov     [_cseam_copy_fp+2],      cs
         mov     dx, [boot_cache_off]
         mov     bx, [boot_pin_pool]     ; #73: pinned-pool page count (0 = no pin)
-        call    cache_drive_seed_       ; cache_drive_seed(seg /*AX*/, off /*DX*/, pin /*BX*/)
+        call    cache_drive_seed_       ; -> AX = 1 ok, 0 = A20 restore failure (HR3)
+        test    ax, ax
+        jz      .init_fail
 .nocache:
 %endif
 

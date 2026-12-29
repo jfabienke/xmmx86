@@ -355,7 +355,9 @@ void xms_dispatch32(xms_regs32_t *r)
 #endif /* XMM_TIER >= 2 (super-functions) */
 
 /*--- INT 2Fh install check (AX=4300h) --------------------------------------*/
+#ifndef XMM_ENGINE
 unsigned char xms_install_check(void) { return 0x80; }
+#endif
 
 /*--- driver integration ----------------------------------------------------
  * Wire the managers together from the detected machine state. NOTE: when the
@@ -391,34 +393,29 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
     if (kb > 0UL) kb = ext_hole_honoring_kb(kb);
 #endif
 
-    /* Establish bottom-up VDISK ownership BEFORE reserving HMA, running any
-     * mover proof, or publishing EMBs (CR1 / VCPI Appendix A.2). */
+    /* Establish bottom-up VDISK ownership BEFORE reserving EMBs or running any
+     * mover proof (CR1 / VCPI Appendix A.2). Track physical HMA existence
+     * separately from VDISK ownership so AH=00h DX stays stable and AH=01h
+     * reports XMS_ERR_VDISK (81h) rather than 90h! */
 #if defined(__WATCOMC__)
+    hma_exists = (can_reach_ext && kb >= 64UL) ? 1 : 0;
+    xms_hma_init(hmamin_kb, hma_exists);
     if (can_reach_ext && kb > 0UL) {
         unsigned long vdisk_free_kb = 0UL;
         int vd = xms_hma_vdisk_info(&vdisk_free_kb);
         if (vd < 0) return 0;                   /* A20 failure during VDISK check (HR3/CR1) */
         if (vd > 0) {
             unsigned long pool_end_kb = emb_base + kb;
-            hma_exists = 0;                     /* HMA (100000h) belongs to VDISK */
-            xms_hma_init(hmamin_kb, 0);
             if (vdisk_free_kb >= emb_base && vdisk_free_kb < pool_end_kb) {
-                emb_base = vdisk_free_kb;       /* exclude entire bottom-up VDISK span */
+                emb_base = vdisk_free_kb;       /* exclude entire reconciled VDISK span */
                 kb       = pool_end_kb - vdisk_free_kb;
             } else {
                 kb = 0UL;                       /* VDISK consumes all ext RAM or invalid */
             }
-        } else {
-            hma_exists = (kb >= 64UL) ? 1 : 0;
-            xms_hma_init(hmamin_kb, hma_exists);
-            if (hma_exists) {
-                emb_base += 64UL;
-                kb       -= 64UL;
-            }
+        } else if (hma_exists) {
+            emb_base += 64UL;
+            kb       -= 64UL;
         }
-    } else {
-        hma_exists = 0;
-        xms_hma_init(hmamin_kb, 0);
     }
 #else
     hma_exists = (can_reach_ext && kb >= 64UL) ? 1 : 0;
@@ -489,9 +486,23 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
                     a20_ok = 0;
                 }
             }
-            if (probe_ran && !dram_ok) {
-                /* Confirmed open-bus / memory hole: ALWAYS exclude from EMBs (N4)! */
-                kb -= (unsigned long) DMA_NIC_RESERVE_KB;
+            if (!dram_ok) {
+                /* N4: if top-of-pool extends into the suspect 15-16 MB ISA
+                 * memory hole (15360..16384 KB) and DRAM was NOT verified
+                 * (either open-bus OR failed mover proof), clamp below 15 MB!
+                 * Below 15 MB, exclude the unverified DMA_NIC_RESERVE_KB span
+                 * (on host, skip only when top_phys > gxfer_test_mem_size()
+                 * for the 4 MB test_xms_core host model). */
+                if (emb_base + kb > 15360UL) {
+                    kb = (15360UL > emb_base) ? (15360UL - emb_base) : 0UL;
+                } else
+#if !defined(__WATCOMC__)
+                if (probe_ran || (base_ph <= gxfer_test_mem_size() &&
+                                  size <= gxfer_test_mem_size() - base_ph))
+#endif
+                {
+                    kb -= (unsigned long) DMA_NIC_RESERVE_KB;
+                }
             }
             if (!a20_ok) return 0;              /* HR3: propagate A20 restore failure */
             if (dram_ok) {

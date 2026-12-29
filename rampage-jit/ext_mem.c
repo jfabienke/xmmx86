@@ -65,14 +65,28 @@ unsigned long ext_mem_size_kb(void)
 }
 
 #ifdef DMA_NIC
-/* INT 15h AX=E801h -> AX = KB of extended memory in the 1-16 MB range. */
+/* INT 15h AX=E801h -> DX:AX where DX = 1 if CF set, else AX = 1..16 MB KB.
+ * Per RBIL INT 15h/E801h (N4): if AX == 0 && BX == 0, fall back to CX! */
 extern unsigned long bios_ext_e801(void);
 #pragma aux bios_ext_e801 =         \
     "mov  ax, 0E801h"               \
+    "xor  bx, bx"                   \
+    "xor  cx, cx"                   \
+    "xor  dx, dx"                   \
     "clc"                           \
     "int  15h"                      \
-    "sbb  dx, dx"                   \
-    "neg  dx"                       \
+    "jc   e801_fail"                \
+    "mov  dx, ax"                   \
+    "or   dx, bx"                   \
+    "jnz  e801_ok"                  \
+    "mov  ax, cx"                   \
+    "e801_ok:"                      \
+    "xor  dx, dx"                   \
+    "jmp  short e801_done"          \
+    "e801_fail:"                    \
+    "xor  ax, ax"                   \
+    "mov  dx, 1"                    \
+    "e801_done:"                    \
     value  [dx ax]                  \
     modify [ax bx cx dx];
 

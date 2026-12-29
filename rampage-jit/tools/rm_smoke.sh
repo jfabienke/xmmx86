@@ -32,7 +32,18 @@ cd "$REPO_ROOT"
 TMPDIR="$(mktemp -d -t xmmx86_rm_smoke.XXXXXX)"
 trap 'rm -rf "$TMPDIR"' EXIT
 
-nasm -f bin tools/rm_smoke.asm -o "$TMPDIR/harness.bin"
+# Derive exact minimum tier-2 low resident-end from eng_t2.map when testing the
+# current workspace build (init_base 0x035C + DGROUP end), else fallback to
+# 0x3B00 (MR7).
+MIN_RES_END="0x3B00"
+if [ "$SYS" = "$REPO_ROOT/xmmx86.sys" ] && [ -f "eng_t2.map" ]; then
+    T2DGROUP="$(grep -i '^DGROUP' eng_t2.map | awk '{print $3}')"
+    if [ -n "$T2DGROUP" ]; then
+        MIN_RES_END="$(python3 -c "print(hex(0x35C + int('$T2DGROUP', 16)))")"
+    fi
+fi
+
+nasm -f bin -dMIN_RES_END="$MIN_RES_END" tools/rm_smoke.asm -o "$TMPDIR/harness.bin"
 # Assemble 1.44 MB floppy image: LBA 0..8 = harness (4608 B), LBA 9.. = xmmx86.sys
 dd if=/dev/zero of="$TMPDIR/floppy.img" bs=512 count=2880 status=none
 dd if="$TMPDIR/harness.bin" of="$TMPDIR/floppy.img" bs=512 conv=notrunc status=none

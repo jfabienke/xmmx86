@@ -390,7 +390,7 @@ extern unsigned int (far *cseam_peek_fp)(unsigned long phys);
 extern void         (far *cseam_poke_fp)(unsigned long phys, unsigned int val);
 extern void         (far *cseam_copy_fp)(void);
 
-void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off, unsigned int pin_pool)
+int cache_drive_seed(unsigned int cache_seg, unsigned int cache_off, unsigned int pin_pool)
 {
     unsigned int        cfg_off;
     struct cache_cfg far *cfg;
@@ -434,24 +434,28 @@ void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off, unsigned i
     {
         unsigned char a20err = 0;
         int saved_a20 = 0;
-        if (xms_a20_move_enter(&saved_a20, &a20err)) {
-            if (!g_xfer_fast()) {
-                unsigned int  sh;
-                unsigned char se   = 0;
-                unsigned long slin = 0;
-                if (xms_emb_alloc(1UL, &sh, &se)) {
-                    if (xms_emb_lock(sh, &slin, &se)) {
-                        g_xfer_self_test((uint32_t) slin);
-                        xms_emb_unlock(sh, &se);
-                    }
-                    xms_emb_free(sh, &se);
+        if (!xms_a20_move_enter(&saved_a20, &a20err)) {
+            cfg->size_kb     = 0;
+            cfg->board_pages = 0;
+            return 0;
+        }
+        if (!g_xfer_fast()) {
+            unsigned int  sh;
+            unsigned char se   = 0;
+            unsigned long slin = 0;
+            if (xms_emb_alloc(1UL, &sh, &se)) {
+                if (xms_emb_lock(sh, &slin, &se)) {
+                    g_xfer_self_test((uint32_t) slin);
+                    xms_emb_unlock(sh, &se);
                 }
+                xms_emb_free(sh, &se);
             }
-            seed();                      /* blob probes + calibrates the board   */
-            if (!xms_a20_move_leave(saved_a20, &a20err)) {
-                cfg->size_kb     = 0;    /* propagate A20 restore failure (HR3)  */
-                cfg->board_pages = 0;
-            }
+        }
+        seed();                      /* blob probes + calibrates the board   */
+        if (!xms_a20_move_leave(saved_a20, &a20err)) {
+            cfg->size_kb     = 0;    /* propagate A20 restore failure (HR3)  */
+            cfg->board_pages = 0;
+            return 0;
         }
     }
 
@@ -464,6 +468,7 @@ void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off, unsigned i
          * here -- only the page count + frame need registering. */
         xms_board_pool_init(0, cfg->board_frame, 0, cfg->board_pages);
     }
+    return 1;
 }
 #endif
 
@@ -516,6 +521,7 @@ static int board_move_dispatch(unsigned int board_page, unsigned long boff,
 }
 #endif
 
+#if !defined(XMM_ENGINE) || XMM_TIER >= 2
 /* Highest ending linear/physical byte address of the managed extended pool
  * (XMS 3.0 Fn 88h ECX is INCLUSIVE, e.g. 0x003FFFFF for 4 MB, 0xFFFFFFFF at 4 GB). */
 unsigned long xms_emb_highest_addr(void)
@@ -524,6 +530,7 @@ unsigned long xms_emb_highest_addr(void)
     if (g_pool_end >= 0x00400000UL) return 0xFFFFFFFFUL;
     return g_pool_end * 1024UL - 1UL;
 }
+#endif
 
 int xms_emb_query_free(unsigned long *largest_kb, unsigned long *total_kb)
 {
@@ -675,11 +682,17 @@ int xms_emb_lock(unsigned int handle, unsigned long *linear, unsigned char *err)
             h->lock--;
             extent_free(nb, sz_kb);
             EMB_UNLOCK();
-            if (err) *err = XMS_ERR_LOCK_FAIL; return 0;                         /* 0xAD */
+            if (err) *err = a20err ? a20err : XMS_ERR_A20; return 0;             /* 0x82 */
         }
         mrc = board_move_dispatch(bpage, 0UL, nb * 1024UL,
                                   0 /*board->ext*/, 1 /*ext*/, bytes);
-        if (!xms_a20_move_leave(saved_a20, &a20err)) mrc = -1;
+        if (!xms_a20_move_leave(saved_a20, &a20err)) {
+            EMB_LOCK();
+            h->lock--;
+            extent_free(nb, sz_kb);
+            EMB_UNLOCK();
+            if (err) *err = a20err ? a20err : XMS_ERR_A20; return 0;             /* 0x82 */
+        }
         EMB_LOCK();
         if (mrc != 0) {
             h->lock--;
@@ -702,16 +715,25 @@ int xms_emb_lock(unsigned int handle, unsigned long *linear, unsigned char *err)
         unsigned long nb = extent_alloc(sz_kb);
         if (nb != EMB_NONE && nb + sz_kb <= g_slow_base_kb) {
             unsigned char a20err = 0;
-            int saved_a20 = 0, rc = -1;
+            int saved_a20 = 0, rc = -1, a20_ok = 1;
             h->lock++;                                    /* pin handle across copy */
             EMB_UNLOCK();
             if (xms_a20_move_enter(&saved_a20, &a20err)) {
                 rc = g_xfer_copy_lin((uint32_t)(nb * 1024UL),
                                      (uint32_t)(old_base * 1024UL),
                                      (uint32_t)(sz_kb * 1024UL));
-                if (!xms_a20_move_leave(saved_a20, &a20err)) rc = -1;
+                if (!xms_a20_move_leave(saved_a20, &a20err)) a20_ok = 0;
+            } else {
+                a20_ok = 0;
             }
             EMB_LOCK();
+            if (!a20_ok) {
+                h->lock--;
+                extent_free(nb, sz_kb);
+                EMB_UNLOCK();
+                if (err) *err = a20err ? a20err : XMS_ERR_A20;
+                return 0;
+            }
             if (rc == 0) { extent_free(old_base, sz_kb); h->base_kb = nb; }
             else         { extent_free(nb, sz_kb); }
             lin_out = h->base_kb * 1024UL;
