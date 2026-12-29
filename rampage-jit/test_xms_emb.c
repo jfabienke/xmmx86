@@ -497,21 +497,38 @@ static void test_move_overflow_and_overlap(void)
     check("dst offset+len wraparound -> 0xA6",
           xms_emb_move(&m, &err) == 0 && err == XMS_ERR_DST_OFFSET);
 
-    /* Backward overlap (dst > src) -> XMS 3.0 0xA8 (XMS_ERR_OVERLAP) */
+    /* XMS 3.0 guaranteed overlap (src < dst, moving forward in memory): MUST succeed
+     * via backward chunk traversal and preserve every byte! */
+    for (i = 0; i < 64; i++) ext[i] = (unsigned char)(0x30 + i);
     m.length = 32UL; m.src_handle = h; m.src_offset = 0UL;
     m.dst_handle = h; m.dst_offset = 16UL;
-    err = 0;
-    check("backward overlap (dst>src) -> 0xA8",
-          xms_emb_move(&m, &err) == 0 && err == XMS_ERR_OVERLAP);
+    err = 1;
+    check("XMS 3.0 overlap (src<dst) -> ok",
+          xms_emb_move(&m, &err) == 1 && err == 0);
+    ok = 1;
+    for (i = 0; i < 32; i++) if (ext[16 + i] != (unsigned char)(0x30 + i)) ok = 0;
+    check("XMS 3.0 overlap (src<dst) preserved bytes", ok);
 
-    /* Forward overlap (dst < src) -> valid forward copy, byte-exact */
+    /* Reverse-direction overlap (dst < src) -> forward copy, byte-exact */
+    for (i = 0; i < 64; i++) ext[i] = (unsigned char)(0x30 + i);
     m.length = 32UL; m.src_handle = h; m.src_offset = 16UL;
     m.dst_handle = h; m.dst_offset = 0UL;
     err = 1;
-    check("forward overlap (dst<src) -> ok", xms_emb_move(&m, &err) == 1 && err == 0);
+    check("overlap (dst<src) -> ok", xms_emb_move(&m, &err) == 1 && err == 0);
     ok = 1;
     for (i = 0; i < 32; i++) if (ext[i] != (unsigned char)(0x30 + 16 + i)) ok = 0;
-    check("forward overlap preserved bytes", ok);
+    check("overlap (dst<src) preserved bytes", ok);
+
+    /* M4: realloc must NOT grow a fast block across TIER_SPLIT into slow tier */
+    {
+        unsigned int hf = 0;
+        xms_emb_init(1024UL, 32UL, 8);
+        xms_emb_add_slow(1056UL, 64UL);
+        xms_emb_alloc(32UL, &hf, &err);
+        err = 0;
+        check("realloc fast block across TIER_SPLIT refused (0xA0)",
+              xms_emb_realloc(hf, 48UL, &err) == 0 && err == XMS_ERR_NO_EXT_MEM);
+    }
 
     /* handle == 0 conventional/HMA > 0x10FFF0 wraparound MUST be rejected */
     m.length = 0xFFFFFFFEUL; m.src_handle = 0; m.src_offset = 0x20000000UL;

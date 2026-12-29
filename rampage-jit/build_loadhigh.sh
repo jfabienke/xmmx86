@@ -52,7 +52,7 @@ rm -f xmmx86.sys xmmx86.obj *.t*.obj *.ems.obj *.cache.obj *.chip.obj \
 mkdir -p build
 python3 tools/mkfrag.py frag build/board_frags.h
 
-CFLAGS="-ms -0 -s -zq"
+CFLAGS="-ms -0 -os -s -zq"
 LIBP="$WATCOM/lib286/dos"
 
 # shared, tier-independent asm objects
@@ -260,6 +260,11 @@ fi
 # no-ops on machines with no recognized shadow chipset, so it is harmless there.
 # The blob is INIT-only (reclaimed, zero resident bytes) but adds ~8 KB to the .SYS
 # file on disk. Build the lean, byte-identical resident (no chipset UMBs) with NOCHIP=1.
+if [ -n "$NOCHIP" ] && { [ -n "$PCI" ] || [ -n "$DMAGATE" ]; }; then
+  echo "ERROR: NOCHIP=1 cannot be combined with PCI=1 or DMAGATE=1" >&2
+  exit 1
+fi
+if [ -n "$PCI" ] || [ -n "$DMAGATE" ]; then CHIP=1; fi
 if [ -z "$NOCHIP" ] && [ -z "$CACHE" ]; then CHIP=1; fi
 CHIP_STUB=""
 if [ -n "$CHIP" ]; then
@@ -286,7 +291,7 @@ if [ -n "$CHIP" ]; then
     PCIOBJ=",ck_pci.chip.obj"
   fi
   for c in chipset_umb ck286 ck_shadow ck_io umamap uma_io; do
-    wcc $CFLAGS -dXMM_TIER=1 $DMAD $PCID -fo=$c.chip.obj $c.c
+    wcc $CFLAGS -dXMM_TIER=1 -dCHIP_BLOB $DMAD $PCID -fo=$c.chip.obj $c.c
   done
   nasm -f obj $PCID chip_head.asm -o chip_head.obj
   CHIPOBJS="chip_head.obj,chipset_umb.chip.obj,ck286.chip.obj,ck_shadow.chip.obj,ck_io.chip.obj,umamap.chip.obj,uma_io.chip.obj${DMAOBJ}${PCIOBJ}"

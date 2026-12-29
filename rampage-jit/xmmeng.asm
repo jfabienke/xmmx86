@@ -282,13 +282,19 @@ xms_entry:
         push    si                      ; [frame+8]  xms_regs_t.si
         push    dx                      ; [frame+6]  xms_regs_t.dx
         push    cx                      ; [frame+4]  xms_regs_t.cx
-        push    word [bp+2]             ; [frame+2]  xms_regs_t.bx
-        push    word [bp+4]             ; [frame+0]  xms_regs_t.ax
-        mov     dx, [bp+6]              ; caller FLAGS
-        mov     bp, [bp+0]              ; restore caller BP
-        mov     ax, cs
-        mov     ds, ax
-        mov     es, ax
+        push    word [ds:bp+2]          ; [frame+2]  xms_regs_t.bx (explicit DS:!)
+        push    word [ds:bp+4]          ; [frame+0]  xms_regs_t.ax
+        mov     dx, [ds:bp+6]           ; caller FLAGS
+        mov     ax, [ds:bp+4]           ; caller AX (check AH == 0Bh XMS_FN_MOVE)
+        mov     bp, [ds:bp+0]           ; restore caller BP
+        mov     bx, cs
+        mov     ds, bx
+        mov     es, bx
+        ; Keep IF=0 for all short metadata functions (00h-0Ah, 0Ch-12h) so every
+        ; allocator/handle/UMB/HMA/A20 mutation is strictly atomic against IRQ
+        ; reentrancy (H1). Re-enable IF (if caller had IF=1) only for XMS Move (0Bh).
+        cmp     ah, 0Bh
+        jne     .d16_nosti
         test    dh, 02h                 ; re-enable IF only if caller had IF=1
         jz      .d16_nosti
         sti
@@ -363,17 +369,14 @@ xms_entry:
         mov     ds, ax                  ; DS:BP -> caller [BP][DI][EBX][EAX][FLAGS]
         push    edx                     ; [frame+12] xms_regs32_t.edx
         push    ecx                     ; [frame+8]  xms_regs32_t.ecx
-        push    dword [bp+4]            ; [frame+4]  xms_regs32_t.ebx
-        push    dword [bp+8]            ; [frame+0]  xms_regs32_t.eax
-        mov     dx, [bp+12]             ; caller FLAGS
-        mov     bp, [bp+0]
+        push    dword [ds:bp+4]         ; [frame+4]  xms_regs32_t.ebx (explicit DS:!)
+        push    dword [ds:bp+8]         ; [frame+0]  xms_regs32_t.eax
+        mov     bp, [ds:bp+0]           ; restore caller BP
         mov     ax, cs
         mov     ds, ax
         mov     es, ax
-        test    dh, 02h
-        jz      .d32_nosti
-        sti
-.d32_nosti:
+        ; All 32-bit super-fns (88h/89h/8Eh/8Fh) are short metadata operations:
+        ; run with IF=0 for strict IRQ atomicity (H1); caller IF restored on popf.
         mov     ax, sp                  ; &xms_regs32_t on drv_stack
         call    xms_dispatch32_
 
@@ -445,7 +448,7 @@ cache_peek_thunk_:                      ; far unsigned int(unsigned long phys) (
         push    ds
         push    es
         mov     ds, si
-        mov     cl, [bp+5]              ; caller FLAGS high byte (bit 1 = IF)
+        mov     cl, [ds:bp+5]           ; caller FLAGS high byte (explicit DS:!)
         push    cs
         pop     ds
         push    cs
@@ -500,7 +503,7 @@ cache_poke_thunk_:                      ; far void(unsigned long phys, unsigned 
         push    ds
         push    es
         mov     ds, si
-        mov     cl, [bp+5]
+        mov     cl, [ds:bp+5]           ; caller FLAGS high byte (explicit DS:!)
         push    cs
         pop     ds
         push    cs
@@ -554,7 +557,7 @@ cache_copy_thunk_:                      ; far void(void) (IF-preserving!)
         push    ds
         push    es
         mov     ds, si
-        mov     cl, [bp+5]
+        mov     cl, [ds:bp+5]           ; caller FLAGS high byte (explicit DS:!)
         push    cs
         pop     ds
         push    cs

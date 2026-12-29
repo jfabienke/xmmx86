@@ -29,12 +29,23 @@ static unsigned char g_ram[1600UL * 1024UL];   /* covers the test address range 
 
 static int map_phys(unsigned long phys, unsigned long *idx)
 {
-    if (phys + 1UL < M_HI && phys >= M_LO) { *idx = phys; return 1; }
-    if (M_ALIAS && phys >= M_HI) {
-        *idx = M_LO + ((phys - M_LO) % (M_HI - M_LO));
+    unsigned long span = (M_HI > M_LO) ? (M_HI - M_LO) : 0UL;
+    unsigned long rel;
+    if (span == 0UL || phys < M_LO) return 0;
+    if (phys + 1UL < M_HI) {
+        rel = phys - M_LO;
+    } else if (M_ALIAS && phys >= M_HI) {
+        rel = (phys - M_LO) % span;
+    } else {
+        return 0;
+    }
+    if (span <= sizeof(g_ram)) {
+        *idx = rel;
         return 1;
     }
-    return 0;
+    /* Sparse slot for >1.5 MB aliasing tests: 2 bytes per 64 KB block (unique up to 50 GB) */
+    *idx = ((rel >> 16) * 2UL) + (rel & 1UL);
+    return (*idx + 1UL < sizeof(g_ram)) ? 1 : 0;
 }
 
 unsigned int cache_mem_read16(unsigned long phys)
@@ -67,6 +78,11 @@ int main(void)
     /* size-aliasing board: 128 KB that wraps -> the anchor re-read catches it */
     board(1024UL, 1152UL, 1);
     check("aliasing 128 KB board -> 128", cache_probe_extent(1024UL, 512UL) == 128UL);
+
+    /* size-aliasing 4 MB board (block 64 wraps onto block 0): must NOT report 8 MB */
+    board(1024UL, 1024UL + 4096UL, 1);
+    check("aliasing 4 MB board -> 4096 (not 8192)",
+          cache_probe_extent(1024UL, 8192UL) == 4096UL);
 
     /* no RAM at the base -> no board */
     board(2048UL, 4096UL, 0);

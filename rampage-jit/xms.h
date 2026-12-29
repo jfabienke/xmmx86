@@ -135,6 +135,10 @@ int          xms_a20_global_disable(unsigned char *err);  /* fn 04h */
 int          xms_a20_local_enable(unsigned char *err);    /* fn 05h */
 int          xms_a20_local_disable(unsigned char *err);   /* fn 06h */
 int          xms_a20_query(void);                          /* fn 07h: 1=on 0=off */
+/* Internal Move/driver A20 bracket: preserves caller's physical A20 state even
+ * when both software counters are 0, and propagates disable failure. */
+int          xms_a20_move_enter(int *saved_phys, unsigned char *err);
+int          xms_a20_move_leave(int saved_phys, unsigned char *err);
 
 /* introspection (used by the conformance harness) */
 unsigned int xms_a20_local_count(void);

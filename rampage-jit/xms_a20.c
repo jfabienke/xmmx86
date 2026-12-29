@@ -120,22 +120,23 @@ static int a20_apply(int on)
         for (tries = 0; tries < 256u; tries++) {
             if (a20_phys_test() == (on ? 1 : 0)) return HAL_OK;
         }
-        /* KBC did not flip physical A20 (8042-less / PS/2 / fast-A20 only):
-         * try Port 0x92 fallback and switch g_method if it works. */
-        if (g_method == XMS_A20_KBC) {
-            if (generic_port92_a20_set(on) == HAL_OK) {
-                for (tries = 0; tries < 64u; tries++) {
-                    if (a20_phys_test() == (on ? 1 : 0)) {
-                        g_method = XMS_A20_FAST;
-                        return HAL_OK;
-                    }
+    }
+    /* KBC timed out or did not flip physical A20 (8042-less / PS/2 / fast-A20):
+     * try Port 0x92 fallback and switch g_method if it works. */
+    if (g_method == XMS_A20_KBC) {
+        if (generic_port92_a20_set(on) == HAL_OK) {
+            for (tries = 0; tries < 64u; tries++) {
+                if (a20_phys_test() == (on ? 1 : 0)) {
+                    g_method = XMS_A20_FAST;
+                    return HAL_OK;
                 }
             }
         }
-        return HAL_ERR_UNSUP;
     }
-#endif
+    return HAL_ERR_UNSUP;
+#else
     return rc;
+#endif
 }
 
 /*--- physical line query: 1 MB address-wrap probe --------------------------
@@ -188,19 +189,24 @@ int xms_a20_global_enable(unsigned char *err)
 
 int xms_a20_global_disable(unsigned char *err)
 {
+    int prev = g_global;
     g_global = 0;
     if (g_local > 0) {                       /* locals keep the line up: 0x94 */
         if (err) *err = XMS_ERR_A20_STILL_ENABLED;
         return 0;
     }
-    if (a20_apply(0) != HAL_OK) { if (err) *err = XMS_ERR_A20; return 0; }
+    if (a20_apply(0) != HAL_OK) {
+        g_global = prev;                     /* roll back on HW disable failure */
+        if (err) *err = XMS_ERR_A20;
+        return 0;
+    }
     if (err) *err = 0;
     return 1;
 }
 
 int xms_a20_local_enable(unsigned char *err)
 {
-    if (g_local == 0xFFFFu) { if (err) *err = XMS_ERR_A20; return 0; }  /* count overflow */
+    if (g_local == 0xFFFFu) { if (err) *err = XMS_ERR_A20; return 0; }
     g_local++;
     if (a20_apply(a20_desired()) != HAL_OK) {
         g_local--;                              /* roll back refcount on HW failure! */
@@ -213,10 +219,48 @@ int xms_a20_local_enable(unsigned char *err)
 
 int xms_a20_local_disable(unsigned char *err)
 {
+    unsigned int prev = g_local;
     if (g_local > 0) g_local--;
-    if (a20_apply(a20_desired()) != HAL_OK) { if (err) *err = XMS_ERR_A20; return 0; }
+    if (a20_apply(a20_desired()) != HAL_OK) {
+        g_local = prev;                         /* roll back refcount on HW failure! */
+        if (err) *err = XMS_ERR_A20;
+        return 0;
+    }
     if (err) *err = 0;
     return 1;
+}
+
+/* Preserve physical A20 across internal Move/driver transfers: if physical A20
+ * is already ON (even with both software counters 0), leave hardware and
+ * counters untouched so Move never turns off a caller's pre-enabled A20. */
+int xms_a20_move_enter(int *saved_phys, unsigned char *err)
+{
+    int phys, ok;
+#if defined(__WATCOMC__)
+    unsigned int flags = a20_irq_save_cli();
+#endif
+    phys = a20_phys_test();
+    if (saved_phys) *saved_phys = phys;
+    if (phys) { ok = 1; if (err) *err = 0; }
+    else      { ok = xms_a20_local_enable(err); }
+#if defined(__WATCOMC__)
+    a20_irq_restore(flags);
+#endif
+    return ok;
+}
+
+int xms_a20_move_leave(int saved_phys, unsigned char *err)
+{
+    int ok;
+#if defined(__WATCOMC__)
+    unsigned int flags = a20_irq_save_cli();
+#endif
+    if (saved_phys) { ok = 1; if (err) *err = 0; }
+    else            { ok = xms_a20_local_disable(err); }
+#if defined(__WATCOMC__)
+    a20_irq_restore(flags);
+#endif
+    return ok;
 }
 
 int xms_a20_query(void) { return a20_phys_test(); }

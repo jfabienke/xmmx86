@@ -240,10 +240,13 @@ int main(void)
     /* === Headland HT12/HT18 chipset EMS (EMIT_INDEX_DATA): CRI enable + MAR/data map === */
 
     /* present at 0x1EC / frame D000: bd_probe_headland runs the CRI enable, maps
-     * window-0 slot 28, and round-trips a signature through the frame. */
+     * window-0 slot 28 via 16-bit word write, round-trips through frame, restores
+     * page 1, and unmaps window 0 via 16-bit word write (bit 9 cleared). */
     cksim_reset();
     cksim_headland_install(0x01EC, 0xD000, 28u);
     check("Headland present -> probe hit",               bd_probe(&board_headland_ht18) == 1);
+    check("Headland window 0 left unmapped (bit 9=0)",   (io_read_word(0x01EC) & 0x200u) == 0u);
+    check("Headland frame reads open bus after probe",   bd_mem_read(0xD000, 0u) == 0xFFu);
 
     /* absent -> frame open bus, no hit */
     cksim_headland_clear();
@@ -253,8 +256,13 @@ int main(void)
     cksim_reset();
     check("no chipset -> Headland probe miss",           bd_probe(&board_headland_ht18) == 0);
 
-    /* BUS16_FALLBACK: eligible on both tier 0 and tier 1 (byte/word I/O window) */
-    check("Headland eligible on tier 0 (BUS16_FALLBACK)",bd_slot_eligible(&board_headland_ht18, 0) == 1);
+    /* BUS16_ONLY: motherboard 286 chipsets must NEVER be autodetected on tier-0 PC/XT */
+    check("C&T NEAT declined on tier 0 (BUS16_ONLY)",    bd_slot_eligible(&board_ct_neat, 0) == 0);
+    check("Headland declined on tier 0 (BUS16_ONLY)",    bd_slot_eligible(&board_headland_ht18, 0) == 0);
+    check("Headland eligible on tier 1 (BUS16_ONLY)",    bd_slot_eligible(&board_headland_ht18, 1) == 1);
+    cksim_reset();
+    cksim_ct_neat_install(1);
+    check("bd_detect(0) skips C&T NEAT on PC/XT",        bd_detect(0) == 0);
 
     /* bd_detect on a 286: selects the Headland chipset EMS when present (last in table,
      * disjoint 0x1EC-0x1EF ports -> no earlier family false-matches) */

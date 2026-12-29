@@ -296,7 +296,8 @@ T12="$(mktemp -t rampage_loadall_test.XXXXXX)"; add_tmp "$T12"
 echo
 echo "### LOADALL executor (NASM assemble check) ###"
 if command -v nasm >/dev/null 2>&1; then
-    nasm -f obj loadall.asm -o /tmp/rampage_loadall.obj && echo "loadall.asm: assembles OK"
+    nasm -f obj loadall.asm -o /tmp/rampage_loadall.obj
+    echo "loadall.asm: assembles OK"
     rm -f /tmp/rampage_loadall.obj
 else
     echo "loadall.asm: skipped (nasm not on PATH)"
@@ -312,7 +313,8 @@ rm -f "$T13"
 echo
 echo "### unreal mover (NASM assemble check) ###"
 if command -v nasm >/dev/null 2>&1; then
-    nasm -f obj unreal.asm -o /tmp/rampage_unreal.obj && echo "unreal.asm: assembles OK"
+    nasm -f obj unreal.asm -o /tmp/rampage_unreal.obj
+    echo "unreal.asm: assembles OK"
     rm -f /tmp/rampage_unreal.obj
 else
     echo "unreal.asm: skipped (nasm not on PATH)"
@@ -331,7 +333,8 @@ echo "### Remaining real-mode ASM modules (NASM assemble check) ###"
 if command -v nasm >/dev/null 2>&1; then
     for f in ckcpu.asm ckhigh.asm chip_head.asm ems_head.asm cache_head.asm; do
         TMPO="$(mktemp -t rampage_asm.XXXXXX)"; add_tmp "$TMPO"
-        nasm -f obj "$f" -o "$TMPO" && echo "$f: assembles OK"
+        nasm -f obj "$f" -o "$TMPO"
+        echo "$f: assembles OK"
     done
 else
     echo "asm checks: skipped (nasm not on PATH)"

@@ -99,37 +99,107 @@ void io_write_dword(unsigned int port, unsigned long val);
     parm   [dx] [cx bx]         \
     modify [ax];
 
-/* Primary transport: PCI BIOS (INT 1Ah). The pci_* dispatchers below fall back to
- * mechanism #1 when bios_present() reports no BIOS. */
-static int bios_present(void)              /* B101 -> DX='PCI'(0x4350) */
-{
-    union REGS r;
-    r.w.ax = 0xB101; r.w.bx = 0; r.w.cx = 0; r.w.dx = 0; r.w.di = 0;
-    int86(0x1A, &r, &r);
-    return (!r.w.cflag && r.h.ah == 0 && r.w.dx == 0x4350);
-}
+/* Primary transport: PCI BIOS (INT 1Ah) via inline pragmas (avoids pulling
+ * Watcom's 1.7 KB _DoINTR_/segread int86 runtime into the CHIP blob!). */
+static int bios_present_asm(void);
+#pragma aux bios_present_asm = \
+    "mov ax, 0B101h"           \
+    "xor bx, bx"               \
+    "xor cx, cx"               \
+    "xor dx, dx"               \
+    "xor di, di"               \
+    "int 1Ah"                  \
+    "jc  bp_no"                \
+    "test ah, ah"              \
+    "jnz bp_no"                \
+    "cmp dx, 4350h"            \
+    "jne bp_no"                \
+    "mov ax, 1"                \
+    "jmp short bp_ok"          \
+    "bp_no: xor ax, ax"        \
+    "bp_ok:"                   \
+    value  [ax]                \
+    modify [ax bx cx dx di];
+
+static unsigned long bios_find_asm(unsigned int vendor, unsigned int device);
+#pragma aux bios_find_asm =    \
+    "mov ax, 0B102h"           \
+    "xor si, si"               \
+    "xor bx, bx"               \
+    "int 1Ah"                  \
+    "jc  bf_no"                \
+    "test ah, ah"              \
+    "jnz bf_no"                \
+    "mov ax, bx"               \
+    "xor dx, dx"               \
+    "jmp short bf_ok"          \
+    "bf_no: xor ax, ax"        \
+    "mov dx, 1"                \
+    "bf_ok:"                   \
+    parm   [dx] [cx]           \
+    value  [dx ax]             \
+    modify [ax bx cx dx si];
+
+static unsigned int bios_read8_asm(unsigned int bdf, unsigned int reg);
+#pragma aux bios_read8_asm =   \
+    "mov ax, 0B108h"           \
+    "mov cl, 0FFh"             \
+    "int 1Ah"                  \
+    "jc  br_no"                \
+    "test ah, ah"              \
+    "jnz br_no"                \
+    "xor ah, ah"               \
+    "mov al, cl"               \
+    "jmp short br_ok"          \
+    "br_no: mov ax, 0FFFFh"    \
+    "br_ok:"                   \
+    parm   [bx] [di]           \
+    value  [ax]                \
+    modify [ax cx];
+
+static int bios_write8_asm(unsigned int bdf, unsigned int reg, unsigned char val);
+#pragma aux bios_write8_asm =  \
+    "mov ax, 0B10Bh"           \
+    "int 1Ah"                  \
+    "jc  bw_no"                \
+    "test ah, ah"              \
+    "jnz bw_no"                \
+    "mov ax, 1"                \
+    "jmp short bw_ok"          \
+    "bw_no: xor ax, ax"        \
+    "bw_ok:"                   \
+    parm   [bx] [di] [cl]      \
+    value  [ax]                \
+    modify [ax];
+
+static int bios_present(void) { return bios_present_asm(); }
 static int bios_find(unsigned int vendor, unsigned int device, unsigned int *bdf)
-{                                          /* B102, CX=device DX=vendor SI=index -> BX=bdf */
-    union REGS r;
-    r.w.ax = 0xB102; r.w.cx = device; r.w.dx = vendor; r.w.si = 0; r.w.bx = 0;
-    int86(0x1A, &r, &r);
-    if (r.w.cflag || r.h.ah) return 0;
-    *bdf = r.w.bx;
+{
+    unsigned long r = bios_find_asm(vendor, device);
+    if (r >= 0x10000UL) return 0;
+    *bdf = (unsigned int)r;
     return 1;
 }
+static int bios_read8_ok(unsigned int bdf, unsigned int reg, unsigned char *out)
+{
+    unsigned int r = bios_read8_asm(bdf, reg);
+    if (r > 0xFFu) { if (out) *out = 0xFF; return 0; }
+    if (out) *out = (unsigned char)r;
+    return 1;
+}
+static int bios_write8_ok(unsigned int bdf, unsigned int reg, unsigned char val)
+{
+    return bios_write8_asm(bdf, reg, val);
+}
 static unsigned char bios_read8(unsigned int bdf, unsigned int reg)
-{                                          /* B108, BX=bdf DI=reg -> CL */
-    union REGS r;
-    r.w.ax = 0xB108; r.w.bx = bdf; r.w.di = reg; r.h.cl = 0xFF;
-    int86(0x1A, &r, &r);
-    if (r.w.cflag || r.h.ah) return 0xFF;  /* never return stack garbage on CF=1 */
-    return r.h.cl;
+{
+    unsigned char v = 0xFF;
+    (void)bios_read8_ok(bdf, reg, &v);
+    return v;
 }
 static void bios_write8(unsigned int bdf, unsigned int reg, unsigned char val)
-{                                          /* B10B, BX=bdf DI=reg CL=val */
-    union REGS r;
-    r.w.ax = 0xB10B; r.w.bx = bdf; r.w.di = reg; r.h.cl = val;
-    int86(0x1A, &r, &r);
+{
+    (void)bios_write8_ok(bdf, reg, val);
 }
 
 #else /* ---- host: direct config-space sim + a 0xCF8/0xCFC mechanism-#1 sim ---- */
@@ -202,6 +272,20 @@ static int bios_find(unsigned int vendor, unsigned int device, unsigned int *bdf
     return 0;
 }
 
+static int bios_read8_ok(unsigned int bdf, unsigned int reg, unsigned char *out)
+{
+    int s = sim_slot(bdf);
+    if (s < 0) { if (out) *out = 0xFF; return 0; }
+    if (out) *out = sim_dev[s].cfg[reg & 0xFF];
+    return 1;
+}
+static int bios_write8_ok(unsigned int bdf, unsigned int reg, unsigned char val)
+{
+    int s = sim_slot(bdf);
+    if (s < 0) return 0;
+    sim_dev[s].cfg[reg & 0xFF] = val;
+    return 1;
+}
 static unsigned char bios_read8(unsigned int bdf, unsigned int reg) { return pcisim_get(bdf, reg); }
 static void bios_write8(unsigned int bdf, unsigned int reg, unsigned char val) { pcisim_set(bdf, reg, val); }
 
@@ -292,7 +376,7 @@ static int m1_present(void)
         return 0;
     }
     id = io_read_dword(PCI_CFG_DATA);                  /* vendor/device of the host bridge */
-    io_write_dword(PCI_CFG_ADDR, (saved == 0xFFFFFFFFUL) ? 0UL : (saved & ~PCI_ENABLE));
+    io_write_dword(PCI_CFG_ADDR, (saved == 0xFFFFFFFFUL) ? 0UL : saved);
 #if defined(__WATCOMC__)
     pci_irq_restore(flags);
 #endif
@@ -301,13 +385,15 @@ static int m1_present(void)
 }
 static unsigned char m1_read8(unsigned int bdf, unsigned int reg)
 {
+    unsigned long saved;
     unsigned char v;
 #if defined(__WATCOMC__)
     unsigned int flags = pci_irq_save_cli();
 #endif
+    saved = io_read_dword(PCI_CFG_ADDR);
     io_write_dword(PCI_CFG_ADDR, m1_addr(bdf, reg));
     v = (unsigned char)(io_read_dword(PCI_CFG_DATA) >> ((reg & 3) * 8));
-    io_write_dword(PCI_CFG_ADDR, 0UL);
+    io_write_dword(PCI_CFG_ADDR, (saved == 0xFFFFFFFFUL) ? 0UL : saved);
 #if defined(__WATCOMC__)
     pci_irq_restore(flags);
 #endif
@@ -316,15 +402,16 @@ static unsigned char m1_read8(unsigned int bdf, unsigned int reg)
 static void m1_write8(unsigned int bdf, unsigned int reg, unsigned char val)
 {
     unsigned int  sh = (reg & 3) * 8;
-    unsigned long d;
+    unsigned long saved, d;
 #if defined(__WATCOMC__)
     unsigned int flags = pci_irq_save_cli();
 #endif
+    saved = io_read_dword(PCI_CFG_ADDR);
     io_write_dword(PCI_CFG_ADDR, m1_addr(bdf, reg));
     d = io_read_dword(PCI_CFG_DATA);
     d = (d & ~(0xFFUL << sh)) | ((unsigned long)val << sh);
     io_write_dword(PCI_CFG_DATA, d);
-    io_write_dword(PCI_CFG_ADDR, 0UL);
+    io_write_dword(PCI_CFG_ADDR, (saved == 0xFFFFFFFFUL) ? 0UL : saved);
 #if defined(__WATCOMC__)
     pci_irq_restore(flags);
 #endif
@@ -358,6 +445,16 @@ int pci_present(void)
 }
 int pci_find(unsigned int vendor, unsigned int device, unsigned int *bdf)
 { return (g_pci_mode == 2) ? m1_find(vendor, device, bdf) : bios_find(vendor, device, bdf); }
+static int pci_read8_ok(unsigned int bdf, unsigned int reg, unsigned char *out)
+{
+    if (g_pci_mode == 2) { if (out) *out = m1_read8(bdf, reg); return 1; }
+    return bios_read8_ok(bdf, reg, out);
+}
+static int pci_write8_ok(unsigned int bdf, unsigned int reg, unsigned char val)
+{
+    if (g_pci_mode == 2) { m1_write8(bdf, reg, val); return 1; }
+    return bios_write8_ok(bdf, reg, val);
+}
 unsigned char pci_read8(unsigned int bdf, unsigned int reg)
 { return (g_pci_mode == 2) ? m1_read8(bdf, reg) : bios_read8(bdf, reg); }
 void pci_write8(unsigned int bdf, unsigned int reg, unsigned char val)
@@ -372,6 +469,9 @@ void pci_write8(unsigned int bdf, unsigned int reg, unsigned char val)
 static const pci_desc_t *cur_desc;          /* matched chipset descriptor */
 static unsigned int      cur_host_bdf;
 static unsigned int      cur_comp_bdf;      /* companion (ISA bridge) for dev_flag=1 */
+static int               g_pci_rejected;    /* 1 => PCI bus present & bridge rejected */
+
+int pci_was_rejected(void) { return g_pci_rejected; }
 
 /* Check whether a descriptor has any companion-device (op->dev != 0) ops. */
 static int desc_uses_companion(const pci_desc_t *d)
@@ -387,13 +487,22 @@ static int desc_uses_companion(const pci_desc_t *d)
 static int pci_probe(void)
 {
     unsigned int ven, dev, comp;
+    unsigned char v0, v1, d0, d1;
     int i;
 
     cur_desc = 0;
+    g_pci_rejected = 0;
     if (!pci_present()) return 0;
 
-    ven = pci_read8(PCI_HOSTBRIDGE_BDF, 0) | (pci_read8(PCI_HOSTBRIDGE_BDF, 1) << 8);
-    dev = pci_read8(PCI_HOSTBRIDGE_BDF, 2) | (pci_read8(PCI_HOSTBRIDGE_BDF, 3) << 8);
+    if (!pci_read8_ok(PCI_HOSTBRIDGE_BDF, 0, &v0) ||
+        !pci_read8_ok(PCI_HOSTBRIDGE_BDF, 1, &v1) ||
+        !pci_read8_ok(PCI_HOSTBRIDGE_BDF, 2, &d0) ||
+        !pci_read8_ok(PCI_HOSTBRIDGE_BDF, 3, &d1)) {
+        g_pci_rejected = 1;
+        return 0;
+    }
+    ven = v0 | ((unsigned int)v1 << 8);
+    dev = d0 | ((unsigned int)d1 << 8);
 
     for (i = 0; i < PCI_N_CHIPS; i++) {
         if (pci_chip[i].vendor != ven || pci_chip[i].device != dev) continue;
@@ -406,8 +515,10 @@ static int pci_probe(void)
         } else {
             cur_comp_bdf = PCI_HOSTBRIDGE_BDF;
         }
-        if (pci_chip[i].desc == PCI_DESC_REJECT || pci_chip[i].flag10 > 1)
+        if (pci_chip[i].desc == PCI_DESC_REJECT || pci_chip[i].flag10 > 1) {
+            g_pci_rejected = 1;
             return 0;                                   /* explicitly blacklisted */
+        }
 
         cur_host_bdf = PCI_HOSTBRIDGE_BDF;
         cur_desc = &pci_desc[pci_chip[i].desc];
@@ -428,10 +539,13 @@ static int pci_probe(void)
                     }
                 }
             }
-            if (!found) { cur_desc = 0; return 0; }
+            if (!found) { cur_desc = 0; g_pci_rejected = 1; return 0; }
         }
         return 1;
     }
+    /* Unknown PCI host bridge on a confirmed PCI bus: do NOT fall through to
+     * legacy ISA 0x22/0x24 probes! */
+    g_pci_rejected = 1;
     return 0;
 }
 
@@ -447,27 +561,73 @@ static const pci_rec_t *pci_rec_for(int region)
 }
 
 /* Report the contiguous span [first_region, first_region + count) of 16 KB
- * regions that share a hardware host-bridge register bit with `region`
- * (e.g. i810 64 KB, Poulsbo 192 KB, VIA E-seg 64 KB, SiS 496 32 KB). */
+ * regions that share ANY host-bridge register bit (andm OR orm, across all
+ * ops[k]) with `region` (i810 64 KB, Poulsbo 192 KB, VIA ops[1] 0x52, SiS 501
+ * OR-only 0x53 bit 0x20, etc.). */
 int pci_region_granularity(int region, int *first_region)
 {
     const pci_rec_t *rec = pci_rec_for(region);
-    int lo = region, hi = region, r;
+    int lo = region, hi = region, r, j, k;
     if (first_region) *first_region = region;
     if (!rec || rec->n_ops == 0) return 1;
 
     for (r = 0; r < 12; r++) {
         const pci_rec_t *other = pci_rec_for(r);
+        int shares = 0;
         if (!other || other->n_ops == 0) continue;
-        if (other->ops[0].dev == rec->ops[0].dev &&
-            other->ops[0].reg == rec->ops[0].reg &&
-            (other->ops[0].andm & rec->ops[0].andm) != 0) {
+        for (j = 0; j < rec->n_ops && !shares; j++) {
+            unsigned char rmask = (unsigned char)(rec->ops[j].andm | rec->ops[j].orm);
+            if (rec->ops[j].dev != 0 || rmask == 0) continue;
+            for (k = 0; k < other->n_ops; k++) {
+                unsigned char omask = (unsigned char)(other->ops[k].andm | other->ops[k].orm);
+                if (other->ops[k].dev == 0 &&
+                    other->ops[k].reg == rec->ops[j].reg &&
+                    (omask & rmask) != 0) {
+                    shares = 1;
+                    break;
+                }
+            }
+        }
+        if (shares) {
             if (r < lo) lo = r;
             if (r > hi) hi = r;
         }
     }
     if (first_region) *first_region = lo;
     return hi - lo + 1;
+}
+
+int pci_group_snapshot(int first_region, int count, pci_reg_snap_t *snap, int max_snap)
+{
+    int n = 0, r, k, j;
+    for (r = first_region; r < first_region + count; r++) {
+        const pci_rec_t *rec = pci_rec_for(r);
+        if (!rec) continue;
+        for (k = 0; k < rec->n_ops; k++) {
+            const pci_op_t *op = &rec->ops[k];
+            unsigned int  bdf = op->dev ? cur_comp_bdf : cur_host_bdf;
+            unsigned char val;
+            int dup = 0;
+            for (j = 0; j < n; j++) {
+                if (snap[j].bdf == bdf && snap[j].reg == op->reg) { dup = 1; break; }
+            }
+            if (dup) continue;
+            if (n >= max_snap) return -1;
+            if (!pci_read8_ok(bdf, op->reg, &val)) return -1;
+            snap[n].bdf = bdf;
+            snap[n].reg = op->reg;
+            snap[n].val = val;
+            n++;
+        }
+    }
+    return n;
+}
+
+void pci_group_restore(const pci_reg_snap_t *snap, int n)
+{
+    int i;
+    for (i = n - 1; i >= 0; i--)
+        (void)pci_write8_ok(snap[i].bdf, snap[i].reg, snap[i].val);
 }
 
 static int pci_shadow_set(int region, int mode)
@@ -480,20 +640,17 @@ static int pci_shadow_set(int region, int mode)
         unsigned int   bdf = op->dev ? cur_comp_bdf : cur_host_bdf;
         unsigned char  old, nv;
         if (mode == SHADOW_DISABLED) {
-            /* Do NOT clear shared companion global decode bits (op->dev != 0,
-             * e.g. PIIX 0x69/0x4E covering all of E0000-EFFFF) when reverting
-             * a single 16 KB region -- sibling blocks may already be live! */
             if (op->dev) continue;
-            old = pci_read8(bdf, op->reg);
+            if (!pci_read8_ok(bdf, op->reg, &old)) return HAL_ERR_HW;
             nv = (op->orm == 0) ? (unsigned char)(old | op->andm)
                                 : (unsigned char)(old & ~op->andm);
         } else {
-            old = pci_read8(bdf, op->reg);
+            if (!pci_read8_ok(bdf, op->reg, &old)) return HAL_ERR_HW;
             /* UMBPCI @0x4A02 formula: (old & ~andm) | orm (do NOT mask orm
              * with andm -- SiS 501 {0x53,0,0x00,0x20} & SiS 496 need bits outside andm!) */
             nv = (unsigned char)((old & ~op->andm) | op->orm);
         }
-        pci_write8(bdf, op->reg, nv);
+        if (!pci_write8_ok(bdf, op->reg, nv)) return HAL_ERR_HW;
     }
     return HAL_OK;
 }

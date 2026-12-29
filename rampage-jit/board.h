@@ -143,6 +143,11 @@ extern const board_descriptor_t board_headland_ht18;
  * A no-op returning 0 for non-chipset descriptors. INIT-only; I/O seam, host-testable. */
 int bd_chipset_enable(const board_descriptor_t *bd);
 
+/* Relocation-safe descriptor IDs (1..N; 0 = NULL). Used by ems_provider.c so
+ * g_det stores a small integer instead of an un-relocated runtime near ptr. */
+unsigned char             bd_to_id(const board_descriptor_t *bd);
+const board_descriptor_t *bd_by_id(unsigned char id);
+
 /* Descriptor-driven emitter: write the map primitive into buf, return its
  * length, or 0 on out-of-range / unimplemented family. */
 size_t bd_synthesize_map(const board_descriptor_t *bd, unsigned char *buf,
@@ -186,6 +191,11 @@ int bd_page_repatch(const board_descriptor_t *bd, unsigned char *buf,
 /* Is bd usable on a slot at this CPU tier? tier 0 = 8-bit slot (declines a
  * BUS16_ONLY card); tier >= 1 accepts any. */
 int bd_slot_eligible(const board_descriptor_t *bd, int tier);
+
+/* INIT-only UMA exclusion list for board_detect.c / pin paths (/EXCLUDE=). */
+void bd_excl_clear(void);
+void bd_excl_add(unsigned int lo, unsigned int hi);
+int  bd_frame_excluded(unsigned int frame_seg);
 
 /* Non-destructive presence probe: round-trips two distinct pages through the
  * window-0 page register and checks the read-back, then unmaps. Returns 1 if a

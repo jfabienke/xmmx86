@@ -66,13 +66,19 @@ int67_handler:
         push    si                      ; [frame+8]  ems_regs_t.si
         push    dx                      ; [frame+6]  ems_regs_t.dx
         push    cx                      ; [frame+4]  ems_regs_t.cx
-        push    word [bp+2]             ; [frame+2]  ems_regs_t.bx
-        push    word [bp+4]             ; [frame+0]  ems_regs_t.ax
-        mov     dx, [bp+10]             ; caller FLAGS from INT frame
-        mov     bp, [bp+0]              ; restore caller BP
-        mov     ax, cs
-        mov     ds, ax
-        mov     es, ax
+        push    word [ds:bp+2]          ; [frame+2]  ems_regs_t.bx (explicit DS:!)
+        push    word [ds:bp+4]          ; [frame+0]  ems_regs_t.ax
+        mov     dx, [ds:bp+10]          ; caller FLAGS from INT frame
+        mov     ax, [ds:bp+4]           ; caller AX (check AH == 57h Move/Exchange)
+        mov     bp, [ds:bp+0]           ; restore caller BP
+        mov     bx, cs
+        mov     ds, bx
+        mov     es, bx
+        ; Keep IF=0 for all short EMS metadata/map calls so handle/page/window
+        ; state + hardware OUT stay strictly atomic (H1). Re-enable IF only for
+        ; long fn 57h Move/Exchange (which brackets each 512 B chunk under CLI).
+        cmp     ah, 57h
+        jne     .nosti
         test    dh, 02h                 ; re-enable IF only if caller had IF=1
         jz      .nosti
         sti
@@ -111,9 +117,10 @@ int67_handler:
         mov     ah, 80h                 ; EMS_ERR_INTERNAL (max nesting reached)
         iret
 
+        global  ems_stack_top
         segment _DATA
         align   2
-ems_slot_sp     dw ems_stack + 1152, ems_stack + 768, ems_stack + 384
+ems_slot_sp     dw ems_stack + 768, ems_stack + 512, ems_stack + 256
 
 ;----------------------------------------------------------------------------
 ; Engine BSS (shared _BSS segment; zeroed by the engine's one-time init)
@@ -122,5 +129,5 @@ ems_slot_sp     dw ems_stack + 1152, ems_stack + 768, ems_stack + 384
         alignb 2
 g_ems_nest:     resb 1                  ; active INT 67h nesting depth (0..3)
                 resb 1
-ems_stack:      resb 1152               ; 3 disjoint 384-byte reentrant slots
+ems_stack:      resb 768                ; 3 disjoint 256-byte reentrant slots
 ems_stack_top:

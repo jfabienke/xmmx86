@@ -110,14 +110,17 @@ static int dma_xfer(unsigned long src, unsigned long dst)
     unsigned char st;
     unsigned int  guard, flags;
 
+    /* Hold CLI across the entire 16-byte probe + TC wait + cleanup (~15 us) so
+     * no concurrent floppy ISR can race on 8237 registers or lose TC status. */
     flags = dp_irq_save_cli();
     outp(DMA_MASK, 0x04);              /* mask ch0 */
     outp(DMA_MASK, 0x05);              /* mask ch1 */
-    outp(DMA_FF, 0x00);                /* clear flip-flop */
+    outp(DMA_REQ,  0x00);              /* clear any stale ch0 request */
+    outp(DMA_FF,   0x00);              /* clear flip-flop */
     outp(DMA_MODE, 0x88);              /* ch0: block, read  (source)     */
     outp(DMA_MODE, 0x85);              /* ch1: block, write (destination) */
     outp(DMA_STAT, 0x01);              /* command: enable memory-to-memory */
-    outp(DMA_FF, 0x00);
+    outp(DMA_FF,   0x00);
     outp(DMA_CH0_ADDR, (unsigned char)(src & 0xFF));       /* source addr */
     outp(DMA_CH0_ADDR, (unsigned char)((src >> 8) & 0xFF));
     outp(DMA_CH0_PAGE, (unsigned char)((src >> 16) & 0xFF));
@@ -128,19 +131,20 @@ static int dma_xfer(unsigned long src, unsigned long dst)
     outp(DMA_CH0_CNT, (unsigned char)((n >> 8) & 0xFF));
     outp(DMA_CH1_CNT, (unsigned char)(n & 0xFF));          /* ch1 count = N-1 (required!) */
     outp(DMA_CH1_CNT, (unsigned char)((n >> 8) & 0xFF));
+    (void)inp(DMA_STAT);               /* clear any stale TC bits before triggering */
     outp(DMA_MASK, 0x00);              /* unmask ch0 */
     outp(DMA_MASK, 0x01);              /* unmask ch1 (required for mem-to-mem TC!) */
-    outp(DMA_REQ, 0x04);               /* software request ch0 */
-    dp_irq_restore(flags);
+    outp(DMA_REQ,  0x04);              /* software request ch0 */
 
-    for (guard = 0; guard < 0xF000u; guard++) {   /* bounded wait for TC */
+    for (guard = 0; guard < 0xF000u; guard++) {   /* bounded wait for ch1 TC */
         st = (unsigned char)inp(DMA_STAT);
-        if (st & 0x03) break;          /* ch0 or ch1 terminal count */
+        if (st & 0x02) break;          /* ch1 (destination) terminal count */
     }
 
-    flags = dp_irq_save_cli();
+    outp(DMA_REQ,  0x00);              /* explicitly clear software request (incl. timeout!) */
     outp(DMA_MASK, 0x04);              /* re-mask ch0 */
     outp(DMA_MASK, 0x05);              /* re-mask ch1 */
+    outp(DMA_FF,   0x00);              /* leave flip-flop clean */
     outp(DMA_STAT, 0x00);              /* command: disable mem-to-mem (idle) */
     dp_irq_restore(flags);
 

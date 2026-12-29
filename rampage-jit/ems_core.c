@@ -10,6 +10,11 @@
 
 #include "ems.h"
 
+/* All EMS metadata/map calls run with IF=0 inside ems67.asm; fn 57h brackets
+ * every 512 B map+bounce chunk under CLI in ems_move.c -> strictly atomic (H1). */
+#define EMS_LOCK(f)   do { (void)0; } while (0)
+#define EMS_UNLOCK(f) do { (void)0; } while (0)
+
 /*--- registered backend ----------------------------------------------------*/
 static ems_map_fn   g_backend;       /* performs the hardware page map        */
 static unsigned int g_total_pages;   /* board's 16 KB page count (<= MAX_PAGES)*/
@@ -145,14 +150,15 @@ unsigned char ems_page_count(unsigned int *total, unsigned int *avail)
 unsigned char ems_alloc(unsigned int pages, unsigned int *handle)
 {
     unsigned int h, got, p, prev;
+    EMS_LOCK(flags);
 
-    if (pages == 0)            return EMS_ERR_ZERO_PAGES;
-    if (pages > g_total_pages) return EMS_ERR_TOTAL_EXCEEDED;
-    if (pages > g_free)        return EMS_ERR_AVAIL_EXCEEDED;
+    if (pages == 0)            { EMS_UNLOCK(flags); return EMS_ERR_ZERO_PAGES; }
+    if (pages > g_total_pages) { EMS_UNLOCK(flags); return EMS_ERR_TOTAL_EXCEEDED; }
+    if (pages > g_free)        { EMS_UNLOCK(flags); return EMS_ERR_AVAIL_EXCEEDED; }
 
     for (h = 1; h < EMS_MAX_HANDLES; h++)
         if (!g_handle[h].used) break;
-    if (h >= EMS_MAX_HANDLES)  return EMS_ERR_NO_HANDLES;
+    if (h >= EMS_MAX_HANDLES)  { EMS_UNLOCK(flags); return EMS_ERR_NO_HANDLES; }
 
     /* claim `pages` free board pages, chained in allocation order */
     prev = EMS_NIL;
@@ -172,51 +178,51 @@ unsigned char ems_alloc(unsigned int pages, unsigned int *handle)
     g_handle[h].saved = 0;
     clear_name(h);
     g_free -= pages;
+    EMS_UNLOCK(flags);
 
     if (handle) *handle = h;
     return EMS_OK;
 }
 
-/*============================================================================
- * program one physical window and record it (internal physical-unmap helper)
- *
- * board == EMS_NIL disables the window: the backend writes the descriptor's
- * unmap_value so the hardware tracks the manager's map. Without driving the
- * backend on unmap, the manager could mark a window unmapped while the borrowed
- * page stayed physically live -- the divergence the 50h unmap and the restore
- * paths (48h/4Eh/57h) all hit. The client-facing unmap sentinel (EMS_PAGE_UNMAP)
- * is a 4.0-only API reached through 50h, NOT through 44h (see ems_map_page).
- *============================================================================*/
 static unsigned char window_set(unsigned int board, unsigned char window)
 {
     unsigned char rc = EMS_OK;
+    EMS_LOCK(flags);
     if (g_backend != 0)
         rc = g_backend(board, window);     /* EMS_NIL => backend unmaps */
-    if (rc != EMS_OK) return rc;
-    g_window[window] = board;
-    return EMS_OK;
+    if (rc == EMS_OK)
+        g_window[window] = board;
+    EMS_UNLOCK(flags);
+    return rc;
 }
 
 /*============================================================================
- * fn 44h - Map Handle Page (logical page of handle -> physical window).
- * 44h is a 3.2 function with no unmap sentinel: a logical of 0FFFFh is just an
- * out-of-range logical page (LOG_RANGE). The 4.0 unmap API is 50h /
- * EMS_PAGE_UNMAP -- routing unmap through 44h would leak 4.0 behavior into lean
- * 3.2 mode, where 44h is exposed but the 4.0 functions are gated off.
+ * fn 44h - Map/Unmap Handle Page (logical page of handle -> physical window).
+ * Per LIM EMS 4.0, BX=0FFFFh (EMS_PAGE_UNMAP) unmaps the physical window when
+ * running in 4.0 mode; in lean 3.2 mode 0FFFFh remains an out-of-range page.
  *============================================================================*/
 unsigned char ems_map_page(unsigned int handle, unsigned int logical, unsigned char window)
 {
     unsigned int board;
+    unsigned char rc;
+    EMS_LOCK(flags);
 
-    if (!handle_ok(handle))            return EMS_ERR_INVALID_HANDLE;
-    if (window >= g_ems_win_avail)     return EMS_ERR_PHYS_RANGE;  /* incl. a pinned window */
-    if (logical >= g_handle[handle].count) return EMS_ERR_LOG_RANGE;
-    if (g_backend == 0)                return EMS_ERR_HARDWARE;
+    if (!handle_ok(handle))            { EMS_UNLOCK(flags); return EMS_ERR_INVALID_HANDLE; }
+    if (window >= g_ems_win_avail)     { EMS_UNLOCK(flags); return EMS_ERR_PHYS_RANGE; }
+    if (g_backend == 0)                { EMS_UNLOCK(flags); return EMS_ERR_HARDWARE; }
+    if (logical == EMS_PAGE_UNMAP && g_ems_level >= EMS_VERSION_BCD) {
+        rc = window_set(EMS_NIL, window);
+        EMS_UNLOCK(flags);
+        return rc;
+    }
+    if (logical >= g_handle[handle].count) { EMS_UNLOCK(flags); return EMS_ERR_LOG_RANGE; }
 
     board = nth_board_page(g_handle[handle].first, logical);
-    if (board == EMS_NIL)              return EMS_ERR_INTERNAL;
+    if (board == EMS_NIL)              { EMS_UNLOCK(flags); return EMS_ERR_INTERNAL; }
 
-    return window_set(board, window);
+    rc = window_set(board, window);
+    EMS_UNLOCK(flags);
+    return rc;
 }
 
 /*============================================================================
@@ -225,16 +231,20 @@ unsigned char ems_map_page(unsigned int handle, unsigned int logical, unsigned c
 unsigned char ems_dealloc(unsigned int handle)
 {
     unsigned int p, next, w;
+    unsigned char rc;
+    EMS_LOCK(flags);
 
-    if (!handle_ok(handle))     return EMS_ERR_INVALID_HANDLE;
-    if (g_handle[handle].saved) return EMS_ERR_SAVE_MAP;      /* LIM 3.2/4.0: 0x86 */
+    if (!handle_ok(handle))     { EMS_UNLOCK(flags); return EMS_ERR_INVALID_HANDLE; }
+    if (g_handle[handle].saved) { EMS_UNLOCK(flags); return EMS_ERR_SAVE_MAP; }      /* LIM 3.2/4.0: 0x86 */
 
     /* Unmap any physical window currently pointing at a page owned by this handle
-     * so freed pages never stay physically mapped and alias future allocations. */
+     * so freed pages never stay physically mapped and alias future allocations.
+     * Abort without freeing pages if a hardware unmap fails! */
     for (w = 0; w < g_ems_win_avail; w++) {
         if (g_window[w] != EMS_NIL && g_window[w] < g_total_pages &&
             g_owner[g_window[w]] == (unsigned char) handle) {
-            (void)window_set(EMS_NIL, (unsigned char) w);
+            rc = window_set(EMS_NIL, (unsigned char) w);
+            if (rc != EMS_OK) { EMS_UNLOCK(flags); return rc; }
         }
     }
 
@@ -251,6 +261,7 @@ unsigned char ems_dealloc(unsigned int handle)
     g_handle[handle].first = EMS_NIL;
     g_handle[handle].saved = 0;
     clear_name(handle);
+    EMS_UNLOCK(flags);
     return EMS_OK;
 }
 
@@ -770,6 +781,11 @@ void ems_dispatch(ems_regs_t *r)
         unsigned int cnt = r->cx, i;
         if (sub != EMS_SUB_MAP_BY_PAGE && sub != EMS_SUB_MAP_BY_SEG) {
             ems_set_ah(r, EMS_ERR_SUBFUNCTION);
+            break;
+        }
+        /* Validate handle BEFORE count range check and BEFORE dereferencing DS:SI */
+        if (!handle_ok(r->dx)) {
+            ems_set_ah(r, EMS_ERR_INVALID_HANDLE);
             break;
         }
         if (cnt > EMS_PHYS_PAGES) {           /* only four windows exist */

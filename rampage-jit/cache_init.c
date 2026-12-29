@@ -87,6 +87,7 @@ unsigned long cache_uma_pin(int tier)
     bd = g_cache_bd;
     if (bd == 0) return 0;                 /* CACHE_FORCE_BOARD without a real board */
     if (bd->frame_seg < 0xA000u) return 0; /* no UMA frame to pin into              */
+    if (bd_frame_excluded(bd->frame_seg)) return 0; /* honor /EXCLUDE=              */
     if (bd->window_count < 4) return 0;    /* need W2+W3 clear of the walk's W0     */
 
     cnt = bd_count_pages(bd);              /* frame pokes only: INIT-safe           */

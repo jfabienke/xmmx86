@@ -9,6 +9,35 @@
  *============================================================================*/
 
 #include "xms.h"
+#if defined(__WATCOMC__)
+#include <dos.h>
+
+/* XMS 3.0 VDISK detection: check INT 19h handler segment + 0012h for "VDISK"
+ * and (when A20 is enabled) physical 0x100013 (FFFF:0023) for "VDISK".
+ * Runs with IF=0 inside xmmeng.asm (.d16) -> strictly atomic. */
+static int vdisk_sig_at(unsigned int seg, unsigned int off)
+{
+    const unsigned char __far *p = (const unsigned char __far *) MK_FP(seg, off);
+    return (p[0] == 'V' && p[1] == 'D' && p[2] == 'I' && p[3] == 'S' && p[4] == 'K');
+}
+
+static int hma_vdisk_present(void)
+{
+    const unsigned int __far *ivt19 = (const unsigned int __far *) MK_FP(0x0000u, 0x0019u * 4u);
+    unsigned int seg19 = ivt19[1];
+    int found = 0;
+    if (seg19 != 0u && vdisk_sig_at(seg19, 0x0012u)) return 1;
+    {
+        int saved_a20 = 0;
+        unsigned char a20err = 0;
+        if (xms_a20_move_enter(&saved_a20, &a20err)) {
+            if (vdisk_sig_at(0xFFFFu, 0x0023u)) found = 1;
+            (void)xms_a20_move_leave(saved_a20, &a20err);
+        }
+    }
+    return found;
+}
+#endif
 
 static int          g_hma_exists = 0;
 static int          g_hma_alloc  = 0;
@@ -35,7 +64,9 @@ int xms_hma_request(unsigned int bytes, unsigned char *err)
 {
     if (!g_hma_exists) { if (err) *err = XMS_ERR_HMA_NOT_EXIST; return 0; }   /* 0x90 */
     if (g_hma_alloc)   { if (err) *err = XMS_ERR_HMA_IN_USE;    return 0; }   /* 0x91 */
-
+#if defined(__WATCOMC__)
+    if (hma_vdisk_present()) { if (err) *err = XMS_ERR_VDISK; return 0; }     /* 0x81 */
+#endif
     if (bytes != XMS_HMA_REQUEST_ALL) {      /* applications are HMAMIN-gated */
         if ((unsigned long) bytes < (unsigned long) g_hmamin_kb * 1024UL) {
             if (err) *err = XMS_ERR_HMAMIN;                                   /* 0x92 */

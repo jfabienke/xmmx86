@@ -21,9 +21,24 @@
  * config RMW). Defined in ck_pci.c; referenced by ck286.c under PCI_CHIP. */
 extern const chipset_ops_t ops_pci;
 
-/* Number of contiguous 16 KB regions sharing the hardware shadow-enable bit
+/* Number of contiguous 16 KB regions sharing any hardware shadow-enable bit
  * with `region` (1 = 16 KB, 2 = 32 KB, 4 = 64 KB, 12 = 192 KB Poulsbo). */
 int pci_region_granularity(int region, int *first_region);
+
+/* Nonzero if pci_probe() saw a present PCI host bridge that was explicitly
+ * blacklisted/rejected -- ck286_detect() must NOT fall through to legacy
+ * 0x22/0x24 probes on a rejected PCI machine! */
+int pci_was_rejected(void);
+
+/* Exact register snapshot/restore for transactional multi-region rollback. */
+typedef struct {
+    unsigned int  bdf;
+    unsigned char reg;
+    unsigned char val;
+} pci_reg_snap_t;
+#define PCI_GROUP_SNAP_MAX 24
+int  pci_group_snapshot(int first_region, int count, pci_reg_snap_t *snap, int max_snap);
+void pci_group_restore(const pci_reg_snap_t *snap, int n);
 
 /* Low-level PCI BIOS transport (target: INT 1Ah; host: simulated). Exposed for
  * unit tests. bdf = (bus << 8) | (dev << 3) | func, matching PCI BIOS BX. */

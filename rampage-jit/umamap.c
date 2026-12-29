@@ -67,23 +67,36 @@ void uma_scan(uma_map_t *m, const unsigned int *excludes, int n_excludes)
         mark(m, excludes[i], UMA_EXCLUDED);
 
     /* 3. option-ROM scan across C0000-EFFFF on 2 KB (0x80-para) boundaries.
-     *    Use 32-bit unsigned long for paras/endseg so 64 KB VGA/Option ROMs
-     *    (len512 == 128 -> 128 * 512 == 65536) NEVER overflow 16-bit int to 0! */
+     *    NEVER read excluded blocks (user /EXCLUDE= may protect sensitive MMIO
+     *    with read side effects!). Use 32-bit unsigned long for paras/endseg so
+     *    64 KB Option ROMs (len512 == 128) NEVER overflow 16-bit int to 0! */
     seg = 0xC000u;
     while (seg < 0xF000u) {
+        int bidx = seg_to_idx(seg);
+        if (bidx >= 0 && m->cls[bidx] == UMA_EXCLUDED) {
+            seg = (unsigned int)((seg + UMA_BLOCK_PARA) & ~(UMA_BLOCK_PARA - 1u));
+            continue;
+        }
         if (uma_read(seg, 0) == 0x55 && uma_read(seg, 1) == 0xAA) {
             unsigned int len512 = uma_read(seg, 2);
-            if (len512 > 0 && rom_checksum_ok(seg, len512)) {
+            if (len512 > 0) {
                 unsigned long paras  = (unsigned long)len512 << 5;   /* * 32 paras (512/16) */
                 unsigned long endseg = ((unsigned long)seg + paras + (UMA_BLOCK_PARA - 1UL))
                                        & ~((unsigned long)UMA_BLOCK_PARA - 1UL);
                 unsigned long s, nextseg;
-                for (s = (unsigned long)seg; s < endseg && s < 0xF000UL; s += UMA_BLOCK_PARA)
-                    mark(m, (unsigned int)s, UMA_OPTION_ROM);
-                nextseg = ((unsigned long)seg + paras + 0x7FUL) & ~0x7FUL;
-                if (nextseg >= 0xF000UL || nextseg <= (unsigned long)seg) break;
-                seg = (unsigned int)nextseg;
-                continue;
+                int hits_excl = 0;
+                for (s = (unsigned long)seg; s < endseg && s < 0xF000UL; s += UMA_BLOCK_PARA) {
+                    int xi = seg_to_idx((unsigned int)s);
+                    if (xi >= 0 && m->cls[xi] == UMA_EXCLUDED) { hits_excl = 1; break; }
+                }
+                if (!hits_excl && rom_checksum_ok(seg, len512)) {
+                    for (s = (unsigned long)seg; s < endseg && s < 0xF000UL; s += UMA_BLOCK_PARA)
+                        mark(m, (unsigned int)s, UMA_OPTION_ROM);
+                    nextseg = ((unsigned long)seg + paras + 0x7FUL) & ~0x7FUL;
+                    if (nextseg >= 0xF000UL || nextseg <= (unsigned long)seg) break;
+                    seg = (unsigned int)nextseg;
+                    continue;
+                }
             }
         }
         seg += 0x80u;

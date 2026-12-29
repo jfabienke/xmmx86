@@ -122,7 +122,8 @@ unsigned long dma_pool_free(void);                         /* total free bytes i
 int           dma_alloc(const dma_constraints_t *c, dma_xmem_buf_t *out);  /* 0 = ok, -1 = no fit */
 int           dma_free(const dma_xmem_buf_t *buf);         /* 0 = ok, -1 = unknown handle */
 
-/*--- CPU-side coherency hooks (no-op on cacheless 286; nc_set on cached) ----*/
+/*--- CPU-side coherency hooks (no-op when NC-marked or <486; WBINVD on 486+) -*/
+void dma_set_nc_active(int active);
 void dma_sync_for_device(const dma_xmem_buf_t *buf, int direction);
 void dma_sync_for_cpu(const dma_xmem_buf_t *buf, int direction);
 

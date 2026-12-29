@@ -50,6 +50,7 @@ chip_provision_thunk:
         pushf
         cli
         cld
+        push    bp                              ; preserve Watcom/caller BP
         mov     [cs:chip_excl_seg], ax          ; stash args before AX/stack reuse
         mov     [cs:chip_excl_para], dx
         mov     [cs:chip_etbl_off], bx
@@ -57,7 +58,7 @@ chip_provision_thunk:
         mov     [cs:chip_isave_ss], ss
         mov     [cs:chip_isave_sp], sp
         mov     bp, sp
-        mov     dx, [bp]                        ; saved caller FLAGS
+        mov     dx, [bp+2]                      ; saved caller FLAGS (above pushed BP)
         mov     ax, cs
         mov     ss, ax
         mov     sp, chip_init_stack_top
@@ -92,6 +93,7 @@ chip_provision_thunk:
         cli
         mov     ss, [chip_isave_ss]
         mov     sp, [chip_isave_sp]
+        pop     bp
         popf
         retf
 
@@ -108,7 +110,7 @@ chip_etbl_cnt:      resw 1
 chip_isave_ss:      resw 1
 chip_isave_sp:      resw 1
 %ifdef PCI_CHIP
-chip_init_stack:    resb 1536                   ; >= 1 KB PCI BIOS INT 1Ah stack + locals
+chip_init_stack:    resb 1024                   ; 1 KB PCI BIOS INT 1Ah stack
 %else
 chip_init_stack:    resb 512                    ; pure port I/O (no INT 1Ah PCI BIOS)
 %endif

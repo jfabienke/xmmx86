@@ -84,20 +84,22 @@ old_2f    dd    0
 old_15    dd    0                        ; chained INT 15h vector (tier >= 1)
 eng_entry dd    0                        ; far ptr to the engine (UMB:0, or low fallback)
 cur_tier  db    0                        ; CPU tier (0=8086, 1=286, 2=386+)
-boot_ext_ok db  0                        ; 1 iff INT 15h AH=88h succeeded at DEVICE= INIT
+int15_active db 0                        ; 1 once first non-Version XMS call runs (XMS 3.0)
+boot_ext_ok db  0                        ; 1 iff INT 15h/88h (or CMOS fallback) captured at INIT
 boot_ext_kb_v dw 0                       ; INT 15h AH=88h KB minus any REMP384 teardown
-; A placed init-only blob (EMS on tier 0, or RAM-board caching on tier 1/2) needs
-; a resident copy of the engine extent.
+; Resident copy of sel_engend: _ITEXT sel_* are clobbered by copy-down, and
+; finalize_low clobbers AX writing boot_ext_* and calling *_present.
+r_engend     dw 0
 %ifdef EMS
-%define NEED_BLOBINIT 1
+%define NEED_R_EXCL 1
 %endif
 %ifdef CACHE
-%define NEED_BLOBINIT 1
+%define NEED_R_EXCL 1
 %endif
-%ifdef NEED_BLOBINIT
-r_engend     dw 0                        ; RESIDENT copy of sel_engend: the _ITEXT sel_* are
-                                         ; clobbered by the engine copy-down + *_reloc_copy,
-                                         ; so the post-copy resident-end math must not re-read them
+%ifdef NEED_R_EXCL
+r_excl_cnt   db 0
+             db 0
+r_excl_tbl   times 8 dw 0               ; resident copy of excl_tbl (survives copy-down!)
 %endif
 %ifdef EMS
 ems_kept  db    0                        ; 1 if the EMS blob was placed (a board was found)
@@ -110,6 +112,7 @@ r_ems_end    dw 0                        ; chosen EMS blob resident extent (byte
                                          ; ENG_END_EMS_40 (full 4.0) or ENG_END_EMS_32 (lean 3.2)
 ems32_flag   db 0                        ; /EMS32: force lean 3.2 residency + level
 emshigh_flag db 0                        ; /EMSHIGH: one-page pin, driver goes high
+emshigh_pinned db 0                      ; 1 iff /EMSHIGH pinned window 3 (for low fallback unpin)
 ems_cur_base dw 0                        ; current base of the in-image EMS blob reloc
                                          ; words (the /EMSHIGH pre-pass runs it in place)
 EMS_OFF_INT67  equ 0                     ; EMS blob entry offsets (ems_head.asm ABI)
@@ -228,20 +231,27 @@ int2f_handler:
         iret
 
 ;----------------------------------------------------------------------------
-; INT 15h handler (resident, hooked on tier >= 1): report 0 KB extended memory
-; for AH=88h so later INT 15h clients (VDISK/caches/extenders) do not double-
-; allocate the XMS pool. Chain all other functions to old_15.
+; INT 15h handler (resident, hooked on tier >= 1):
+;   - AH=88h: chain to old_15 until first non-Version XMS call (int15_active=1),
+;     per XMS 3.0 contract; once active, report 0 KB (AX=0, CF=0).
+;   - AH=87h: preserve physical A20 state across BIOS extended block move.
+;   - All other functions: chain directly to old_15.
 ;----------------------------------------------------------------------------
 int15_handler:
         cmp     ah, 88h
-        je      .ext0
+        je      .h88
+        cmp     ah, 87h
+        je      .h87
+.chain_chk:
         cmp     word [cs:old_15+2], 0
         jnz     .chain15
         cmp     word [cs:old_15], 0
         jz      .ret15
 .chain15:
         jmp     far [cs:old_15]
-.ext0:
+.h88:
+        cmp     byte [cs:int15_active], 0
+        je      .chain_chk              ; XMS 3.0: do not hide ext mem before first non-Ver call
         xor     ax, ax
         push    bp
         mov     bp, sp
@@ -249,6 +259,139 @@ int15_handler:
         pop     bp
 .ret15:
         iret
+.h87:
+        cmp     word [cs:old_15+2], 0
+        jnz     .h87_go
+        cmp     word [cs:old_15], 0
+        jz      .ret15
+.h87_go:
+        push    ax                      ; [bp+8] orig AX
+        call    stub_a20_test           ; AL = physical A20 before BIOS call (0/1)
+        push    ax                      ; [bp+6] a20_pre
+        push    bp
+        mov     bp, sp
+        mov     ax, [bp+4]              ; restore caller AX before chaining
+        pop     bp
+        pushf
+        call    far [cs:old_15]
+        pushf                           ; [bp+4] BIOS return FLAGS
+        push    ax                      ; [bp+2] BIOS return AX
+        push    bp                      ; [bp+0] caller BP
+        mov     bp, sp
+        call    stub_a20_test           ; AL = physical A20 after BIOS call
+        cmp     al, [bp+6]
+        je      .h87_done
+        mov     al, [bp+6]
+        call    stub_a20_set            ; restore physical A20 to pre-call state
+.h87_done:
+        mov     ax, [bp+4]
+        and     ax, 0041h               ; propagate BIOS CF & ZF
+        and     word [bp+14], 0FFBEh
+        or      [bp+14], ax
+        pop     bp
+        pop     ax
+        add     sp, 6                   ; drop [BIOS_FLAGS][a20_pre][orig_AX]
+        iret
+
+; Read-only physical A20 check (0000:0000 vs FFFF:0010, 32 words). Returns AL=1 on, 0 off.
+stub_a20_test:
+        push    cx
+        push    si
+        push    di
+        push    ds
+        push    es
+        xor     ax, ax
+        mov     ds, ax
+        dec     ax
+        mov     es, ax
+        xor     si, si
+        mov     di, 0010h
+        mov     cx, 32
+        cld
+        repe    cmpsw
+        mov     al, 0
+        je      .sat_ret
+        mov     al, 1
+.sat_ret:
+        pop     es
+        pop     ds
+        pop     di
+        pop     si
+        pop     cx
+        ret
+
+; Restore physical A20 to AL (0 or 1) using 8042 KBC (with timeout, no scancode
+; drain) and Port 0x92 fallback. Preserves all GP regs except AX.
+stub_a20_set:
+        pushf
+        cli
+        push    cx
+        push    dx
+        mov     dl, al                  ; DL = desired A20 (0 or 1)
+        ; Try 8042 KBC if no pending keystroke in OBF
+        in      al, 64h
+        test    al, 01h
+        jnz     .sas_p92
+        call    .kbc_ibf
+        jnc     .sas_p92
+        mov     al, 0D0h
+        out     64h, al
+        call    .kbc_obf
+        jnc     .sas_p92
+        in      al, 60h
+        or      al, 01h                 ; keep !RESET high
+        and     al, 0FDh
+        test    dl, dl
+        jz      .sas_kbc_wr
+        or      al, 02h
+.sas_kbc_wr:
+        mov     dh, al
+        call    .kbc_ibf
+        jnc     .sas_p92
+        mov     al, 0D1h
+        out     64h, al
+        call    .kbc_ibf
+        jnc     .sas_p92
+        mov     al, dh
+        out     60h, al
+        call    .kbc_ibf
+        call    stub_a20_test
+        cmp     al, dl
+        je      .sas_done
+.sas_p92:
+        in      al, 92h
+        and     al, 0FCh                ; clear reset bit 0 and A20 bit 1
+        test    dl, dl
+        jz      .sas_p92_wr
+        or      al, 02h
+.sas_p92_wr:
+        out     92h, al
+.sas_done:
+        pop     dx
+        pop     cx
+        popf
+        ret
+.kbc_ibf:
+        xor     cx, cx
+.kbc_ibf_lp:
+        in      al, 64h
+        test    al, 02h
+        jz      .kbc_ok
+        loop    .kbc_ibf_lp
+        clc
+        ret
+.kbc_obf:
+        xor     cx, cx
+.kbc_obf_lp:
+        in      al, 64h
+        test    al, 01h
+        jnz     .kbc_ok
+        loop    .kbc_obf_lp
+        clc
+        ret
+.kbc_ok:
+        stc
+        ret
 
 ;----------------------------------------------------------------------------
 ; xms_entry trampoline (resident): XMS 2.0/3.0 mandatory hookable 5-byte header
@@ -260,6 +403,13 @@ xms_entry_tramp:
         nop
         nop
 .xms_go:
+        ; Activate INT 15h AH=88h interception on the first non-Version XMS call
+        pushf
+        test    ah, ah
+        jz      .xms_ver
+        mov     byte [cs:int15_active], 1
+.xms_ver:
+        popf
         jmp     far [cs:eng_entry]
 
 %ifdef EMS
@@ -302,11 +452,25 @@ ems_present:
         mov     [cs:ems_det_ptr+2], ax
         push    ds
         push    es
+        push    cs
+        pop     es                      ; ES:BX = resident r_excl_tbl, CX = count
+        mov     bx, r_excl_tbl
+        xor     cx, cx
+        mov     cl, [cs:r_excl_cnt]
         xor     ax, ax                  ; AL = tier 0, AH = level cap (0 = auto)
         cmp     byte [cs:ems32_flag], 0
         je      .nocap
         mov     ah, 032h                ; /EMS32: cap the level -> lean residency
 .nocap:
+        ; M3: if /EMSHIGH pinned window 3 but uma_find failed (ems_seg == cs low load),
+        ; set AH bit 7 so ems_detect_level unmaps window 3 and restores 4 windows!
+        cmp     byte [cs:emshigh_pinned], 0
+        je      .nounpin
+        mov     dx, cs
+        cmp     [cs:ems_seg], dx
+        jne     .nounpin
+        or      ah, 80h
+.nounpin:
         call    far [cs:ems_det_ptr]
         pop     es
         pop     ds
@@ -426,6 +590,11 @@ cache_present:
         mov     [cs:cache_det_ptr+2], ax
         push    ds
         push    es
+        push    cs
+        pop     es                      ; ES:BX = resident r_excl_tbl, CX = count
+        mov     bx, r_excl_tbl
+        xor     cx, cx
+        mov     cl, [cs:r_excl_cnt]
         mov     al, [cs:cur_tier]
         cbw                             ; AX = tier (the blob's detect thunk reads AL)
         call    far [cs:cache_det_ptr]
@@ -533,6 +702,7 @@ chip_reloc_words:
 ; DS=CS): SI = source blob offset, CX = byte count, AX = tier ENG_END.
 ;----------------------------------------------------------------------------
 finalize_low:
+        mov     [cs:r_engend], ax       ; preserve incoming sel_engend across copy-down & header pokes
         push    es
         mov     bx, cs
         mov     es, bx
@@ -554,9 +724,7 @@ finalize_low:
 %ifdef CACHE
         call    cache_present           ; tier-1/2: place + probe the caching blob (sets cache_kept)
 %endif
-%ifdef NEED_BLOBINIT
-        mov     ax, [cs:r_engend]        ; reload: *_present clobbered AX, and sel_engend is gone
-%endif
+        mov     ax, [cs:r_engend]       ; reload: header pokes and *_present clobbered AX
 %ifdef EMS
         cmp     byte [cs:ems_kept], 0
         je      .resend
@@ -585,32 +753,69 @@ init_base:
 
 do_init:
         call    parse_opts              ; /CLAIM= /EXCLUDE= /ADAPTER* /VERIFY (#72)
+%ifdef NEED_R_EXCL
+        ; Copy excl_cnt / excl_tbl into resident _TEXT so finalize_low copy-down
+        ; never clobbers user exclusions before ems_present / cache_present run.
+        push    cx
+        push    si
+        push    di
+        push    es
+        mov     al, [cs:excl_cnt]
+        mov     [cs:r_excl_cnt], al
+        mov     ax, cs
+        mov     es, ax
+        mov     si, excl_tbl
+        mov     di, r_excl_tbl
+        mov     cx, 8
+        cld
+        rep     movsw
+        pop     es
+        pop     di
+        pop     si
+        pop     cx
+%endif
         call    detect_tier             ; AL = 0 (8086) / 1 (286) / 2 (386+)
         mov     [cs:cur_tier], al       ; remember tier (gates INT 15h, CHIP, EMS, CACHE)
         ; Capture BIOS INT 15h AH=88h extended memory NOW (before CHIP REMP384
-        ; teardown and before hooking INT 15h AH=88h -> 0). Tier 1/2 only.
+        ; teardown and before hooking INT 15h). If BIOS returns CF=1 (unsupported),
+        ; fall back to CMOS 0x17/0x18 right here so REMP384 deduction applies and
+        ; our own INT 15h hook never blocks the CMOS fallback! Tier 1/2 only.
         cmp     al, 1
         jb      .no15cap
         push    ax
         mov     ah, 88h
         clc
         int     15h
-        jc      .no15cf
+        jnc     .got15
+        ; CF=1: read CMOS extended memory KB (reg 0x17 lo, 0x18 hi) under CLI
+        pushf
+        cli
+        mov     al, 17h
+        out     70h, al
+        in      al, 71h
+        mov     ah, al                  ; save lo byte in AH temporarily
+        mov     al, 18h
+        out     70h, al
+        in      al, 71h
+        xchg    al, ah                  ; AX = (reg18 << 8) | reg17
+        popf
+.got15:
         mov     [cs:boot_ext_kb_v], ax
         mov     byte [cs:boot_ext_ok], 1
-.no15cf:
         pop     ax
 .no15cap:
 %ifdef CACHE
-        ; --- board axis of tier-tailoring: run the caching blob's I/O-only
-        ;     DETECT in place in the load image BEFORE selecting the engine, so
-        ;     a board-less machine composes the PLAIN tier engine and never
-        ;     carries the engine-side board seam (the JIT principle: don't load
-        ;     modules this machine doesn't need). Same in-image delta-reloc
-        ;     technique as the #73 UMA-pin pre-pass; the detect is idempotent
-        ;     pure port I/O, safe at DEVICE INIT (#64/#66). ---
+        ; Skip CACHE UMA/board probing when user opted out via /CLAIM=0-0 (H11).
         cmp     al, 1
         jb      .noselb                 ; tier 0: caching never applies
+        cmp     byte [cs:claim_set], 0
+        je      .c_det_go
+        push    ax
+        mov     ax, [cs:uma_lo]
+        cmp     ax, [cs:uma_hi]
+        pop     ax
+        jae     .noselb                 ; /CLAIM=0-0 opt-out: do not probe boards/UMA
+.c_det_go:
         push    ax
         mov     ax, blob_cache
         mov     [cs:cache_base_off], ax
@@ -621,6 +826,11 @@ do_init:
         mov     [cs:cache_det_ptr+2], ax
         push    ds
         push    es
+        push    cs
+        pop     es
+        mov     bx, r_excl_tbl
+        xor     cx, cx
+        mov     cl, [cs:r_excl_cnt]
         mov     al, [cs:cur_tier]
         cbw                             ; AL = tier for the detect thunk
         call    far [cs:cache_det_ptr]
@@ -634,7 +844,6 @@ do_init:
 .noselb:
 %endif
         call    select_tier             ; fill sel_* from (AL x board_flag)
-%ifdef NEED_BLOBINIT
         ; Stash the engine extent in RESIDENT _TEXT now, while sel_engend (in _ITEXT)
         ; is still intact. The copy-down + *_reloc_copy overwrite _ITEXT, so the
         ; post-placement resident-end math (finalize_low / *_present) reads r_engend.
@@ -642,7 +851,6 @@ do_init:
         mov     ax, [cs:sel_engend]
         mov     [cs:r_engend], ax
         pop     ax
-%endif
 %ifdef LHTRACE
         push    ax
         mov     al, 074h                ; trace: tier-tailoring active ...
@@ -678,6 +886,11 @@ do_init:
         mov     [cs:cache_det_ptr+2], ax
         push    ds
         push    es
+        push    cs
+        pop     es
+        mov     bx, r_excl_tbl
+        xor     cx, cx
+        mov     cl, [cs:r_excl_cnt]
         mov     al, [cs:cur_tier]
         cbw                             ; AL = tier (the blob thunk reads AL)
         call    far [cs:cache_det_ptr]
@@ -704,10 +917,15 @@ do_init:
         mov     [cs:ems_det_ptr+2], ax
         push    ds
         push    es
+        push    cs
+        pop     es
+        mov     bx, r_excl_tbl
+        xor     cx, cx
+        mov     cl, [cs:r_excl_cnt]
         xor     ax, ax                  ; AL = tier 0, AH = level cap
         cmp     byte [cs:ems32_flag], 0
         je      .npcap
-        mov     ah, 032h                ; /EMSHIGH /EMS32 compose
+        mov     ah, 032h                ; /EMS32 /EMSHIGH compose
 .npcap: call    far [cs:ems_det_ptr]
         pop     es
         pop     ds
@@ -715,6 +933,7 @@ do_init:
         ; not pass an explicit /CLAIM=, target uma_find directly at that window!
         test    ax, ax
         jz      .nemspin
+        mov     byte [cs:emshigh_pinned], 1
         cmp     byte [cs:claim_set], 0
         jne     .nemspin
         mov     [cs:uma_lo], ax
@@ -1211,6 +1430,20 @@ parse_opts:
 .o_claim:
         call    parse_range
         jnc     .scan
+        ; Allow explicit /CLAIM=0-0 opt-out; otherwise require UMA floor >= A000h
+        ; and non-inverted range (cx <= dx) so short hex like D00-E000 can never
+        ; scan or overwrite conventional DOS memory.
+        test    cx, cx
+        jnz     .o_claim_chk
+        test    dx, dx
+        jz      .o_claim_ok             ; /CLAIM=0-0 -> opt out of load-high
+        jmp     .scan                   ; /CLAIM=0-XXXX -> invalid, ignore
+.o_claim_chk:
+        cmp     cx, 0A000h
+        jb      .scan                   ; below UMA -> invalid, ignore
+        cmp     dx, cx
+        jb      .scan                   ; inverted range -> invalid, ignore
+.o_claim_ok:
         mov     [cs:uma_lo], cx
         mov     [cs:uma_hi], dx
         mov     byte [cs:claim_set], 1
@@ -1218,6 +1451,8 @@ parse_opts:
 .o_excl:
         call    parse_range
         jnc     .scan
+        cmp     dx, cx
+        jbe     .scan                   ; ignore empty/inverted exclusion
         push    bx
         xor     bh, bh
         mov     bl, [cs:excl_cnt]

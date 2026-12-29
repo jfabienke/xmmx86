@@ -31,9 +31,12 @@
         segment _TEXT
 
         extern int67_handler            ; ems67.asm  - INT 67h dispatcher
+        extern ems_stack_top            ; ems67.asm  - shared private stack top
         extern ems_detect_level_        ; ems_provider.c - int ems_detect_level(int arg: AL=tier, AH=level cap)
         extern ems_autostart_           ; ems_provider.c - int ems_autostart(int tier)
         extern ems_uma_pin_             ; ems_provider.c - unsigned ems_uma_pin(int arg) (/EMSHIGH)
+        extern bd_excl_clear_           ; board_detect.c - clear /EXCLUDE= list
+        extern bd_excl_add_             ; board_detect.c - add (lo, hi) exclusion
         extern _edata                   ; start of EMS blob BSS
         extern _end                     ; end   of EMS blob BSS
 
@@ -95,7 +98,7 @@ ems_int67_entry:
         mov     dx, [bp+24]             ; caller FLAGS from INT 67h frame
         mov     ax, cs
         mov     ss, ax
-        mov     sp, ems_init_stack_top
+        mov     sp, ems_stack_top
         mov     ds, ax
         mov     es, ax
         test    dh, 02h
@@ -105,6 +108,8 @@ ems_int67_entry:
         xor     ax, ax                  ; ems_autostart(0 /*tier 0*/)
         call    ems_autostart_
         cli
+        test    ax, ax
+        jz      .init_fail
         mov     byte [g_ems_inited], 1
         mov     ss, [ems_isave_ss]
         mov     sp, [ems_isave_sp]
@@ -119,23 +124,65 @@ ems_int67_entry:
         pop     ax
         popf
         jmp     int67_handler           ; now dispatch this call (regs intact)
+.init_fail:
+        mov     byte [g_ems_inited], 0  ; do not mark initialized on failure
+        mov     ss, [ems_isave_ss]
+        mov     sp, [ems_isave_sp]
+        pop     es
+        pop     ds
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        popf
+        mov     ah, 81h                 ; EMS_ERR_HARDWARE
+        iret
+
+; Helper: load user /EXCLUDE= table from caller ES:BX (count CX) into board_detect.c.
+ems_load_excl:
+        call    bd_excl_clear_
+        mov     cx, [ems_etbl_cnt]
+        jcxz    .eldone
+        mov     si, [ems_etbl_off]
+.ellp:
+        push    cx
+        push    si
+        push    es
+        mov     es, [ems_etbl_seg]
+        mov     ax, [es:si]
+        mov     dx, [es:si+2]
+        pop     es
+        call    bd_excl_add_
+        pop     si
+        pop     cx
+        add     si, 4
+        loop    .ellp
+.eldone:
+        ret
 
 ;----------------------------------------------------------------------------
 ; ems_detect_thunk: the stub far-calls this at INIT to decide keep vs reclaim
-; AND which API level to keep.
+; AND which API level to keep. BX=excl_tbl, CX=excl_cnt, ES=stub seg.
 ;----------------------------------------------------------------------------
 ems_detect_thunk:
         pushf
         cli
         cld
-        mov     [cs:ems_arg], ax        ; caller AX: AL = tier, AH = level cap
-        mov     [cs:ems_isave_ss], ss   ; (AH=32h is the /EMS32 lean force)
+        mov     [cs:ems_arg], ax        ; caller AX: AL = tier, AH = level cap / unpin bit
+        mov     [cs:ems_etbl_off], bx
+        mov     [cs:ems_etbl_cnt], cx
+        mov     [cs:ems_etbl_seg], es
+        mov     [cs:ems_isave_ss], ss
         mov     [cs:ems_isave_sp], sp
         mov     ax, cs
         mov     ss, ax
-        mov     sp, ems_init_stack_top
+        mov     sp, ems_stack_top
         mov     ds, ax
         mov     es, ax
+        call    ems_load_excl
         mov     ax, [ems_arg]
         call    ems_detect_level_       ; ems_detect_level(AL=tier | AH<<8=cap)
         cli
@@ -147,19 +194,24 @@ ems_detect_thunk:
 ;----------------------------------------------------------------------------
 ; ems_umapin_thunk (/EMSHIGH): the stub far-calls this at INIT -- BEFORE
 ; uma_find -- to park the driver's residency page in frame window 3.
+; BX=excl_tbl, CX=excl_cnt, ES=stub seg.
 ;----------------------------------------------------------------------------
 ems_umapin_thunk:
         pushf
         cli
         cld
         mov     [cs:ems_arg], ax
+        mov     [cs:ems_etbl_off], bx
+        mov     [cs:ems_etbl_cnt], cx
+        mov     [cs:ems_etbl_seg], es
         mov     [cs:ems_isave_ss], ss
         mov     [cs:ems_isave_sp], sp
         mov     ax, cs
         mov     ss, ax
-        mov     sp, ems_init_stack_top
+        mov     sp, ems_stack_top
         mov     ds, ax
         mov     es, ax
+        call    ems_load_excl
         mov     ax, [ems_arg]
         call    ems_uma_pin_            ; unsigned ems_uma_pin(int arg)
         cli
@@ -174,7 +226,9 @@ ems_umapin_thunk:
         segment _DATA
 g_ems_inited    db 0                    ; 0=uninit, 1=ready, 2=init in progress
 ems_arg         dw 0                    ; caller AX stashed across the stack switch
-                                        ; (detect/umapin thunks; _DATA: survives copy)
+ems_etbl_off    dw 0
+ems_etbl_cnt    dw 0
+ems_etbl_seg    dw 0
 
 ;----------------------------------------------------------------------------
 ; Blob BSS (zeroed by the one-time init). A private init stack for the lazy
@@ -184,5 +238,3 @@ ems_arg         dw 0                    ; caller AX stashed across the stack swi
         alignb 2
 ems_isave_ss:       resw 1
 ems_isave_sp:       resw 1
-ems_init_stack:     resb 512
-ems_init_stack_top:

@@ -57,7 +57,7 @@ unsigned int chipset_umb_reclaimed_kb(void)
 }
 
 /* Expand an arbitrary [lo, hi) paragraph range into every 16 KB UMA block it
- * overlaps (even partial/unaligned ranges < 16 KB). */
+ * overlaps, deduplicating so overlapping exclusions never fill all 24 slots. */
 static void add_excl_range(unsigned int *excl, int *nexcl,
                            unsigned int lo, unsigned int hi)
 {
@@ -66,23 +66,33 @@ static void add_excl_range(unsigned int *excl, int *nexcl,
     s = (unsigned long)lo & ~((unsigned long)UMA_BLK_PARA - 1UL);
     e = ((unsigned long)hi + (UMA_BLK_PARA - 1UL)) & ~((unsigned long)UMA_BLK_PARA - 1UL);
     for (; s < e && s < 0x10000UL && *nexcl < UMA_BLOCKS; s += UMA_BLK_PARA) {
-        if (s >= UMA_FIRST_SEG) excl[(*nexcl)++] = (unsigned int)s;
+        if (s >= UMA_FIRST_SEG) {
+            int j, dup = 0;
+            for (j = 0; j < *nexcl; j++) {
+                if (excl[j] == (unsigned int)s) { dup = 1; break; }
+            }
+            if (!dup) excl[(*nexcl)++] = (unsigned int)s;
+        }
     }
 }
 
-/* Return whether ALL 16 KB blocks sharing the hardware shadow-enable bit with
- * `region` are UMA_EMPTY. Prevents coarse-granular chipsets (32/64/128/192 KB)
- * from mapping uninitialized DRAM over a live VGA/option/system ROM sibling! */
-static int group_all_empty(const chipset_ops_t *cs, const uma_map_t *map, int region)
+/* Compute the contiguous hardware shadow-ENABLE group [first, first+count) for
+ * transactional enable/rollback. (SCAT has per-16K enable bits in 0x4B/0x4C,
+ * with shared 32K ROMCS checked separately by rom_group below.) */
+static int enable_group(const chipset_ops_t *cs, int region, int *first_out)
 {
-    int first = region, count = 1, r;
+    int first = region, count = 1;
 
 #ifdef PCI_CHIP
     if (cs == &ops_pci) {
         count = pci_region_granularity(region, &first);
     } else
 #endif
-    if (cs == &ops_sis_85c310) {
+    if (cs == &ops_suntac_st62c24x) {
+        /* c15: reg 0x06 bit 0 globally enables C/D shadow across all 8 regions! */
+        first = 0;
+        count = 8;
+    } else if (cs == &ops_sis_85c310) {
         /* c17: C000-CFFF = 64 KB (regions 0..3); D000-DFFF enables C+D = 128 KB (0..7) */
         first = 0;
         count = (region >= 4) ? 8 : 4;
@@ -90,12 +100,29 @@ static int group_all_empty(const chipset_ops_t *cs, const uma_map_t *map, int re
         /* 64 KB granularity */
         first = region & ~3;
         count = 4;
-    } else if (cs == &ops_ct_scat || cs == &ops_sis_85c401 || cs == &ops_forex_frx36c300) {
-        /* 32 KB ROMCS / WP granularity */
+    } else if (cs == &ops_sis_85c401 || cs == &ops_forex_frx36c300) {
+        /* 32 KB enable granularity */
         first = region & ~1;
         count = 2;
     }
 
+    if (first_out) *first_out = first;
+    return count;
+}
+
+/* Return whether ALL 16 KB blocks sharing ANY hardware shadow or ROMCS bit with
+ * `region` are UMA_EMPTY. Prevents coarse-granular chipsets (32/64/128/192 KB)
+ * from mapping uninitialized DRAM over a live VGA/option/system ROM sibling! */
+static int group_all_empty(const chipset_ops_t *cs, const uma_map_t *map, int region)
+{
+    int first, count, r;
+    if (cs == &ops_ct_scat) {
+        /* SCAT: per-16K shadow enable, but shared 32K ROMCS (0x48) & WP (0x49) */
+        first = region & ~1;
+        count = 2;
+    } else {
+        count = enable_group(cs, region, &first);
+    }
     for (r = first; r < first + count; r++) {
         unsigned int seg = UMA_C0000_SEG + (unsigned int)r * UMA_BLK_PARA;
         int idx = (int)((seg - UMA_FIRST_SEG) / UMA_BLK_PARA);
@@ -155,22 +182,66 @@ unsigned int chipset_umb_provision(unsigned int excl_seg, unsigned int excl_para
     umb_dma_gate_init();                                 /* positive control on conv. RAM */
 #endif
 
-    for (i = 0; i < ncand; i++) {
-        unsigned int seg = cand[i];
-        int region;
-        if (seg < UMA_C0000_SEG) continue;              /* A/B video: not a shadow region */
-        region = (int)((seg - UMA_C0000_SEG) / UMA_BLK_PARA);
-        if (region >= (int)cs->shadow_regions) continue;
-        if (!group_all_empty(cs, &map, region)) continue; /* never shadow over live ROM sibling! */
-        if (cs->shadow_set(region, SHADOW_RW) != HAL_OK) continue;
-#ifdef DMA_GATE
-        if (!uma_verify_block(seg) ||                    /* aliased/partial-decode shadow */
-            !dma_block_reachable(seg)) {                 /* or CPU-writable but DMA-dark  */
-            cs->shadow_set(region, SHADOW_DISABLED);     /* revert so uma_find drops it   */
-            continue;
-        }
+    {
+        unsigned char visited[16];
+        for (i = 0; i < 16; i++) visited[i] = 0;
+
+        /* Process shadow regions transactionally by hardware sharing group:
+         * snapshot -> enable group -> verify/DMA-gate entire group -> restore
+         * exact snapshot on ANY failure so a rejected sibling is never left
+         * enabled (or re-enabled by a later sibling iteration!). */
+        for (i = 0; i < ncand; i++) {
+            unsigned int seg = cand[i];
+            int region, first, count, r, ok = 1;
+#ifdef PCI_CHIP
+            pci_reg_snap_t snap[PCI_GROUP_SNAP_MAX];
+            int nsnap = -1;
 #endif
-        done++;
+            if (seg < UMA_C0000_SEG) continue;          /* A/B video: not a shadow region */
+            region = (int)((seg - UMA_C0000_SEG) / UMA_BLK_PARA);
+            if (region >= (int)cs->shadow_regions || region >= 16) continue;
+            if (visited[region]) continue;
+
+            count = enable_group(cs, region, &first);
+            if (first < 0 || first + count > (int)cs->shadow_regions || first + count > 16)
+                continue;
+            for (r = first; r < first + count; r++) visited[r] = 1;
+            if (!group_all_empty(cs, &map, region)) continue;
+
+#ifdef PCI_CHIP
+            if (cs == &ops_pci) {
+                nsnap = pci_group_snapshot(first, count, snap, PCI_GROUP_SNAP_MAX);
+                if (nsnap < 0) continue;
+            }
+#endif
+            for (r = first; r < first + count; r++) {
+                if (cs->shadow_set(r, SHADOW_RW) != HAL_OK) { ok = 0; break; }
+            }
+#ifdef DMA_GATE
+            if (ok) {
+                for (r = first; r < first + count; r++) {
+                    unsigned int bseg = UMA_C0000_SEG + (unsigned int)r * UMA_BLK_PARA;
+                    if (!uma_verify_block(bseg) || !dma_block_reachable(bseg)) {
+                        ok = 0;
+                        break;
+                    }
+                }
+            }
+#endif
+            if (!ok) {
+#ifdef PCI_CHIP
+                if (cs == &ops_pci && nsnap >= 0) {
+                    pci_group_restore(snap, nsnap);
+                } else
+#endif
+                {
+                    for (r = first + count - 1; r >= first; r--)
+                        (void)cs->shadow_set(r, SHADOW_DISABLED);
+                }
+                continue;
+            }
+            done += (unsigned int)count;
+        }
     }
     return done;
 }
@@ -194,9 +265,11 @@ unsigned int chipset_umb_provision(unsigned int excl_seg, unsigned int excl_para
  * or a cache that snoops DMA and self-invalidates; a NON-snooping cache -- write-
  * back most acutely, but non-snooping write-through has the same RX read-staleness
  * -- wants it. A chipset that can't express NC is never fatal to the reserve). */
+#if !defined(__WATCOMC__)
 unsigned int chipset_umb_dma_noncacheable(unsigned long base_kb, unsigned long size_kb)
 {
     const chipset_ops_t *cs = ck286_detect();
     if (cs == 0 || cs->nc_count == 0) return 0;
     return (cs->nc_write(0, base_kb, size_kb) == HAL_OK) ? 1u : 0u;
 }
+#endif

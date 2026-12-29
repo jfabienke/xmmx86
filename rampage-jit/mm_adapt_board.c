@@ -75,10 +75,17 @@ static int board_block_set(mm_provider_t *self, mm_region_t r, int mode)
         w = bd_window_for_seg(st->bd, r.seg);
         if (w < 0) return MM_ERR_PARAM;
         n = (r.blocks > 0) ? (int)r.blocks : 1;
+        /* Prevalidate the entire window and page interval before emitting any
+         * hardware map so a failed request never leaves partial state! (M5) */
+        if (w + n > (int)st->bd->window_count) return MM_ERR_PARAM;
+        if (st->next_page > st->bd->max_page ||
+            (unsigned int)n > (st->bd->max_page - st->next_page + 1u))
+            return MM_ERR_PARAM;
         for (b = 0; b < n; b++) {
-            int rc = board_map_page(self, (unsigned char)(w + b), st->next_page++);
+            int rc = board_map_page(self, (unsigned char)(w + b), st->next_page + (unsigned int)b);
             if (rc != MM_OK) return rc;
         }
+        st->next_page += (unsigned int)n;
         return MM_OK;
     }
     if (mode == MM_MODE_ROM) return MM_UNSUP;   /* TODO: unmap window */

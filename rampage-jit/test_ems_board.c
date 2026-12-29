@@ -248,8 +248,14 @@ int main(void)
     ems_init();
     ems_alloc(4u, &h);
     check("lotech: map L0->W0 (setup)", ems_map_page(h, 0u, 0u) == EMS_OK);
-    check("lotech: 44h logical 0FFFFh -> LOG_RANGE (no unmap via 44h)",
+    /* LIM 4.0 fn 44h unmaps on BX=0FFFFh when g_ems_level == 4.0; lean 3.2 rejects it. */
+    g_ems_level = EMS_VERSION_32;
+    check("lotech: lean-3.2 44h logical 0FFFFh -> LOG_RANGE",
           ems_map_page(h, EMS_PAGE_UNMAP, 0u) == EMS_ERR_LOG_RANGE);
+    g_ems_level = EMS_VERSION_BCD;
+    check("lotech: 4.0 44h logical 0FFFFh -> unmaps window 0",
+          ems_map_page(h, EMS_PAGE_UNMAP, 0u) == EMS_OK);
+    check("  re-map window 0 for 50h test", ems_map_page(h, 0u, 0u) == EMS_OK);
 
     {
         unsigned int pr[2];

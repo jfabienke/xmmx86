@@ -323,7 +323,7 @@ const board_descriptor_t board_ct_neat = {
     COMMIT_NONE, 0,    /* no per-map commit                                           */
     1,                 /* readable (base+3/+4 read back once enabled)                 */
     16,                /* bus_width                                                   */
-    BUS16_FALLBACK,    /* slot_compat: chipset EMS, byte-wide window works on any bus */
+    BUS16_ONLY,        /* slot_compat: 286 chipset -- NEVER probe port 0x22 on XT!    */
     0,                 /* prog_frame: 0 -- frame set by bd_chipset_enable, NOT the    */
                        /*             EV-159 odd-port scheme                          */
     1                  /* chipset_enable: run the 0x22/0x23 detect+program+enable     */
@@ -355,7 +355,7 @@ const board_descriptor_t board_headland_ht18 = {
     COMMIT_NONE, 0,    /* no per-map commit (the 2 OUTs take effect immediately)        */
     1,                 /* readable (MAR + mr read back at 0x1EE/0x1EC)                  */
     16,                /* bus_width: 286 chipset                                       */
-    BUS16_FALLBACK,    /* slot_compat: chipset EMS, byte/word I/O window                */
+    BUS16_ONLY,        /* slot_compat: 286 chipset -- never autodetect on tier-0 XT    */
     0,                 /* prog_frame: fixed (D000)                                      */
     0                  /* chipset_enable: 0 (Headland CRI enable is bd_headland_enable, */
                        /*                 NOT the C&T 0x22/0x23 protocol)              */
@@ -633,4 +633,41 @@ int bd_window_for_seg(const board_descriptor_t *bd, unsigned int seg)
     default:
         return -1;
     }
+}
+
+/* Link-time constant table of all board descriptors (relocated automatically
+ * when the EMS blob is moved/copied) so g_det can store a 1-based ID instead
+ * of a runtime near pointer that would go stale across /EMSHIGH relocation. */
+static const board_descriptor_t *const g_bd_id_table[] = {
+    &board_ems5150t,
+    &board_lotech_2mb,
+    &board_picomem_ems,
+    &board_above_board_plus8,
+    &board_above_board_plus,
+    &board_everex_ev165a,
+    &board_everex_ev159,
+    &board_ast_rampagext,
+    &board_boca_ramxt,
+    &board_boca_ramat,
+    &board_ast_rampage286,
+    &board_kingston_ktm16at,
+    &board_ct_neat,
+    &board_headland_ht18
+};
+#define BD_ID_COUNT ((unsigned int)(sizeof(g_bd_id_table) / sizeof(g_bd_id_table[0])))
+
+unsigned char bd_to_id(const board_descriptor_t *bd)
+{
+    unsigned int i;
+    if (bd == 0) return 0u;
+    for (i = 0u; i < BD_ID_COUNT; i++) {
+        if (g_bd_id_table[i] == bd) return (unsigned char)(i + 1u);
+    }
+    return 0u;
+}
+
+const board_descriptor_t *bd_by_id(unsigned char id)
+{
+    if (id == 0u || (unsigned int)id > BD_ID_COUNT) return 0;
+    return g_bd_id_table[id - 1u];
 }

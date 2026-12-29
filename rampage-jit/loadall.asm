@@ -49,6 +49,7 @@
         section _BSS class=BSS align=2
 loadall_save:   resb 102                ; saved physical 0x800..0x865 (DOS-owned)
 loadall_gdt:    resb 6                  ; saved SGDT (limit:2, base:3, pad:1)
+loadall_idt:    resb 6                  ; saved SIDT (limit:2, base:3, pad:1)
 
         section _TEXT public align=16 class=CODE
 
@@ -119,12 +120,15 @@ _loadall_move:
         mov     ax, [loadall_gdt+0]
         mov     [bx+OFF_GDT+4], ax
 
-        ; IDT: real-mode IVT base 0, limit 0x3FF (so post-LOADALL sti is safe)
-        xor     ax, ax
+        ; Preserve live IDTR across LOADALL (SIDT order -> LOADALL order)
+        sidt    [loadall_idt]
+        mov     ax, [loadall_idt+2]
         mov     [bx+OFF_IDT], ax
+        mov     al, [loadall_idt+4]
         mov     [bx+OFF_IDT+2], al
         mov     byte [bx+OFF_IDT+3], 0
-        mov     word [bx+OFF_IDT+4], 03FFh
+        mov     ax, [loadall_idt+0]
+        mov     [bx+OFF_IDT+4], ax
 
         ; --- save physical 0x800..0x865 -> loadall_save (DGROUP) ---
         push    ds

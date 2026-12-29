@@ -42,6 +42,8 @@
         extern cache_seed_              ; cache_init.c - void cache_seed(void)
         extern cache_board_move_        ; cache_move.c - void cache_board_move(void) (Phase 4)
         extern cache_uma_pin_           ; cache_init.c - unsigned long cache_uma_pin(int tier) (#73)
+        extern bd_excl_clear_           ; board_detect.c - clear /EXCLUDE= list
+        extern bd_excl_add_             ; board_detect.c - add (lo, hi) exclusion
         extern _g_cache_cfg             ; cache_seam.c - struct cache_cfg (cache_abi.h)
 
 ;----------------------------------------------------------------------------
@@ -67,11 +69,35 @@ cache_blob_base:
 ; AX = 0 (no board -> reclaim the blob) / nonzero (board -> keep it). DS/ES are
 ; left = blob seg (the caller restores its own).
 ;----------------------------------------------------------------------------
+cache_load_excl:
+        call    bd_excl_clear_
+        mov     cx, [cache_etbl_cnt]
+        jcxz    .cldone
+        mov     si, [cache_etbl_off]
+.cllp:
+        push    cx
+        push    si
+        push    es
+        mov     es, [cache_etbl_seg]
+        mov     ax, [es:si]
+        mov     dx, [es:si+2]
+        pop     es
+        call    bd_excl_add_
+        pop     si
+        pop     cx
+        add     si, 4
+        loop    .cllp
+.cldone:
+        ret
+
 cache_detect_thunk:
         pushf
         cli
         cld
         mov     [cs:g_cache_tier], al   ; stash the tier the stub passed (AL) before AX is reused
+        mov     [cs:cache_etbl_off], bx
+        mov     [cs:cache_etbl_cnt], cx
+        mov     [cs:cache_etbl_seg], es
         mov     [cs:cache_isave_ss], ss
         mov     [cs:cache_isave_sp], sp
         mov     ax, cs
@@ -79,6 +105,7 @@ cache_detect_thunk:
         mov     sp, cache_init_stack_top
         mov     ds, ax
         mov     es, ax
+        call    cache_load_excl
         mov     al, [g_cache_tier]
         cbw                             ; AX = tier
         call    cache_detect_board_     ; int cache_detect_board(int tier)
@@ -93,6 +120,9 @@ cache_umapin_thunk:
         cli
         cld
         mov     [cs:g_cache_tier], al   ; stash the tier (AL) before AX is reused
+        mov     [cs:cache_etbl_off], bx
+        mov     [cs:cache_etbl_cnt], cx
+        mov     [cs:cache_etbl_seg], es
         mov     [cs:cache_isave_ss], ss
         mov     [cs:cache_isave_sp], sp
         mov     ax, cs
@@ -100,6 +130,7 @@ cache_umapin_thunk:
         mov     sp, cache_init_stack_top
         mov     ds, ax
         mov     es, ax
+        call    cache_load_excl
         mov     al, [g_cache_tier]
         cbw                             ; AX = tier
         call    cache_uma_pin_          ; unsigned long cache_uma_pin(int tier) -> DX:AX
@@ -113,10 +144,11 @@ cache_seed_entry:
         pushf
         cli
         cld
+        push    bp                      ; preserve Watcom callee-saved BP
         mov     [cs:cache_isave_ss], ss
         mov     [cs:cache_isave_sp], sp
         mov     bp, sp
-        mov     dx, [bp]                ; saved caller FLAGS
+        mov     dx, [bp+2]              ; saved caller FLAGS (above pushed BP)
         mov     ax, cs
         mov     ss, ax
         mov     sp, cache_init_stack_top
@@ -130,22 +162,27 @@ cache_seed_entry:
         cli
         mov     ss, [cache_isave_ss]
         mov     sp, [cache_isave_sp]
+        pop     bp
         popf
         retf
 
 ;----------------------------------------------------------------------------
 ; cache_move_entry: runtime windowed XMS Move over the bank-switched board.
-; Preserves caller IF/DF (never forces STI) and saves caller SS:SP on the
-; private stack.
+; Preserves Watcom callee-saved BP and caller IF/DF, and rejects nested moves
+; so cache_init_stack_top and g_cache_cfg are never overwritten by re-entry.
 ;----------------------------------------------------------------------------
 cache_move_entry:
         pushf
         cli
         cld
+        push    bp                      ; preserve Watcom callee-saved BP
+        cmp     byte [cs:g_cache_mv_busy], 0
+        jne     .mv_busy
+        mov     byte [cs:g_cache_mv_busy], 1
         mov     bx, ss
         mov     dx, sp
         mov     bp, sp
-        mov     cx, [bp]                ; saved caller FLAGS
+        mov     cx, [bp+2]              ; saved caller FLAGS (above pushed BP)
         mov     ax, cs
         mov     ss, ax
         mov     sp, cache_init_stack_top
@@ -159,10 +196,16 @@ cache_move_entry:
 .mv_nosti:
         call    cache_board_move_       ; void cache_board_move(void)
         cli
+        mov     byte [g_cache_mv_busy], 0
         pop     dx
         pop     bx
         mov     ss, bx
         mov     sp, dx
+        pop     bp
+        popf
+        retf
+.mv_busy:
+        pop     bp
         popf
         retf
 
@@ -171,6 +214,10 @@ cache_move_entry:
 ;----------------------------------------------------------------------------
         segment _DATA
 g_cache_tier    db 1                    ; detected tier (1/2), poked by the stub
+g_cache_mv_busy db 0                    ; reentrancy guard for cache_move_entry
+cache_etbl_off  dw 0
+cache_etbl_cnt  dw 0
+cache_etbl_seg  dw 0
 
 ;----------------------------------------------------------------------------
 ; Blob BSS

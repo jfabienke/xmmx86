@@ -77,24 +77,29 @@ static void ok_fail(xms_regs_t *r, int ok, unsigned char err)
 #if defined(__WATCOMC__) && XMM_TIER >= 1
 static int g_fast_tested = 0;
 
-static void fast_path_ensure(void)
+static void fast_path_ensure(unsigned long fallback_lin)
 {
     unsigned int  sh;
     unsigned char e   = 0;
     unsigned long lin = 0;
 
     if (g_fast_tested) return;
-    g_fast_tested = 1;                              /* attempt exactly once */
 
-    /* The CPU-native movers run correctly even from the HMA/UMB -- validated:
-     * LOADALL and unreal both work at CS=0xFFFF with A20 pinned -- so we prove
-     * and use the fast path wherever the engine lives (no high/low gate). */
-    if (xms_emb_alloc(1UL, &sh, &e)) {              /* 1 KB scratch from the pool */
+    /* Prefer a 1 KB throwaway EMB from the free pool. Only mark g_fast_tested=1
+     * once g_xfer_self_test() actually runs, so a temporary pool/handle shortage
+     * never permanently disables the native mover. If pool/handles are full on
+     * the first Move, fall back to fallback_lin (an extended Move destination
+     * >= 16 bytes that the caller is about to overwrite anyway). */
+    if (xms_emb_alloc(1UL, &sh, &e)) {
         if (xms_emb_lock(sh, &lin, &e)) {
+            g_fast_tested = 1;
             g_xfer_self_test((uint32_t) lin);       /* sets g_fast iff proven */
             xms_emb_unlock(sh, &e);
         }
         xms_emb_free(sh, &e);
+    } else if (fallback_lin >= 0x100000UL) {
+        g_fast_tested = 1;
+        g_xfer_self_test((uint32_t) fallback_lin);
     }
 }
 #endif
@@ -170,12 +175,24 @@ void xms_dispatch(xms_regs_t *r)
         load_move_desc(r->ds, r->si, &mv);
 #if defined(__WATCOMC__)
         /* One-time deferred self-test of the CPU-native mover before the first
-         * move (A20 bracketed only while proving; xms_emb_move brackets its own). */
+         * move (preserves caller's physical A20 state). If the pool/handles are
+         * full, pass an extended destination >= 16 bytes as fallback scratch. */
         if (!g_fast_tested) {
             unsigned char a20e = 0;
-            if (xms_a20_local_enable(&a20e)) {
-                fast_path_ensure();
-                xms_a20_local_disable(&a20e);
+            int saved_a20 = 0;
+            unsigned long fb = 0UL;
+            if (mv.dst_handle != 0u && mv.length >= 16UL) {
+                unsigned long dlin = 0UL;
+                unsigned char le = 0;
+                if (xms_emb_lock(mv.dst_handle, &dlin, &le)) {
+                    if (dlin >= 0x100000UL && mv.dst_offset <= 0xFFFFFFFFUL - dlin)
+                        fb = dlin + mv.dst_offset;
+                    xms_emb_unlock(mv.dst_handle, &le);
+                }
+            }
+            if (xms_a20_move_enter(&saved_a20, &a20e)) {
+                fast_path_ensure(fb);
+                (void)xms_a20_move_leave(saved_a20, &a20e);
             }
         }
 #endif
@@ -399,32 +416,48 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
         if (top_phys <= DMA_ISA_MAX_PHYS) {
             unsigned long size    = (unsigned long) DMA_NIC_RESERVE_KB * 1024UL;
             unsigned long base_ph = top_phys - size;
-            int dram_ok = 1;
-            /* Layer 2 hole guard (386+ only): enable A20 and prove g_fast on
-             * unclaimed emb_base before probing base_ph with dma_span_is_dram. */
+            int dram_ok   = 1;
+            int probe_ran = 0;
+            /* Layer 2 hole guard (386+ only): distinguish an unavailable probe
+             * (probe_ran == 0) from a confirmed open-bus / hole failure
+             * (probe_ran == 1 && dram_ok == 0). Confirmed bad addresses are
+             * excluded from BOTH DMA and XMS EMB allocators! */
             if (caps.cpu >= GXFER_CPU_386_PLUS) {
                 unsigned char a20e = 0;
+                int saved_a20 = 0;
                 dram_ok = 0;
-                if (xms_a20_local_enable(&a20e)) {
+                if (xms_a20_move_enter(&saved_a20, &a20e)) {
 #if defined(__WATCOMC__)
                     if (!g_fast_tested) {
                         g_fast_tested = 1;
                         g_xfer_self_test((uint32_t)(emb_base * 1024UL));
                     }
+                    if (g_xfer_fast()) {
+                        probe_ran = 1;
+                        dram_ok   = dma_span_is_dram(base_ph, size);
+                    }
 #else
                     if (!g_xfer_fast())
                         g_xfer_self_test((uint32_t)(emb_base * 1024UL));
-#endif
-                    if (g_xfer_fast()) {
-                        dram_ok = dma_span_is_dram(base_ph, size);
+                    if (g_xfer_fast() &&
+                        base_ph <= gxfer_test_mem_size() &&
+                        size <= gxfer_test_mem_size() - base_ph) {
+                        probe_ran = 1;
+                        dram_ok   = dma_span_is_dram(base_ph, size);
                     }
-                    xms_a20_local_disable(&a20e);
+#endif
+                    (void)xms_a20_move_leave(saved_a20, &a20e);
                 }
             }
             if (dram_ok) {
+                unsigned int nc_ok;
                 dma_pool_init(base_ph, size);
-                dma_mark_noncacheable((emb_base + kb) - DMA_NIC_RESERVE_KB,
-                                      (unsigned long) DMA_NIC_RESERVE_KB);
+                nc_ok = dma_mark_noncacheable((emb_base + kb) - DMA_NIC_RESERVE_KB,
+                                              (unsigned long) DMA_NIC_RESERVE_KB);
+                dma_set_nc_active((int) nc_ok);
+                kb -= (unsigned long) DMA_NIC_RESERVE_KB;
+            } else if (probe_ran) {
+                /* Confirmed open-bus / memory hole: exclude from XMS EMBs too! */
                 kb -= (unsigned long) DMA_NIC_RESERVE_KB;
             }
         }

@@ -8,6 +8,9 @@
  *============================================================================*/
 
 #include "xms.h"
+/* All UMB calls (10h/11h/12h) run with IF=0 inside xmmeng.asm (.d16) -> atomic. */
+#define UMB_LOCK(f)   do { (void)0; } while (0)
+#define UMB_UNLOCK(f) do { (void)0; } while (0)
 
 #define UMB_MAX 24
 
@@ -86,20 +89,25 @@ int xms_umb_init(const xms_umb_region_t *regions, int n)
 int xms_umb_request(unsigned int size_para, unsigned int *seg,
                     unsigned int *actual_para, unsigned char *err)
 {
-    unsigned int largest = xms_umb_largest();
+    unsigned int largest;
     int i;
+    UMB_LOCK(flags);
+    largest = xms_umb_largest();
 
     if (largest == 0) {                               /* no UMBs at all -> 0xB1 */
+        UMB_UNLOCK(flags);
         if (actual_para) *actual_para = 0;
         if (err) *err = XMS_ERR_NO_UMB;
         return 0;
     }
     if (size_para == 0 || size_para > largest) {       /* too big / query -> 0xB0 */
+        UMB_UNLOCK(flags);
         if (actual_para) *actual_para = largest;
         if (err) *err = XMS_ERR_UMB_SMALLER;
         return 0;
     }
     if (g_uallocn >= UMB_MAX) {                        /* allocation table full */
+        UMB_UNLOCK(flags);
         if (err) *err = XMS_ERR_NO_UMB;
         return 0;
     }
@@ -115,12 +123,14 @@ int xms_umb_request(unsigned int size_para, unsigned int *seg,
             g_ualloc[g_uallocn].seg = base;
             g_ualloc[g_uallocn].size_para = size_para;
             g_uallocn++;
+            UMB_UNLOCK(flags);
             if (seg) *seg = base;
             if (actual_para) *actual_para = size_para;
             if (err) *err = 0;
             return 1;
         }
     }
+    UMB_UNLOCK(flags);
     if (actual_para) *actual_para = largest;           /* unreachable in practice */
     if (err) *err = XMS_ERR_UMB_SMALLER;
     return 0;
@@ -129,15 +139,18 @@ int xms_umb_request(unsigned int size_para, unsigned int *seg,
 int xms_umb_release(unsigned int seg, unsigned char *err)
 {
     int i;
+    UMB_LOCK(flags);
     for (i = 0; i < g_uallocn; i++) {
         if (g_ualloc[i].seg == seg) {
             ufree_insert(g_ualloc[i].seg, g_ualloc[i].size_para);
             for (; i < g_uallocn - 1; i++) g_ualloc[i] = g_ualloc[i + 1];
             g_uallocn--;
+            UMB_UNLOCK(flags);
             if (err) *err = 0;
             return 1;
         }
     }
+    UMB_UNLOCK(flags);
     if (err) *err = XMS_ERR_UMB_SEG;                   /* 0xB2 invalid UMB segment */
     return 0;
 }
@@ -145,18 +158,21 @@ int xms_umb_release(unsigned int seg, unsigned char *err)
 int xms_umb_realloc(unsigned int seg, unsigned int new_para, unsigned char *err)
 {
     int i;
+    UMB_LOCK(flags);
     for (i = 0; i < g_uallocn; i++) {
         if (g_ualloc[i].seg == seg) {
             unsigned int cur = g_ualloc[i].size_para;
-            if (new_para == cur) { if (err) *err = 0; return 1; }
+            if (new_para == cur) { UMB_UNLOCK(flags); if (err) *err = 0; return 1; }
 
             if (new_para == 0) {                      /* cannot resize a UMB to 0 paras (use Release 11h) */
+                UMB_UNLOCK(flags);
                 if (err) *err = XMS_ERR_UMB_SMALLER;
                 return 0;
             }
             if (new_para < cur) {                     /* shrink: return the tail */
                 ufree_insert((unsigned int)(seg + new_para), (unsigned int)(cur - new_para));
                 g_ualloc[i].size_para = new_para;
+                UMB_UNLOCK(flags);
                 if (err) *err = 0;
                 return 1;
             } else {                                  /* grow into adjacent free extent */
@@ -172,15 +188,18 @@ int xms_umb_realloc(unsigned int seg, unsigned int new_para, unsigned char *err)
                             g_ufreen--;
                         }
                         g_ualloc[i].size_para = new_para;
+                        UMB_UNLOCK(flags);
                         if (err) *err = 0;
                         return 1;
                     }
                 }
+                UMB_UNLOCK(flags);
                 if (err) *err = XMS_ERR_UMB_SMALLER;   /* 0xB0: cannot grow in place */
                 return 0;
             }
         }
     }
+    UMB_UNLOCK(flags);
     if (err) *err = XMS_ERR_UMB_SEG;
     return 0;
 }
@@ -190,16 +209,22 @@ int xms_umb_realloc(unsigned int seg, unsigned int new_para, unsigned char *err)
 unsigned int xms_umb_max_size(unsigned int seg)
 {
     int i, k;
+    unsigned int res = 0;
+    UMB_LOCK(flags);
     for (i = 0; i < g_uallocn; i++) {
         if (g_ualloc[i].seg == seg) {
             unsigned int cur  = g_ualloc[i].size_para;
             unsigned int want = (unsigned int)(seg + cur);
+            res = cur;
             for (k = 0; k < g_ufreen; k++) {
-                if (g_ufree[k].seg == want)
-                    return (unsigned int)(cur + g_ufree[k].size_para);
+                if (g_ufree[k].seg == want) {
+                    res = (unsigned int)(cur + g_ufree[k].size_para);
+                    break;
+                }
             }
-            return cur;
+            break;
         }
     }
-    return 0;
+    UMB_UNLOCK(flags);
+    return res;
 }

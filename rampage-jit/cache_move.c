@@ -33,6 +33,9 @@ void xb_ext_copy(unsigned long frame_lin, unsigned long other_lin,
     else          { g_cache_cfg.bench_dst = other_lin; g_cache_cfg.bench_src = frame_lin; }
     g_cache_cfg.bench_len = len;
     if (g_cache_cfg.copy == 0) { g_cache_cfg.mv_rc = -1; return; }   /* seam unwired */
+    /* Pre-poison copy_rc = -1 so if cache_copy_thunk hits .cp_busy (all slots
+     * full) and returns without running cache_copy_c, the failure is caught. */
+    g_cache_cfg.copy_rc = -1;
     g_cache_cfg.copy();          /* engine: copy_rc = g_xfer_copy_lin(bench_dst,bench_src,bench_len) */
     if (g_cache_cfg.copy_rc) g_cache_cfg.mv_rc = -1;   /* mover refused: fail the Move loud */
 }

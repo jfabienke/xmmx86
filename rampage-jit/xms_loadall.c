@@ -49,18 +49,18 @@ static unsigned int la_irq_save_cli(void);
 static void la_irq_restore(unsigned int f);
 #pragma aux la_irq_restore = "push ax" "popf" parm [ax];
 
-/* Static DGROUP bounce buffers (safe under CLI and immune to SS != DS). */
+/* Static 2-byte odd-tail bounce buffers (safe under CLI and immune to SS != DS). */
 static unsigned char la_sb[2];
 static unsigned char la_db[2];
 
-int loadall_xfer(unsigned long dst_lin, unsigned long src_lin, unsigned long len)
+static int overlaps_0800(unsigned long base, unsigned long len)
+{
+    return (base < 0x0866UL && base + len > 0x0800UL);
+}
+
+static int loadall_xfer_raw(unsigned long dst_lin, unsigned long src_lin, unsigned long len)
 {
     unsigned char buf[LOADALL_BUF_SIZE];
-    /* 286 LOADALL is strictly 24-bit (16 MB ceiling); refuse wrapping spans. */
-    if (len > 0x1000000UL || src_lin > 0x1000000UL - len ||
-        dst_lin > 0x1000000UL - len) {
-        return -1;
-    }
     while (len >= 2UL) {
         unsigned long chunk = loadall_chunk_bytes(len) & ~1UL;
         unsigned int  words = (unsigned int)(chunk >> 1);
@@ -72,10 +72,6 @@ int loadall_xfer(unsigned long dst_lin, unsigned long src_lin, unsigned long len
         len     -= chunk;
     }
     if (len == 1UL) {
-        /* Copy the single trailing odd byte atomically under CLI. Align the
-         * 2-byte word downward on 64 KB boundaries (e.g. 0x9FFFF / 0xFFFFFF)
-         * so we never touch an adjacent segment, VGA latch, or wrap 24-bit
-         * 0xFFFFFF + 1 onto IVT 0x000000! */
         unsigned long s_base = (src_lin > 0UL && (src_lin & 0xFFFFUL) == 0xFFFFUL)
                                ? (src_lin - 1UL) : src_lin;
         unsigned long d_base = (dst_lin > 0UL && (dst_lin & 0xFFFFUL) == 0xFFFFUL)
@@ -99,6 +95,52 @@ int loadall_xfer(unsigned long dst_lin, unsigned long src_lin, unsigned long len
         loadall_build_move(buf, d_lin, d_base, 1u);
         loadall_move(buf);
         la_irq_restore(flags);
+    }
+    return 0;
+}
+
+int loadall_xfer(unsigned long dst_lin, unsigned long src_lin, unsigned long len)
+{
+    /* 286 LOADALL is strictly 24-bit (16 MB ceiling); refuse wrapping spans. */
+    if (len > 0x1000000UL || src_lin > 0x1000000UL - len ||
+        dst_lin > 0x1000000UL - len) {
+        return -1;
+    }
+    if (len == 0UL) return 0;
+
+    /* Physical 0x0800..0x0865 is overwritten during loadall_move() and then
+     * restored afterward. If either endpoint overlaps 0x0800..0x0865, bounce
+     * through a small 32-byte stack buffer (stack lives in DGROUP, SS == DS). */
+    if (!overlaps_0800(src_lin, len) && !overlaps_0800(dst_lin, len))
+        return loadall_xfer_raw(dst_lin, src_lin, len);
+
+    while (len > 0UL) {
+        unsigned char bounce[32];
+        unsigned int  n = (len > 32UL) ? 32u : (unsigned int)len;
+        unsigned long b_lin = ((unsigned long) FP_SEG((void __far *) bounce) << 4) +
+                              (unsigned long) FP_OFF((void __far *) bounce);
+        unsigned int  i, flags = la_irq_save_cli();
+        int sov = overlaps_0800(src_lin, n);
+        int dov = overlaps_0800(dst_lin, n);
+
+        if (sov) {
+            const unsigned char __far *sp = (const unsigned char __far *)
+                MK_FP((unsigned int)(src_lin >> 4), (unsigned int)(src_lin & 0x0Fu));
+            for (i = 0; i < n; i++) bounce[i] = sp[i];
+        } else {
+            loadall_xfer_raw(b_lin, src_lin, n);
+        }
+        if (dov) {
+            unsigned char __far *dp = (unsigned char __far *)
+                MK_FP((unsigned int)(dst_lin >> 4), (unsigned int)(dst_lin & 0x0Fu));
+            for (i = 0; i < n; i++) dp[i] = bounce[i];
+        } else {
+            loadall_xfer_raw(dst_lin, b_lin, n);
+        }
+        la_irq_restore(flags);
+        src_lin += n;
+        dst_lin += n;
+        len     -= n;
     }
     return 0;
 }

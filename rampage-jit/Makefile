@@ -116,7 +116,7 @@ ck_shadow.obj : ck_shadow.c ck_hal.h
 	$(CC) $(CFLAGS) -fo=ck_shadow.obj ck_shadow.c
 
 ck_io.obj : ck_io.c ck_hal.h
-	$(CC) $(CFLAGS) -fo=ck_io.obj ck_io.c
+	$(CC) $(CFLAGS) -dCHIP_BLOB -fo=ck_io.obj ck_io.c
 
 mmprobe.exe : mmprobe.obj mm_adapt_chipset.obj mm_provider.obj ck286.obj ck_shadow.obj ck_io.obj
 	$(LINK) name mmprobe.exe system dos file mmprobe.obj file mm_adapt_chipset.obj file mm_provider.obj file ck286.obj file ck_shadow.obj file ck_io.obj
@@ -153,10 +153,13 @@ driver.obj : driver.asm
 # _BSS into the image as zeros. Validated on 86Box: loads, detected via INT 2Fh
 # 4300h (AL=80h), serves XMS through the entry point, and the resident image
 # excludes the discarded init code.
-xmmx86.sys : xmmx86.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj ext_mem.obj gxfer.obj xms_loadall.obj loadall.obj ckcpu.obj unreal.obj mm_provider.obj ck_io.obj
-	$(LINK) op quiet ORDER CLNAME CODE CLNAME DATA CLNAME BSS CLNAME ITEXT format raw bin name xmmx86.sys libpath $(%WATCOM)/lib286/dos library clibs file xmmx86.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,ext_mem.obj,gxfer.obj,xms_loadall.obj,loadall.obj,ckcpu.obj,unreal.obj,mm_provider.obj,ck_io.obj
+# Note: xmmx86.asm incbins the per-tier engine blobs built by build_loadhigh.sh.
+# Use `./build_loadhigh.sh` for full tiered .SYS builds; this rule links the
+# standalone monolithic/stub target with ckhigh.obj included.
+xmmx86.sys : xmmx86.obj xms_core.obj xms_a20.obj xms_hma.obj xms_emb.obj xms_umb.obj ext_mem.obj gxfer.obj xms_loadall.obj loadall.obj ckcpu.obj ckhigh.obj unreal.obj mm_provider.obj ck_io.obj
+	$(LINK) op quiet ORDER CLNAME CODE CLNAME DATA CLNAME BSS CLNAME ITEXT format raw bin name xmmx86.sys libpath $(%WATCOM)/lib286/dos library clibs file xmmx86.obj,xms_core.obj,xms_a20.obj,xms_hma.obj,xms_emb.obj,xms_umb.obj,ext_mem.obj,gxfer.obj,xms_loadall.obj,loadall.obj,ckcpu.obj,ckhigh.obj,unreal.obj,mm_provider.obj,ck_io.obj
 
-xmmx86.obj : xmmx86.asm
+xmmx86.obj : xmmx86.asm eng_t0.bin eng_t1.bin eng_t2.bin reloc_t0.bin reloc_t1.bin reloc_t2.bin
 	$(AS) -f obj xmmx86.asm -o xmmx86.obj
 
 # ---- LIM EMS provider (tier-0 only). The integrated driver is built via

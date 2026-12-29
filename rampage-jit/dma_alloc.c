@@ -182,11 +182,18 @@ int dma_alloc(const dma_constraints_t *c, dma_xmem_buf_t *out)
 
         if (!align_up_safe(ext_base, align, &base)) continue;
         if (base < minp && !align_up_safe(minp, align, &base)) continue;
-        if (bnd && crosses(base, len, bnd)) {
-            unsigned long next_b = ((base / bnd) + 1UL) * bnd;
-            if (next_b <= base) continue;            /* overflow guard */
-            if (!align_up_safe(next_b, align, &base)) continue;
-            if (crosses(base, len, bnd)) continue;   /* re-check after bump! */
+        /* L1: advance across multiple boundaries if needed (handles non-power-
+         * of-two boundary vs alignment combinations, e.g. align=4, bnd=6, len=6). */
+        {
+            int fit = 1;
+            while (bnd && crosses(base, len, bnd)) {
+                unsigned long next_b = ((base / bnd) + 1UL) * bnd;
+                if (next_b <= base) { fit = 0; break; }
+                if (!align_up_safe(next_b, align, &base)) { fit = 0; break; }
+                if (len > ext_end || base > ext_end - len) { fit = 0; break; }
+                if (len > maxp    || base > maxp - len)    { fit = 0; break; }
+            }
+            if (!fit) continue;
         }
         if (base < ext_base) continue;
         if (len > ext_end || base > ext_end - len) continue;   /* overflow-safe fit */
@@ -243,15 +250,61 @@ int dma_free(const dma_xmem_buf_t *buf)
 }
 
 /*--- coherency hooks -------------------------------------------------------
- * No-ops on a cacheless 286. On a cached late-286/386 chipset the XDMABUF
- * region must be non-cacheable; that is established once at pool setup via the
- * provider seam (mm_make_noncacheable), not per-transfer, so these stay empty. */
+ * When dma_mark_noncacheable() succeeded (g_dma_nc_active == 1), the chipset
+ * already keeps XDMABUF uncached so sync is a no-op. Otherwise, on 486+ CPUs
+ * (detected once via EFLAGS.AC toggle, never run on 286/386 where WBINVD is #UD),
+ * flush/invalidate the CPU cache with WBINVD for bus-master coherency (H17). */
+static int g_dma_nc_active = 0;
+void dma_set_nc_active(int active) { g_dma_nc_active = active ? 1 : 0; }
+
+#if defined(__WATCOMC__) && XMM_TIER >= 2
+static int g_dma_cpu486 = -1;
+static int dma_detect_486(void);
+#pragma aux dma_detect_486 =    \
+    ".386"                      \
+    "push ecx"                  \
+    "pushfd"                    \
+    "pop  eax"                  \
+    "mov  ecx, eax"             \
+    "xor  eax, 00040000h"       \
+    "push eax"                  \
+    "popfd"                     \
+    "pushfd"                    \
+    "pop  eax"                  \
+    "push ecx"                  \
+    "popfd"                     \
+    "xor  eax, ecx"             \
+    "shr  eax, 18"              \
+    "and  ax, 1"                \
+    "pop  ecx"                  \
+    value  [ax]                 \
+    modify [ax];
+
+static void dma_wbinvd(void);
+#pragma aux dma_wbinvd =        \
+    ".486"                      \
+    "wbinvd";
+
+static void dma_sync_hw(void)
+{
+    if (g_dma_nc_active) return;
+    if (g_dma_cpu486 < 0) g_dma_cpu486 = dma_detect_486();
+    if (g_dma_cpu486) dma_wbinvd();
+}
+#endif
+
 void dma_sync_for_device(const dma_xmem_buf_t *buf, int direction)
 {
     (void) buf; (void) direction;
+#if defined(__WATCOMC__) && XMM_TIER >= 2
+    dma_sync_hw();
+#endif
 }
 
 void dma_sync_for_cpu(const dma_xmem_buf_t *buf, int direction)
 {
     (void) buf; (void) direction;
+#if defined(__WATCOMC__) && XMM_TIER >= 2
+    dma_sync_hw();
+#endif
 }

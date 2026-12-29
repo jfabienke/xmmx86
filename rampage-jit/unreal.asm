@@ -25,8 +25,10 @@
         align 4
 gdt:
         dd      0, 0                    ; [0] null descriptor
-        dw      0FFFFh, 0000h           ; [1] limit 0-15, base 0-15
-        db      00h, 92h, 0CFh, 00h     ; base 16-23, access (data RW), G=1|limit, base 24-31
+        dw      0FFFFh, 0000h           ; [1] 08h: flat 4 GB data (G=1, D/B=1)
+        db      00h, 92h, 0CFh, 00h
+        dw      0FFFFh, 0000h           ; [2] 10h: real-mode 64 KB data (G=0, D/B=0)
+        db      00h, 92h, 00h, 00h
 gdt_end:
 gdt_ptr:
         dw      gdt_end - gdt - 1       ; GDT limit
@@ -36,7 +38,7 @@ gdt_ptr:
 g_xfer_unreal_:
         push    bp
         mov     bp, sp
-        sub     sp, 6                   ; [bp-6] saved caller GDTR (6 bytes)
+        sub     sp, 6                   ; [bp-6] saved caller GDTR (6 bytes, 32-bit base)
         pushf                           ; [bp-8] caller FLAGS (incl. IF & DF)
         push    eax                     ; preserve caller EAX[31:16]!
         push    ds
@@ -57,8 +59,8 @@ g_xfer_unreal_:
         mov     esi, [bx+4]             ; src linear
         mov     edx, [bx+8]             ; total remaining bytes
 
-        ; Save caller GDTR and compute gdt_ptr.base = (CS << 4) + offset(gdt)
-        sgdt    [bp-6]
+        ; Save full 32-bit caller GDTR (o32!) and compute gdt_ptr.base
+        o32 sgdt [bp-6]
         xor     eax, eax
         mov     ax, cs
         shl     eax, 4
@@ -67,11 +69,10 @@ g_xfer_unreal_:
 
         cld
         test    edx, edx
-        jz      .ok
+        jz      .ok_nopm
 
         ; Chunk in <= 64 KB passes so hardware IRQs are serviced between chunks
-        ; (if caller had IF=1), re-arming unreal mode per chunk in case an ISR
-        ; entered protected mode and shrank DS/ES limits back to 64 KB.
+        ; (if caller had IF=1), masking NMI during the brief CR0.PE toggle.
 .chunk:
         mov     ecx, edx
         cmp     ecx, 00010000h
@@ -81,7 +82,10 @@ g_xfer_unreal_:
         sub     edx, ecx
 
         cli
-        lgdt    [cs:gdt_ptr]
+        mov     al, 8Fh                 ; mask NMI across protected-mode toggle
+        out     70h, al
+        in      al, 71h
+        o32 lgdt [cs:gdt_ptr]
         mov     eax, cr0
         or      al, 1
         mov     cr0, eax                ; -> protected mode
@@ -91,9 +95,12 @@ g_xfer_unreal_:
         mov     eax, cr0
         and     al, 0FEh
         mov     cr0, eax                ; -> real mode; DS/ES keep 4 GB limit
-        xor     ax, ax                  ; load base=0 selector so NMI push/pop DS/ES
-        mov     ds, ax                  ; stays base=0 instead of shifting +0x80!
+        xor     ax, ax                  ; load base=0 selector
+        mov     ds, ax
         mov     es, ax
+        mov     al, 0Fh                 ; unmask NMI
+        out     70h, al
+        in      al, 71h
 
         ; copy ESI -> EDI, ECX bytes, 32-bit addressing, bases = 0
         mov     ebx, ecx
@@ -103,8 +110,8 @@ g_xfer_unreal_:
         and     ecx, 3
         a32 rep movsb
 
-        ; Restore caller GDTR before any brief IRQ window
-        lgdt    [bp-6]
+        ; Restore full 32-bit caller GDTR before any brief IRQ window
+        o32 lgdt [bp-6]
         test    edx, edx
         jz      .ok
         test    byte [bp-7], 02h        ; caller had IF=1?
@@ -114,12 +121,32 @@ g_xfer_unreal_:
         jmp     .chunk
 
 .ok:
+        ; Restore standard 64 KB real-mode hidden limits on DS/ES before exit
+        cli
+        mov     al, 8Fh                 ; mask NMI
+        out     70h, al
+        in      al, 71h
+        o32 lgdt [cs:gdt_ptr]
+        mov     eax, cr0
+        or      al, 1
+        mov     cr0, eax
+        mov     ax, 10h                 ; 64 KB data selector (G=0, limit=0FFFFh)
+        mov     ds, ax
+        mov     es, ax
+        mov     eax, cr0
+        and     al, 0FEh
+        mov     cr0, eax
+        mov     al, 0Fh                 ; unmask NMI
+        out     70h, al
+        in      al, 71h
+        o32 lgdt [bp-6]                 ; restore full 32-bit caller GDTR
+.ok_nopm:
         pop     edi
         pop     esi
         pop     edx
         pop     ecx
         pop     ebx
-        pop     es                      ; reload -> real-mode base, 64K limit
+        pop     es                      ; reload real-mode selector (64K limit restored)
         pop     ds
         pop     eax                     ; restores EAX[31:16]
         xor     ax, ax                  ; return 0

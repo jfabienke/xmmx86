@@ -79,11 +79,11 @@ unsigned int dma_mark_noncacheable(unsigned long base_kb, unsigned long size_kb)
 
     if (size_kb == 0UL || base_u == 0UL || base_u > 255UL) return 0;
 
-    /* C&T SCAT (82C235): reg 0x40 version (0x01..0x0F) + reg 0x48 != 0xFF ->
-     * boundary reg 0x1C (64 KB units; everything >= boundary is non-cacheable). */
+    /* C&T SCAT (82C235/82C236): exact versions {0x01, 0x04, 0x13} matching
+     * ck286.c ct_scat_probe() + reg 0x48 != 0xFF -> boundary reg 0x1C (64 KB). */
     r40 = cfg22_rd(0x40);
     r48 = cfg22_rd(0x48);
-    if (r40 != 0xFF && r40 >= 0x01 && r40 <= 0x0F && r48 != 0xFF) {
+    if ((r40 == 0x01 || r40 == 0x04 || r40 == 0x13) && r48 != 0xFF) {
         cfg22_wr(0x1C, (unsigned char) base_u);
         return 1;
     }

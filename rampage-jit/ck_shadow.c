@@ -289,9 +289,21 @@ void         ck_shadow_reset_reclaimed(void){ g_remp384_reclaimed_kb = 0; }
 
 static int pic_port24_aliased(void)
 {
-    unsigned char imr = io_read_byte(0x21);
-    unsigned char p25 = io_read_byte(0x25);
-    if (imr != 0xFFu && p25 == imr && io_read_byte(0x24) == io_read_byte(0x20))
+    unsigned char imr, p25, p20, p24;
+#if defined(__WATCOMC__)
+    unsigned int flags = sh_irq_save_cli();
+#endif
+    imr = io_read_byte(0x21);
+    p25 = io_read_byte(0x25);
+    p20 = io_read_byte(0x20);
+    p24 = io_read_byte(0x24);
+#if defined(__WATCOMC__)
+    sh_irq_restore(flags);
+#endif
+    /* Under CLI, IRR (0x20) is stable between consecutive reads. Even when
+     * IMR == 0xFF (all IRQs masked), a real PIC's IRR (0x20) is != 0xFF while
+     * an unmapped bus floats 0xFF on both 0x20/0x21. */
+    if (p25 == imr && p24 == p20 && (imr != 0xFFu || p20 != 0xFFu))
         return 1;
     return 0;
 }
@@ -348,7 +360,16 @@ static int c08_probe(void)
     if (r32 == 0xFF) return 0;
     return (r32 & 0x08) ? 0 : 1;
 }
-static int c08_shadow_set(int r, int m) { return generic_shadow_set(&d_c08, r, m); }
+static int c08_shadow_set(int r, int m)
+{
+    int rc = generic_shadow_set(&d_c08, r, m);
+    /* Shadowing D/E on OPTi 82C496 tears down a 256 KB top-of-RAM remap:
+     * report reclaimed KB so the stub deducts it from boot_ext_kb_v! */
+    if (rc == HAL_OK && r >= 4 && (m == SHADOW_RW || m == SHADOW_RO)) {
+        if (g_remp384_reclaimed_kb < 256u) g_remp384_reclaimed_kb = 256u;
+    }
+    return rc;
+}
 static int c08_shadow_get(int r)        { return generic_shadow_get(&d_c08, r); }
 
 const chipset_ops_t ops_opti_82c496 = {
@@ -624,16 +645,25 @@ static int c15_shadow_set(int region, int mode)
         return HAL_ERR_PARAM;
     wp_reg = (region < 4) ? 0x0A : 0x0B;
     wp_bit = region & 3;
-    /* master enable (reg 0x06 bit0) */
-    v = legacy_read_reg(0xEC, 0xED, 0x06);
-    if (mode == SHADOW_DISABLED) { /* leave master as-is (other regions) */ }
-    else v |= 0x01;
-    legacy_write_reg(0xEC, 0xED, 0x06, v);
-    /* write-protect map: SET protect bit for RO/disabled, CLEAR for RW */
+    /* master enable (reg 0x06 bit0) + write-protect map (0x0A/0x0B) */
     v = legacy_read_reg(0xEC, 0xED, wp_reg);
     if (mode == SHADOW_RW) v &= (unsigned char)~(1u << wp_bit);
     else                   v |= (unsigned char)(1u << wp_bit);
     legacy_write_reg(0xEC, 0xED, wp_reg, v);
+
+    v = legacy_read_reg(0xEC, 0xED, 0x06);
+    if (mode == SHADOW_DISABLED) {
+        /* If all 8 C/D regions are now write-protected (no active UMBs), clear
+         * master shadow enable bit 0 so rolled-back blocks stay fully off. */
+        if ((legacy_read_reg(0xEC, 0xED, 0x0A) & 0x0Fu) == 0x0Fu &&
+            (legacy_read_reg(0xEC, 0xED, 0x0B) & 0x0Fu) == 0x0Fu) {
+            v &= (unsigned char)~0x01u;
+            legacy_write_reg(0xEC, 0xED, 0x06, v);
+        }
+    } else {
+        v |= 0x01;
+        legacy_write_reg(0xEC, 0xED, 0x06, v);
+    }
     return HAL_OK;
 }
 static int c15_shadow_get(int region)

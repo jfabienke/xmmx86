@@ -20,6 +20,10 @@
  * it at INIT in lean 3.2 mode (see ems_core.c / docs/EMS_DESIGN.md). */
 #ifdef __WATCOMC__
 #pragma code_seg ( "EMS40_TEXT", "CODE40" )
+static unsigned int emv_irq_save_cli(void);
+#pragma aux emv_irq_save_cli = "pushf" "pop ax" "cli" value [ax];
+static void emv_irq_restore(unsigned int f);
+#pragma aux emv_irq_restore = "push ax" "popf" parm [ax];
 #endif
 
 /*--- a running operand cursor ----------------------------------------------*/
@@ -238,19 +242,31 @@ unsigned char ems_move(const ems_move_t *m, int exchange)
             unsigned long room = remaining;
             unsigned int sr = rev_room(m->src_type, sbase + remaining);
             unsigned int dr = rev_room(m->dst_type, dbase + remaining);
+#ifdef __WATCOMC__
+            unsigned int flags;
+            if (room > 512UL) room = 512UL;    /* keep per-chunk CLI latency tiny */
+#endif
             if (room > sr) room = sr;
             if (room > dr) room = dr;
             chunk = (unsigned int)room;
 
+#ifdef __WATCOMC__
+            /* Hold CLI across map + bounce so an ISR INT 67h cannot remap our
+             * borrowed physical windows mid-copy (H1). */
+            flags = emv_irq_save_cli();
+#endif
             st = map_rev_slice(m->src_type, m->src_handle, sbase + remaining - chunk,
                                0, &sseg, &soff);
+            if (st == EMS_OK)
+                st = map_rev_slice(m->dst_type, m->dst_handle, dbase + remaining - chunk,
+                                   (unsigned char)((m->src_type == EMS_MEM_EXPANDED) ? 1 : 0),
+                                   &dseg, &doff);
+            if (st == EMS_OK)
+                bounce_rev(dseg, doff, sseg, soff, chunk);
+#ifdef __WATCOMC__
+            emv_irq_restore(flags);
+#endif
             if (st != EMS_OK) break;
-            st = map_rev_slice(m->dst_type, m->dst_handle, dbase + remaining - chunk,
-                               (unsigned char)((m->src_type == EMS_MEM_EXPANDED) ? 1 : 0),
-                               &dseg, &doff);
-            if (st != EMS_OK) break;
-
-            bounce_rev(dseg, doff, sseg, soff, chunk);
             remaining -= chunk;
         }
     } else {
@@ -263,17 +279,27 @@ unsigned char ems_move(const ems_move_t *m, int exchange)
         while (remaining > 0) {
             unsigned int sseg, soff, dseg, doff, chunk;
             unsigned long room = remaining;
+#ifdef __WATCOMC__
+            unsigned int flags;
+            if (room > 512UL) room = 512UL;    /* keep per-chunk CLI latency tiny */
+#endif
             if (room > side_room(&src)) room = side_room(&src);
             if (room > side_room(&dst)) room = side_room(&dst);
             chunk = (unsigned int)room;
 
+#ifdef __WATCOMC__
+            flags = emv_irq_save_cli();
+#endif
             st = map_side(&src, 0, &sseg, &soff);
+            if (st == EMS_OK)
+                st = map_side(&dst, (unsigned char)((src.type == EMS_MEM_EXPANDED) ? 1 : 0),
+                              &dseg, &doff);
+            if (st == EMS_OK)
+                bounce(dseg, doff, sseg, soff, chunk, exchange);
+#ifdef __WATCOMC__
+            emv_irq_restore(flags);
+#endif
             if (st != EMS_OK) break;
-            st = map_side(&dst, (unsigned char)((src.type == EMS_MEM_EXPANDED) ? 1 : 0),
-                          &dseg, &doff);
-            if (st != EMS_OK) break;
-
-            bounce(dseg, doff, sseg, soff, chunk, exchange);
 
             side_advance(&src, chunk);
             side_advance(&dst, chunk);

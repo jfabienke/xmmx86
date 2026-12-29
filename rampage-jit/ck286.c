@@ -316,8 +316,10 @@ static int scat_shadow_set(int region, int mode)
 
     switch (mode) {
     case SHADOW_DISABLED:                          /* ROM visible again */
-        rom |= (unsigned char)(1 << rom_bit);      /* ROMCS asserted (1) */
-        en  &= (unsigned char)~(1 << en_bit);      /* shadow disabled    */
+        en  &= (unsigned char)~(1 << en_bit);      /* shadow disabled (per-16K) */
+        /* Only re-assert shared 32K ROMCS if the sibling 16K half is also off. */
+        if (!(en & (unsigned char)(1 << (en_bit ^ 1))))
+            rom |= (unsigned char)(1 << rom_bit);
         break;
     case SHADOW_RO:                                /* read-only RAM copy */
         rom &= (unsigned char)~(1 << rom_bit);     /* ROM off (0) -> no contention */
@@ -603,6 +605,11 @@ const chipset_ops_t *ck286_detect(void)
     int i;
     for (i = 0; ck286_table[i] != 0; i++) {
         if (ck286_table[i]->probe()) return ck286_table[i];
+#ifdef PCI_CHIP
+        /* If PCI bus is present and the host bridge was rejected/unlisted,
+         * stop immediately -- NEVER fall through to legacy ISA 0x22/0x24 probes! */
+        if (ck286_table[i] == &ops_pci && pci_was_rejected()) return 0;
+#endif
     }
     return 0;
 }

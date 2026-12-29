@@ -13,11 +13,12 @@
  *============================================================================*/
 #include "cache_detect.h"
 
-/* Block signature: the 0x4000..0x7F7F band -- never 0xFFFF (open bus) and, for
- * block n>0, never block 0's signature, so an alias onto the anchor is visible. */
+/* Block signature: 14-bit unique key in 0x4000..0x7FFF (16384 distinct blocks =
+ * 1 GB at 64 KB/block), never 0xFFFF (open bus) and never repeating at 4 MB
+ * (block 64 != block 0), so a 4 MB wrapping board is caught by the anchor check. */
 static unsigned int sig_for(unsigned long blk)
 {
-    return (unsigned int)(0x4000u | ((unsigned int)(blk & 0x3FUL) * 0x0101u));
+    return (unsigned int)(0x4000u | (unsigned int)(blk & 0x3FFFu));
 }
 
 unsigned long cache_probe_extent(unsigned long base_kb, unsigned long max_kb)

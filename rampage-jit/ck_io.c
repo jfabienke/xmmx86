@@ -287,19 +287,25 @@ void io_write_byte(unsigned int port, unsigned char val)
     }
 }
 
-/* 16-bit word bus (TACT83442 /C=16): address latched on 0x26, data on 0x24. */
+/* 16-bit word bus (TACT83442 /C=16 on 0x24/0x26; Headland map reg on 0x1EC). */
 unsigned int io_read_word(unsigned int port)
 {
+    if (sim_hl_active && port == sim_hl_base)
+        return sim_hl_mr[sim_hl_mar & 0x3Fu];
     if (sim_tact_active && port == 0x24u) {
         unsigned int a = sim_tact_addr;
         if (a < 0x100u) return sim_tact_cfg[a];
         if (a >= 0x8000u && a < 0x8100u) return sim_tact_desc[a - 0x8000u];
         return 0xFFFFu;                       /* undecoded address floats */
     }
-    return 0xFFFFu;                           /* no TACT present -> word bus floats */
+    return 0xFFFFu;                           /* word bus floats */
 }
 void io_write_word(unsigned int port, unsigned int val)
 {
+    if (sim_hl_active && port == sim_hl_base) {
+        sim_hl_mr[sim_hl_mar & 0x3Fu] = val & 0xFFFFu;
+        return;
+    }
     if (!sim_tact_active) return;
     if (port == 0x26u) { sim_tact_addr = val & 0xFFFFu; return; }   /* address latch */
     if (port == 0x24u) {
@@ -491,8 +497,8 @@ static void ck_irq_restore(unsigned int f);
 #pragma aux ck_irq_restore = "push ax" "popf" parm [ax];
 #endif
 
-/*--- legacy index/data port access (0x22/0x23) ---*/
-
+/*--- legacy index/data port access (0x22/0x23) - CHIP blob & host only ---*/
+#if !defined(__WATCOMC__) || defined(CHIP_BLOB)
 unsigned char legacy_read_reg(unsigned int index_port, unsigned int data_port,
                               unsigned char reg)
 {
@@ -547,6 +553,7 @@ int legacy_port_valid(unsigned int index_port, unsigned int data_port)
 
 /* 286 has no CPU cache instruction; CPU-level flush is a safe no-op. */
 int generic_invd_flush(void) { return HAL_OK; }
+#endif /* !__WATCOMC__ || CHIP_BLOB */
 
 #define PORT_92        0x92
 #define PORT_92_RESET  0x01
@@ -588,19 +595,27 @@ int generic_port92_a20_set(int enable)
 #define KBC_OUT_A20  0x02   /* output-port bit1: A20 gate       */
 #define KBC_OUT_NRST 0x01   /* output-port bit0: !system reset  */
 
-static void kbc_wait_ibf(void) { unsigned int g = 0; while ((io_read_byte(KBC_STA) & KBC_IBF) && ++g) { /* spin */ } }
-static void kbc_wait_obf(void) { unsigned int g = 0; while (!(io_read_byte(KBC_STA) & KBC_OBF) && ++g) { /* spin */ } }
+static int kbc_wait(unsigned char mask, unsigned char want)
+{
+    unsigned int g = 0;
+    while ((io_read_byte(KBC_STA) & mask) != want) {
+        if (++g == 0u) return 0;               /* timed out */
+    }
+    return 1;
+}
 
 int generic_kbc_a20_get(void)
 {
-    unsigned char v;
+    unsigned char v = 0;
 #if defined(__WATCOMC__)
     unsigned int flags = ck_irq_save_cli();
+    if (io_read_byte(KBC_STA) & KBC_OBF) goto done;
 #endif
-    kbc_wait_ibf();
+    if (!kbc_wait(KBC_IBF, 0)) goto done;
     io_write_byte(KBC_CMD, KBC_RD_OUT);
-    kbc_wait_obf();
+    if (!kbc_wait(KBC_OBF, KBC_OBF)) goto done;
     v = io_read_byte(KBC_DATA);
+done:
 #if defined(__WATCOMC__)
     ck_irq_restore(flags);
 #endif
@@ -610,33 +625,33 @@ int generic_kbc_a20_get(void)
 int generic_kbc_a20_set(int enable)
 {
     unsigned char v;
+    int rc = HAL_ERR_HW;
 #if defined(__WATCOMC__)
     unsigned int flags = ck_irq_save_cli();
-    unsigned int drain = 64u;
-    /* Drain any pending scancode before issuing 0xD0 so we read the output port. */
-    while ((io_read_byte(KBC_STA) & KBC_OBF) && drain--)
-        (void)io_read_byte(KBC_DATA);
+    if (io_read_byte(KBC_STA) & KBC_OBF) goto done;
 #endif
-    kbc_wait_ibf();
+    if (!kbc_wait(KBC_IBF, 0)) goto done;
     io_write_byte(KBC_CMD, KBC_RD_OUT);
-    kbc_wait_obf();
+    if (!kbc_wait(KBC_OBF, KBC_OBF)) goto done;
     v = io_read_byte(KBC_DATA);
     if (enable) v = (unsigned char)(v | KBC_OUT_A20);
     else        v = (unsigned char)(v & ~KBC_OUT_A20);
     v = (unsigned char)(v | KBC_OUT_NRST);   /* keep reset deasserted */
-    kbc_wait_ibf();
+    if (!kbc_wait(KBC_IBF, 0)) goto done;
     io_write_byte(KBC_CMD, KBC_WR_OUT);
-    kbc_wait_ibf();
+    if (!kbc_wait(KBC_IBF, 0)) goto done;
     io_write_byte(KBC_DATA, v);
-    kbc_wait_ibf();
+    if (!kbc_wait(KBC_IBF, 0)) goto done;
+    rc = HAL_OK;
+done:
 #if defined(__WATCOMC__)
     ck_irq_restore(flags);
 #endif
-    return HAL_OK;
+    return rc;
 }
 
-/*--- unsupported-op stubs ---*/
-
+/*--- unsupported-op stubs (CHIP blob & host only) ---*/
+#if !defined(__WATCOMC__) || defined(CHIP_BLOB)
 int hal_stub_unsupported_i(int x)                          { (void)x; return HAL_ERR_UNSUP; }
 int hal_stub_unsupported_ii(int x, int y)                  { (void)x; (void)y; return HAL_ERR_UNSUP; }
 int hal_stub_unsupported_iull(int x, unsigned long y, unsigned long z)
@@ -647,3 +662,4 @@ int hal_stub_nc_read(int idx, nc_region_t *r)
     if (r) { r->base_kb = 0; r->size_kb = 0; r->active = 0; }
     return HAL_ERR_UNSUP;
 }
+#endif /* !__WATCOMC__ || CHIP_BLOB */

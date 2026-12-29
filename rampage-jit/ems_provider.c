@@ -35,14 +35,14 @@ static unsigned int g_frame;     /* the active page-frame segment (0 if off)  */
 /* INIT-cached detection result: written by ems_detect_level() at the INIT
  * detect-thunk, read by ems_autostart() at the first INT 67h. It MUST sit in
  * _DATA, never _BSS -- the first-INT-67h BSS wipe (ems_head.asm) runs before
- * ems_autostart, so a _BSS cache would be cleared before the seed reads it. The
- * non-zero member initializer forces the whole aggregate into _DATA (the same
- * reason g_ems_level survives). `bd == 0` means "no board detected". */
+ * ems_autostart, so a _BSS cache would be cleared before the seed reads it.
+ * Stores a 1-based board ID (bd_id) rather than a runtime near pointer so
+ * /EMSHIGH blob relocation never leaves a stale pointer into the old image. */
 static struct {
-    const board_descriptor_t *bd;
-    unsigned int              frame;
-    unsigned int              pages;
-} g_det = { 0, 0, 1u };
+    unsigned char bd_id;
+    unsigned int  frame;
+    unsigned int  pages;
+} g_det = { 0u, 0u, 1u };
 
 /* /EMSHIGH pin state: 1 = NOT pinned (the inverted sense keeps the nonzero
  * initializer, forcing _DATA -- a zero-init would land in _BSS, which neither
@@ -94,9 +94,11 @@ int ems_provider_init(const board_descriptor_t *bd, unsigned int frame_seg,
  * image). Returns 1 if EMS is now provisioned, 0 if no board was cached. */
 int ems_autostart(int tier)
 {
+    const board_descriptor_t *bd;
     (void)tier;
-    if (g_det.bd == 0) return 0;                /* no board detected at INIT */
-    return ems_provider_init(g_det.bd, g_det.frame, g_det.pages);
+    bd = bd_by_id(g_det.bd_id);
+    if (bd == 0) return 0;                      /* no board detected at INIT */
+    return ems_provider_init(bd, g_det.frame, g_det.pages);
 }
 
 /* INIT queries: did EMS come up, and at which frame? (asm uses these to decide
@@ -159,21 +161,40 @@ int ems_detect_level(int arg)
     unsigned char cap = (unsigned char)((arg >> 8) & 0xFF);
     const board_descriptor_t *bd;
 
+    /* Bit 7 of AH (arg & 0x8000): stub fell back to LOW after /EMSHIGH pinned
+     * window 3 -- undo the pin (unmap window 3 + restore full 4-window/full-page
+     * capacity) so low-loaded EMS does not lose a window or page! (M3) */
+    if ((arg & 0x8000) && !g_ems_unpinned) {
+        const board_descriptor_t *pbd = bd_by_id(g_det.bd_id);
+        if (pbd != 0) {
+            int base = bd_window_for_seg(pbd, g_det.frame);
+            unsigned int port, val;
+            if (base >= 0 && bd_unmap_io(pbd, (unsigned char)(base + EMS_PHYS_PAGES - 1u),
+                                         &port, &val)) {
+                io_write_byte(port, (unsigned char)val);
+            }
+        }
+        g_ems_unpinned  = 1u;
+        g_ems_win_avail = EMS_PHYS_PAGES;
+        g_det.bd_id     = 0u;
+    }
+
     /* If /EMSHIGH already pinned window 3 into the live engine's residency
      * page, DO NOT re-run bd_count_pages() -- mapping page cnt-1 into window 0
      * aliases the live engine at window 3 and clobbers byte 0 (`jmp xms_entry`)!
-     * g_det (in _DATA) was already populated by ems_uma_pin(). */
-    if (!g_ems_unpinned && g_det.bd != 0) {
+     * g_det (in _DATA, storing relocation-safe bd_id) was populated by ems_uma_pin(). */
+    if (!g_ems_unpinned && g_det.bd_id != 0u) {
         g_ems_level = (g_det.pages >= EMS_AUTO_40_MIN_PAGES)
                     ? EMS_VERSION_BCD : EMS_VERSION_32;
-        if (cap == EMS_VERSION_32)
+        if ((cap & 0x7Fu) == EMS_VERSION_32)
             g_ems_level = EMS_VERSION_32;
         return (int)g_ems_level;
     }
 
     bd = bd_detect(tier);
-    g_det.bd = bd;
-    if (bd == 0) {                                  /* no recognized board */
+    g_det.bd_id = bd_to_id(bd);
+    if (bd == 0 || g_det.bd_id == 0u) {             /* no recognized board */
+        g_det.bd_id = 0u;
         g_det.frame = 0;
         g_det.pages = 0;
         return 0;
@@ -184,25 +205,11 @@ int ems_detect_level(int arg)
         g_det.pages -= 1u;                          /* never enters the EMS pool  */
     g_ems_level = (g_det.pages >= EMS_AUTO_40_MIN_PAGES)
                 ? EMS_VERSION_BCD : EMS_VERSION_32;
-    if (cap == EMS_VERSION_32)                      /* /EMS32: force lean         */
+    if ((cap & 0x7Fu) == EMS_VERSION_32)            /* /EMS32: force lean         */
         g_ems_level = EMS_VERSION_32;
     return (int)g_ems_level;
 }
 
-/* /EMSHIGH one-page pin (the XT twin of the 286 board-UMA pin): park the
- * driver's residency page in frame window 3 so the stub's load-high claim
- * finds 16 KB of writable UMA and the WHOLE driver (stub-adjacent engine +
- * this blob, ~15.3 KB) leaves conventional memory. Consequences, all handled:
- * the manager's client-mappable window count drops to 3 (g_ems_win_avail --
- * fn 58h reports it; 44h/50h/restore refuse window 3), the pinned top page
- * leaves the EMS pool (g_det.pages, re-applied on every re-detect via
- * g_ems_unpinned), and STRICT EMS 3.2 CLIENTS THAT ASSUME THE 4-PAGE FRAME
- * BREAK -- which is why this is an explicit option, never automatic.
- *
- * I/O + frame pokes only (INIT-safe). arg = AL tier / AH cap, forwarded to
- * ems_detect_level so /EMSHIGH /EMS32 compose. Returns the claim segment
- * (frame + 0xC00, one 16 KB window) or 0 (no board, JIT-only map family,
- * or a board too small to give up a page). */
 unsigned int ems_uma_pin(int arg)
 {
     const board_descriptor_t *bd;
@@ -210,12 +217,14 @@ unsigned int ems_uma_pin(int arg)
     int base;
 
     /* ems_uma_pin runs BEFORE uma_find (engine not yet pinned in window 3):
-     * clear any prior pin state so re-detects in tests or retries probe fresh. */
-    g_ems_unpinned = 1u;
-    g_det.bd       = 0;
+     * clear any prior pin state (incl. window count) so retries probe fresh. */
+    g_ems_unpinned  = 1u;
+    g_ems_win_avail = EMS_PHYS_PAGES;
+    g_det.bd_id     = 0u;
 
     if (ems_detect_level(arg) == 0) return 0;
-    bd  = g_det.bd;
+    bd  = bd_by_id(g_det.bd_id);
+    if (bd == 0 || bd_frame_excluded(g_det.frame)) return 0;
     cnt = g_det.pages;                     /* installed count (pre-exclusion)  */
     if (cnt < 2u) return 0;                /* >= 1 pool page + the pinned one  */
 

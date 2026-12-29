@@ -19,6 +19,12 @@
 
 #include "board.h"
 #include "ck_hal.h"   /* io_read_byte / io_write_byte */
+#if defined(__WATCOMC__)
+#include <conio.h>
+static void bd_outw(unsigned int port, unsigned int val) { outpw(port, val); }
+#else
+static void bd_outw(unsigned int port, unsigned int val) { io_write_word(port, val); }
+#endif
 
 /* All of board_detect.c is INIT-only: it runs at the stub's detect-thunk and
  * caches its result (ems_provider.c g_det) for the lazy seed, so it is placed in
@@ -27,6 +33,35 @@
 #if defined(__WATCOMC__)
 #pragma code_seg ( "EMS_INIT_TEXT", "CODEINIT" )
 #endif
+
+/* INIT-only /EXCLUDE= ranges so board_detect / frame probes / pin paths never
+ * touch user-excluded adapter memory. */
+#define BD_MAX_EXCL 4
+static struct { unsigned int lo, hi; } g_bd_excl[BD_MAX_EXCL];
+static unsigned char g_bd_excl_n = 0;
+
+void bd_excl_clear(void) { g_bd_excl_n = 0; }
+
+void bd_excl_add(unsigned int lo, unsigned int hi)
+{
+    if (g_bd_excl_n < BD_MAX_EXCL && lo < hi) {
+        g_bd_excl[g_bd_excl_n].lo = lo;
+        g_bd_excl[g_bd_excl_n].hi = hi;
+        g_bd_excl_n++;
+    }
+}
+
+int bd_frame_excluded(unsigned int frame_seg)
+{
+    unsigned int i, f_last;
+    if (frame_seg < 0xA000u) return 0;
+    f_last = (unsigned int)(frame_seg + 0x0FFFu);  /* inclusive end of 64 KB frame */
+    for (i = 0; i < g_bd_excl_n; i++) {
+        if (g_bd_excl[i].lo <= f_last && g_bd_excl[i].hi > frame_seg)
+            return 1;
+    }
+    return 0;
+}
 
 /* The window-0 page-register port for a probeable family, or 0 if the family is
  * not probed by the readable round-trip method. Window 0 is `io_base` for both
@@ -146,10 +181,10 @@ int bd_chipset_enable(const board_descriptor_t *bd)
     base  = bd->io_base;
     frame = bd->frame_seg;
 
-    /* Detect: reg 0x6D low-nibble writability round-trip. */
+    /* Detect: reg 0x6D low-nibble writability round-trip. Do NOT touch reg 0xB0
+     * until 0x6D confirms the chipset is present (0xB0 has bit 4 set). */
     saved = cfg_read(0x6Du);
     g_ct_saved_6d = saved;
-    g_ct_saved_b0 = cfg_read(0xB0u);
     cfg_write(0x6Du, (unsigned char)((saved & 0xF0u) | 0x05u));
     r5 = (unsigned char)(cfg_read(0x6Du) & 0x0Fu);
     cfg_write(0x6Du, (unsigned char)((saved & 0xF0u) | 0x0Au));
@@ -160,6 +195,7 @@ int bd_chipset_enable(const board_descriptor_t *bd)
     }
 
     /* Program the frame + I/O base into reg 0x6D, then enable via reg 0xB0. */
+    g_ct_saved_b0 = cfg_read(0xB0u);
     reg6d = (unsigned char)(((((frame - 0xC000u) >> 6) & 0xF0u)) |
                             (((base - 0x208u) >> 4) & 0x0Fu));
     cfg_write(0x6Du, reg6d);
@@ -176,8 +212,10 @@ static int bd_probe_headland(const board_descriptor_t *bd)
     unsigned int  slot  = (lin >= 0xC0000UL)           /* window-0 page-register */
                               ? (unsigned int)(((lin - 0x20000UL) >> 14) - 16u)
                               : (unsigned int)((lin >> 14) - 16u);
-    unsigned char orig_cr0, save0;
+    unsigned char orig_cr0, save0, save1;
     int backed;
+
+    if (bd_frame_excluded(frame)) return 0;            /* honor /EXCLUDE= */
 
     /* Save cr0, disable Headland EMS first, and verify frame:0 is NOT already
      * writable RAM (e.g. static UMB or NIC SRAM) -- prevents universal false
@@ -196,25 +234,29 @@ static int bd_probe_headland(const board_descriptor_t *bd)
         return 0;
     }
 
-    /* Enable global Headland EMS (bit 1), map page 1 into window 0, verify RAM appears. */
+    /* Enable global Headland EMS (bit 1), map page 1 into window 0 via 16-bit
+     * word write (0x0301 = bit9 enable + bank2 + page1), verify RAM appears. */
     io_write_byte(base + 1u, 0x00u);
     io_write_byte(base + 3u, (unsigned char)((orig_cr0 == 0xFFu ? 0x00u : orig_cr0) | 0x02u));
     io_write_byte(mar, (unsigned char)slot);
-    io_write_byte(base, 0x01u);
+    bd_outw(base, 0x0301u);
 
+    save1 = bd_mem_read(frame, 0u);
     bd_mem_write(frame, 0u, 0x5Au);
     backed = (bd_mem_read(frame, 0u) == 0x5Au);
     if (backed) {
         bd_mem_write(frame, 0u, 0xA5u);
         backed = (bd_mem_read(frame, 0u) == 0xA5u);
     }
+    if (backed)
+        bd_mem_write(frame, 0u, save1);                /* restore page 1's original byte */
 
-    if (backed) {
-        /* Leave global Headland EMS ENABLED (cr0 bit 1 = 1) so runtime idx2 maps
-         * work, while unmapping window 0 (clear bit 9 by writing 0x00 -> disabled). */
-        io_write_byte(mar, (unsigned char)slot);
-        io_write_byte(base, 0x00u);
-    } else {
+    /* Always unmap window 0 with a full 16-bit word write (0x0000 clears bit 9
+     * enable; a byte write leaves the upper byte 0xFF with bit 9 still SET!). */
+    io_write_byte(mar, (unsigned char)slot);
+    bd_outw(base, 0x0000u);
+
+    if (!backed) {
         io_write_byte(base + 1u, 0x00u);
         io_write_byte(base + 3u, orig_cr0);
     }
@@ -238,6 +280,7 @@ static int bd_frame_backed(const board_descriptor_t *bd)
     int           backed;
 
     if (port == 0 || frame < 0xA000u) return 1;    /* not frame-probeable: don't gate */
+    if (bd_frame_excluded(frame))     return 0;    /* honor /EXCLUDE= */
 
     bd_map_window0(bd, 0u);
     bd_mem_write(frame, 0u, 0x5Au);
@@ -319,6 +362,7 @@ unsigned int bd_count_pages(const board_descriptor_t *bd)
     port  = window0_port(bd);
     frame = bd->frame_seg;
     if (port == 0 || frame < 0xA000u) return 0;    /* non-probeable / no UMA frame */
+    if (bd_frame_excluded(frame))     return 0;    /* honor /EXCLUDE= */
     bd_program_frame(bd);                          /* prog_frame boards: place the frame */
 
     /* Anchor: page 0 must hold RAM, or we cannot size the board this way. */
