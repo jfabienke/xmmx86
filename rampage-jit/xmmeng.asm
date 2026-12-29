@@ -75,12 +75,13 @@ eng_base:
         align   4                       ; force the boot header to offset 4 regardless
 boot_umb_seg    dw 0                    ; offset 4:  claimable UMB region seg (0 = none) (#74)
 boot_umb_para   dw 0                    ; offset 6:  UMB region size in paragraphs
-boot_ext_kb     dw 0                    ; offset 8:  INT 15h AH=88h KB captured at DEVICE= INIT
-boot_ext_valid  dw 0                    ; offset 10: 1 iff boot_ext_kb is valid (0 = query BIOS)
+boot_ext_kb     dw 0                    ; offset 8:  INT 15h AH=88h KB captured on 1st non-Version call
+boot_ext_valid  dw 0                    ; offset 10: 1 iff boot_ext_kb is valid (0 = cold)
+boot_recl_kb    dw 0                    ; offset 12: immutable REMP384/OPTi deduction (set at INIT)
 %ifdef XMM_CACHE
-boot_cache_seg  dw 0                    ; offset 12: placed caching blob seg (0 = none)
-boot_cache_off  dw 0                    ; offset 14: placed caching blob base offset
-boot_pin_pool   dw 0                    ; offset 16: board-UMA pin (#73): pool page count when
+boot_cache_seg  dw 0                    ; offset 14: placed caching blob seg (0 = none)
+boot_cache_off  dw 0                    ; offset 16: placed caching blob base offset
+boot_pin_pool   dw 0                    ; offset 18: board-UMA pin (#73): pool page count when
                                         ;            the stub pinned the board's top pages as
                                         ;            its load-high claim (0 = no pin)
 %endif
@@ -139,8 +140,16 @@ xms_entry:
         xchg    al, ah
         popf
 .v_got:
-        ; Deduct boot_recl_kb (kept in boot_ext_kb before capture)
-        mov     cx, [cs:boot_ext_kb]
+        ; Revalidate boot_ext_valid AFTER INT 15h (CR5 race fix!): if an
+        ; interrupting first non-Version call hooked INT 15h right before or
+        ; after our INT 15h, boot_ext_valid is now 1 and boot_ext_kb holds the
+        ; authoritative post-deduction size!
+        cmp     word [cs:boot_ext_valid], 0
+        je      .v_deduct
+        mov     ax, [cs:boot_ext_kb]
+        jmp     short .v_chk
+.v_deduct:
+        mov     cx, [cs:boot_recl_kb]   ; immutable deduction (never overloaded!)
         cmp     ax, cx
         jae     .v_sub
         xor     ax, ax
@@ -185,7 +194,17 @@ xms_entry:
         jmp     .ready
 .init_go:
         mov     byte [cs:g_inited], 2   ; lock out concurrent re-init before BSS zero
-        ; Save the GP regs the 8086-safe way (no PUSHA/POPA). #69
+        ; Preserve full 32-bit GP regs on tier 2 (XMS 3.0 super-fns AH=89h/8Fh
+        ; pass 32-bit EDX/EBX on the very first call - CR5); 8086-safe on tier 0/1.
+%if XMM_TIER >= 2
+        push    eax
+        push    ecx
+        push    edx
+        push    ebx
+        push    ebp
+        push    esi
+        push    edi
+%else
         push    ax
         push    cx
         push    dx
@@ -193,6 +212,7 @@ xms_entry:
         push    bp
         push    si
         push    di
+%endif
         push    ds
         push    es
         ; zero the engine BSS [_edata, _end) (ES=CS; not present in the blob)
@@ -210,7 +230,11 @@ xms_entry:
         mov     [cs:save_ss], ss
         mov     [cs:save_sp], sp
         mov     bp, sp
-        mov     dx, [bp+18]             ; saved caller FLAGS pushed at .init_go
+%if XMM_TIER >= 2
+        mov     dx, [bp+32]             ; saved caller FLAGS above 7x4 + 2x2 = 32 bytes
+%else
+        mov     dx, [bp+18]             ; saved caller FLAGS above 9x2 = 18 bytes
+%endif
         mov     ax, cs
         mov     ss, ax
         mov     sp, drv_stack_top
@@ -230,6 +254,8 @@ xms_entry:
         xor     ax, ax                  ; xms_driver_init(0 /*hmamin*/, 32 /*nh*/)
         mov     dx, 32
         call    xms_driver_init_
+        test    ax, ax
+        jz      .init_fail              ; HR3: propagate A20 restore / VDISK-A20 failure!
 
         ; --- seed the UMB pool from the claimable region the stub left in the boot
         ;     header (#74). boot_umb_seg/para (offset 4/6) form a valid
@@ -297,6 +323,15 @@ xms_entry:
         mov     sp, [save_sp]
         pop     es
         pop     ds
+%if XMM_TIER >= 2
+        pop     edi
+        pop     esi
+        pop     ebp
+        pop     ebx
+        pop     edx
+        pop     ecx
+        pop     eax
+%else
         pop     di
         pop     si
         pop     bp
@@ -304,7 +339,45 @@ xms_entry:
         pop     dx
         pop     cx
         pop     ax
+%endif
         popf                            ; restores caller IF/DF/FLAGS
+        jmp     short .ready
+
+.init_fail:
+        ; HR3: xms_driver_init() failed (e.g. A20 restore failure) -- leave
+        ; g_inited = 0 and return XMS_ERR_A20 (0x82) directly to the caller!
+        cli
+        mov     byte [g_nest], 0
+        mov     byte [g_inited], 0
+        mov     ss, [save_ss]
+        mov     sp, [save_sp]
+        pop     es
+        pop     ds
+%if XMM_TIER >= 2
+        pop     edi
+        pop     esi
+        pop     ebp
+        pop     ebx
+        pop     edx
+        pop     ecx
+        pop     eax
+%else
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+%endif
+        popf
+%if XMM_TIER >= 2
+        xor     eax, eax
+%else
+        xor     ax, ax
+%endif
+        mov     bl, 82h                 ; XMS_ERR_A20
+        retf
 
 .ready:
 %if XMM_TIER >= 2

@@ -209,10 +209,12 @@ int g_xfer_self_test(uint32_t scratch_lin)
         g_fast = 1;
         ok = (g_xfer_copy_lin(sav_lin, scratch_lin, 16UL) == 0);          /* save orig    */
         if (ok) {
+            int rok;
             ok = (g_xfer_copy_lin(scratch_lin, src_lin, 16UL) == 0);      /* conv -> ext  */
             if (ok) ok = (g_xfer_copy_lin(back_lin, scratch_lin, 16UL) == 0); /* ext -> conv */
             if (ok) for (i = 0; i < 16; i++) if (back[i] != g_selftest_pat[i]) { ok = 0; break; }
-            (void)g_xfer_copy_lin(scratch_lin, sav_lin, 16UL);            /* restore orig */
+            rok = (g_xfer_copy_lin(scratch_lin, sav_lin, 16UL) == 0);     /* restore orig */
+            if (!rok) ok = 0;                                             /* CR1: require clean restore */
         }
     }
 #else
@@ -224,10 +226,12 @@ int g_xfer_self_test(uint32_t scratch_lin)
         g_fast = 1;
         ok = (g_xfer_copy_lin(0x20UL, scratch_lin, 16UL) == 0);
         if (ok) {
+            int rok;
             ok = (g_xfer_copy_lin(scratch_lin, 0x40UL, 16UL) == 0);
             if (ok) ok = (g_xfer_copy_lin(0x60UL, scratch_lin, 16UL) == 0);
             if (ok) for (i = 0; i < 16; i++) if (m[0x60 + i] != g_selftest_pat[i]) { ok = 0; break; }
-            (void)g_xfer_copy_lin(scratch_lin, 0x20UL, 16UL);
+            rok = (g_xfer_copy_lin(scratch_lin, 0x20UL, 16UL) == 0);
+            if (!rok) ok = 0;
         }
     }
 #endif

@@ -65,6 +65,8 @@ int main(void)
     dma_nc_sim_forex();
     check("Forex -> marked (1)",                  dma_mark_noncacheable(15360UL, 128UL) == 1);
     check("  Forex boundary reg 0x15 = 15 MB",    dma_nc_sim_reg(0x15) == 15);
+    check("Forex at 16320 KB (0x0F MB, valid N5)", dma_mark_noncacheable(16320UL, 64UL) == 1 && dma_nc_sim_reg(0x15) == 15);
+    check("Forex at 255 MB (0xFF sentinel) -> 0", dma_mark_noncacheable(255UL * 1024UL, 64UL) == 0);
 
     /* ---- Piece 2: span DRAM confirmation ---- */
     printf("\n[dma_readback_ok: pure decision]\n");

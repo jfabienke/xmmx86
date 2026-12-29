@@ -305,7 +305,12 @@ int15_handler:
         cmp     al, [bp+6]
         je      .h87_done
         mov     al, [bp+6]
-        call    stub_a20_set            ; restore physical A20 to pre-call state
+        call    stub_a20_set            ; restore physical A20 to pre-call state (CF=1 on fail)
+        jnc     .h87_done
+        ; HR3: A20 restore failed -> report BIOS INT 15h/87h error 03h (A20 gate fail, CF=1, ZF=0)
+        mov     byte [bp+3], 03h        ; AH in saved BIOS return AX
+        and     word [bp+4], 0FFBFh     ; clear ZF
+        or      word [bp+4], 0001h      ; set CF
 .h87_done:
         mov     ax, [bp+4]
         and     ax, 0041h               ; propagate BIOS CF & ZF
@@ -405,17 +410,24 @@ stub_a20_set:
         or      al, 02h
 .sas_p92_wr:
         out     92h, al
-        ; Bounded settle/verify loop for Port 92h A20 transition (HR3)
+        ; Bounded settle/verify loop for Port 92h A20 transition (HR3).
+        ; Returns CF=0 on verified match, CF=1 if all 64 attempts failed!
         mov     cx, 64
 .sas_p92_vfy:
         call    stub_a20_test
         cmp     al, dl
         je      .sas_done
         loop    .sas_p92_vfy
+        pop     dx
+        pop     cx
+        popf
+        stc                             ; CF=1: physical A20 failed to match target
+        ret
 .sas_done:
         pop     dx
         pop     cx
         popf
+        clc                             ; CF=0: verified
         ret
 .kbc_ibf:
         xor     cx, cx
@@ -456,7 +468,11 @@ xms_entry_tramp:
         cmp     byte [cs:int15_hooked], 1
         je      .xms_go_done
         test    ah, ah
-        jz      .xms_go_done
+        jnz     .x15_cold
+.xms_go_done:
+        popf
+        jmp     far [cs:eng_entry]
+.x15_cold:
         cli
         cmp     byte [cs:int15_hooked], 1
         je      .xms_go_done
@@ -472,9 +488,13 @@ xms_entry_tramp:
         cmp     byte [cs:cur_tier], 1
         jae     .x15_cap
         mov     byte [cs:int15_hooked], 1
-        jmp     short .xms_go_done
+        jmp     .xms_go_done
 .x15_cap:
-        ; Save ALL caller registers around incumbent INT 15h/88h (CR5)
+        ; Save ALL caller registers around incumbent INT 15h/88h (CR5).
+        ; On 386+ (cur_tier >= 2), preserve full 32-bit EAX/EBX/ECX/EDX/ESI/EDI/EBP
+        ; so XMS 3.0 super-fns (AH=89h EDX, AH=8Fh EBX) never lose high 16 bits!
+        cmp     byte [cs:cur_tier], 2
+        jae     .x15_p32
         push    ax
         push    bx
         push    cx
@@ -482,6 +502,23 @@ xms_entry_tramp:
         push    si
         push    di
         push    bp
+        jmp     short .x15_pseg
+.x15_p32:
+        db      66h                     ; push eax
+        push    ax
+        db      66h                     ; push ebx
+        push    bx
+        db      66h                     ; push ecx
+        push    cx
+        db      66h                     ; push edx
+        push    dx
+        db      66h                     ; push esi
+        push    si
+        db      66h                     ; push edi
+        push    di
+        db      66h                     ; push ebp
+        push    bp
+.x15_pseg:
         push    ds
         push    es
         ; Query LIVE INT 15h AH=88h (after any post-CONFIG.SYS legacy drivers!)
@@ -525,6 +562,8 @@ xms_entry_tramp:
         mov     byte [cs:int15_hooked], 1   ; publish complete ONLY after IVT+header ready
         pop     es
         pop     ds
+        cmp     byte [cs:cur_tier], 2
+        jae     .x15_r32
         pop     bp
         pop     di
         pop     si
@@ -532,9 +571,23 @@ xms_entry_tramp:
         pop     cx
         pop     bx
         pop     ax
-.xms_go_done:
-        popf
-        jmp     far [cs:eng_entry]
+        jmp     .xms_go_done
+.x15_r32:
+        db      66h                     ; pop ebp
+        pop     bp
+        db      66h                     ; pop edi
+        pop     di
+        db      66h                     ; pop esi
+        pop     si
+        db      66h                     ; pop edx
+        pop     dx
+        db      66h                     ; pop ecx
+        pop     cx
+        db      66h                     ; pop ebx
+        pop     bx
+        db      66h                     ; pop eax
+        pop     ax
+        jmp     .xms_go_done
 
 %ifdef EMS
 ;----------------------------------------------------------------------------
@@ -732,11 +785,11 @@ cache_present:
         mov     es, [cs:eng_entry+2]
         mov     bx, [cs:eng_entry]
         mov     ax, [cs:cache_seg]
-        mov     [es:bx+12], ax          ; boot_cache_seg
+        mov     [es:bx+14], ax          ; boot_cache_seg
         mov     ax, [cs:cache_base_off]
-        mov     [es:bx+14], ax          ; boot_cache_off
+        mov     [es:bx+16], ax          ; boot_cache_off
         mov     ax, [cs:pin_pool_v]
-        mov     [es:bx+16], ax          ; boot_pin_pool (#73: 0 = no board-UMA pin)
+        mov     [es:bx+18], ax          ; boot_pin_pool (#73: 0 = no board-UMA pin)
         pop     es
         mov     byte [cs:cache_kept], 1
         ret
@@ -836,11 +889,11 @@ finalize_low:
         pop     es
         mov     word [cs:eng_entry], init_base
         mov     [cs:eng_entry+2], cs
-        ; Seed boot_recl_kb into engine header (boot_ext_kb while valid==0) so
-        ; cold AH=00h Version calls account for REMP384/OPTi deductions (CR5).
-        mov     ax, [cs:boot_recl_kb]
-        mov     [cs:init_base+8], ax
+        ; Seed immutable boot_recl_kb into engine header offset +12 (CR5).
+        mov     word [cs:init_base+8], 0
         mov     word [cs:init_base+10], 0
+        mov     ax, [cs:boot_recl_kb]
+        mov     [cs:init_base+12], ax
 %ifdef EMS
         call    ems_present             ; tier-0: place + probe the EMS blob (sets ems_kept + r_ems_end)
 %endif
@@ -1076,7 +1129,11 @@ do_init:
         pop     ds
         ; Record any REMP384/OPTi reclaimed KB so xms_entry_tramp deducts it from
         ; the live INT 15h AH=88h size captured on first non-Version XMS call.
+        ; AX == 0FFFFh signals a fatal shadow rollback failure (HR6): skip
+        ; uma_find completely so we never claim partially-restored UMA!
         mov     [cs:boot_recl_kb], dx
+        cmp     ax, 0FFFFh
+        je      .low
 .nochip:
 %endif
         mov     ax, [cs:sel_engpara]
@@ -1111,14 +1168,15 @@ do_init:
         rep     movsb
         pop     ds
 
-        ; --- eng_entry -> UMB:0 (seed boot_recl_kb for cold AH=00h; boot_ext_valid=0) ---
+        ; --- eng_entry -> UMB:0 (seed immutable boot_recl_kb at +12; valid=0) ---
         mov     ax, [cs:umb_seg]
         mov     word [cs:eng_entry], 0
         mov     [cs:eng_entry+2], ax
         mov     es, ax
-        mov     ax, [cs:boot_recl_kb]
-        mov     [es:8], ax              ; boot_recl_kb while boot_ext_valid == 0
+        mov     word [es:8], 0
         mov     word [es:10], 0
+        mov     ax, [cs:boot_recl_kb]
+        mov     [es:12], ax             ; immutable boot_recl_kb (CR5)
 
 %ifdef EMS
         call    ems_present             ; tier-0: place + probe the EMS blob in the UMB

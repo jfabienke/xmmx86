@@ -176,10 +176,10 @@ static void cache_calibrate(void)
     g_cache_cfg.speed_class = SPEED_UNKNOWN;
     g_cache_cfg.speed_x256  = 0;
 
-    /* Need a real fast reference (>=1 MB extended pool) and a board extent with
-     * room for two non-overlapping BIG blocks; below that there is nothing to
-     * measure. (No "return" -- fall through so the trace postcard still fires.) */
+    /* Need >= 2*BENCH_BIG (4 KB) of OWNED fast pool AND >= 2*BENCH_BIG of board
+     * extent so calibration copies never write past our owned fast extent (N2). */
     if (g_cache_cfg.fast_base_kb >= 1024UL &&
+        (unsigned long) g_cache_cfg.fast_size_kb * 1024UL >= 2UL * BENCH_BIG &&
         (unsigned long) g_cache_cfg.size_kb * 1024UL >= 2UL * BENCH_BIG) {
         unsigned long fastb  = g_cache_cfg.fast_base_kb * 1024UL;
         unsigned long boardb = g_cache_cfg.base_kb      * 1024UL;

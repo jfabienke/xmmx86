@@ -21,21 +21,46 @@ static int vdisk_sig_at(unsigned int seg, unsigned int off)
     return (p[0] == 'V' && p[1] == 'D' && p[2] == 'I' && p[3] == 'S' && p[4] == 'K');
 }
 
-/* Returns 1 if VDISK detected, 0 if absent, -1 if A20 failed (fail-closed MR3). */
-int xms_hma_vdisk_present(void)
+/* Returns 1 if VDISK detected (setting *free_base_kb to first-free KB per
+ * VCPI Appendix A.2, or 0xFFFFFFFFUL if invalid), 0 if absent, -1 if A20
+ * enter/leave failed (fail-closed MR3/CR1). */
+int xms_hma_vdisk_info(unsigned long *free_base_kb)
 {
     const unsigned int __far *ivt19 = (const unsigned int __far *) MK_FP(0x0000u, 0x0019u * 4u);
     unsigned int seg19 = ivt19[1];
     int found = 0;
-    if (seg19 != 0u && vdisk_sig_at(seg19, 0x0012u)) return 1;
+    unsigned long fkb = 0UL;
+
+    if (seg19 != 0u && vdisk_sig_at(seg19, 0x0012u)) {
+        /* VCPI Appendix A.2: 24-bit linear first-free address at seg19:002Ch */
+        const unsigned char __far *p = (const unsigned char __far *) MK_FP(seg19, 0x002Cu);
+        unsigned long addr = (unsigned long) p[0]
+                           | ((unsigned long) p[1] << 8)
+                           | ((unsigned long) p[2] << 16);
+        fkb = (addr >= 0x100000UL) ? ((addr + 1023UL) >> 10) : 0xFFFFFFFFUL;
+        if (free_base_kb) *free_base_kb = fkb;
+        return 1;
+    }
     {
         int saved_a20 = 0;
         unsigned char a20err = 0;
         if (!xms_a20_move_enter(&saved_a20, &a20err)) return -1;
-        if (vdisk_sig_at(0xFFFFu, 0x0013u)) found = 1;
+        if (vdisk_sig_at(0xFFFFu, 0x0013u)) {
+            /* VCPI Appendix A.2: 16-bit first-free KB at 10001Eh (FFFF:002Eh) */
+            const unsigned char __far *p = (const unsigned char __far *) MK_FP(0xFFFFu, 0x002Eu);
+            unsigned long kb = (unsigned long) p[0] | ((unsigned long) p[1] << 8);
+            fkb = (kb >= 1024UL) ? kb : 0xFFFFFFFFUL;
+            found = 1;
+        }
         if (!xms_a20_move_leave(saved_a20, &a20err)) return -1;
     }
+    if (free_base_kb) *free_base_kb = fkb;
     return found;
+}
+
+int xms_hma_vdisk_present(void)
+{
+    return xms_hma_vdisk_info(0);
 }
 #endif
 

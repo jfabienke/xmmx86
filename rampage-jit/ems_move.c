@@ -194,22 +194,41 @@ unsigned char ems_move(const ems_move_t *m, int exchange)
     unsigned long remaining;
     unsigned char st, rst;
     int           overlap, reverse;
+    int           pin_src = 0, pin_dst = 0;
 
     if (m->src_type > EMS_MEM_EXPANDED || m->dst_type > EMS_MEM_EXPANDED)
         return EMS_ERR_MEM_TYPE;
     if (m->length > 0x100000UL)    return EMS_ERR_LEN_TOO_LONG;
 
+    /* Pin active expanded handles BEFORE validation & chunk loop so a nested
+     * EMS dealloc + realloc between 512 B chunks cannot recycle the handle (N3). */
+    if (m->src_type == EMS_MEM_EXPANDED) {
+        st = ems_handle_pin(m->src_handle);
+        if (st != EMS_OK) return st;
+        pin_src = 1;
+    }
+    if (m->dst_type == EMS_MEM_EXPANDED &&
+        (!pin_src || m->dst_handle != m->src_handle)) {
+        st = ems_handle_pin(m->dst_handle);
+        if (st != EMS_OK) {
+            if (pin_src) ems_handle_unpin(m->src_handle);
+            return st;
+        }
+        pin_dst = 1;
+    }
+
     /* Validate both sides BEFORE length == 0 early exit (LIM 4.0 conformance). */
     st = validate_side(m->src_type, m->src_handle, m->src_offset, m->src_page_seg, m->length);
-    if (st != EMS_OK) return st;
+    if (st != EMS_OK) goto out_unpin;
     st = validate_side(m->dst_type, m->dst_handle, m->dst_offset, m->dst_page_seg, m->length);
-    if (st != EMS_OK) return st;
-    if (m->length == 0UL)          return EMS_OK;
+    if (st != EMS_OK) goto out_unpin;
+    if (m->length == 0UL) { st = EMS_OK; goto out_unpin; }
 
     /* Expanded operands require a valid non-zero EMS page frame! */
     if ((m->src_type == EMS_MEM_EXPANDED || m->dst_type == EMS_MEM_EXPANDED) &&
         ems_frame_segment() == 0u) {
-        return EMS_ERR_HARDWARE;
+        st = EMS_ERR_HARDWARE;
+        goto out_unpin;
     }
 
     /* LIM 4.0 0x94: if one side is conventional and overlaps the EMS page frame
@@ -221,12 +240,14 @@ unsigned char ems_move(const ems_move_t *m, int exchange)
         unsigned long cbase = (m->src_type == EMS_MEM_CONVENTIONAL)
             ? side_linear_base(EMS_MEM_CONVENTIONAL, m->src_page_seg, m->src_offset)
             : side_linear_base(EMS_MEM_CONVENTIONAL, m->dst_page_seg, m->dst_offset);
-        if (cbase < frame_end && cbase + m->length > frame_lin)
-            return EMS_ERR_CONV_EMS_OVL;
+        if (cbase < frame_end && cbase + m->length > frame_lin) {
+            st = EMS_ERR_CONV_EMS_OVL;
+            goto out_unpin;
+        }
     }
 
     overlap = regions_overlap(m, &reverse);
-    if (overlap && exchange) return EMS_ERR_EXCH_OVERLAP;   /* 97h */
+    if (overlap && exchange) { st = EMS_ERR_EXCH_OVERLAP; goto out_unpin; }   /* 97h */
 
 #ifndef __WATCOMC__
     ems_phys_snapshot(snap);                 /* host: single-shot snapshot */
@@ -321,7 +342,10 @@ unsigned char ems_move(const ems_move_t *m, int exchange)
 #else
     rst = ems_phys_restore(snap);            /* restore the caller's mapping  */
 #endif
-    if (st  != EMS_OK) return st;
-    if (rst != EMS_OK) return rst;
-    return overlap ? EMS_ERR_MOVE_OVERLAP : EMS_OK;
+    if (st  == EMS_OK && rst != EMS_OK) st = rst;
+    if (st  == EMS_OK && overlap)       st = EMS_ERR_MOVE_OVERLAP;
+out_unpin:
+    if (pin_dst) ems_handle_unpin(m->dst_handle);
+    if (pin_src) ems_handle_unpin(m->src_handle);
+    return st;
 }

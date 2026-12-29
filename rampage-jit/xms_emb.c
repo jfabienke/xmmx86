@@ -418,15 +418,13 @@ void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off, unsigned i
         cfg->base_kb = base;
     }
     cfg->fast_base_kb = (g_pool_base < 1088UL) ? 1088UL : g_pool_base;
-    /* On 286 (tier 1), 24-bit LOADALL wraps modulo 16 MB (16384 KB): clamp
-     * max_kb so cache_probe_extent never writes past 16 MB onto IVT 0000:0000! */
-#if XMM_TIER == 1
+    cfg->fast_size_kb = (g_pool_end > cfg->fast_base_kb) ? (g_pool_end - cfg->fast_base_kb) : 0UL;
+    /* ISA RAM boards AND 286/386SX systems have a 24-bit (16 MB = 16384 KB)
+     * physical address ceiling regardless of instruction-set tier: clamp max_kb
+     * on BOTH tier 1 and tier 2 so probing never wraps onto IVT 0000:0000 (N2)! */
     if (cfg->base_kb >= 16384UL) cfg->max_kb = 0UL;
     else if (CACHE_MAX_KB > 16384UL - cfg->base_kb) cfg->max_kb = 16384UL - cfg->base_kb;
     else cfg->max_kb = CACHE_MAX_KB;
-#else
-    cfg->max_kb       = CACHE_MAX_KB;
-#endif
     cfg->size_kb      = 0;
     cfg->board_pages  = 0;
     cfg->pin_pool     = pin_pool;
@@ -437,15 +435,17 @@ void cache_drive_seed(unsigned int cache_seg, unsigned int cache_off, unsigned i
         unsigned char a20err = 0;
         int saved_a20 = 0;
         if (xms_a20_move_enter(&saved_a20, &a20err)) {
-            unsigned int  sh;
-            unsigned char se   = 0;
-            unsigned long slin = 0;
-            if (xms_emb_alloc(1UL, &sh, &se)) {
-                if (xms_emb_lock(sh, &slin, &se)) {
-                    g_xfer_self_test((uint32_t) slin);
-                    xms_emb_unlock(sh, &se);
+            if (!g_xfer_fast()) {
+                unsigned int  sh;
+                unsigned char se   = 0;
+                unsigned long slin = 0;
+                if (xms_emb_alloc(1UL, &sh, &se)) {
+                    if (xms_emb_lock(sh, &slin, &se)) {
+                        g_xfer_self_test((uint32_t) slin);
+                        xms_emb_unlock(sh, &se);
+                    }
+                    xms_emb_free(sh, &se);
                 }
-                xms_emb_free(sh, &se);
             }
             seed();                      /* blob probes + calibrates the board   */
             if (!xms_a20_move_leave(saved_a20, &a20err)) {

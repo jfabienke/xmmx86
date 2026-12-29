@@ -271,7 +271,7 @@ unsigned int chipset_umb_provision(unsigned int excl_seg, unsigned int excl_para
 #ifdef PCI_CHIP
                 if (cs == &ops_pci && nsnap >= 0) {
                     if (!pci_group_restore(g_pci_snap, nsnap))
-                        return 0;                       /* PCI restore failed: abort cleanly (HR6) */
+                        return 0xFFFFu;                 /* fatal PCI rollback fail -> stub skips uma_find (HR6) */
                 } else
 #endif
                 if (suntac_saved) {

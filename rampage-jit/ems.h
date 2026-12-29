@@ -221,6 +221,9 @@ unsigned char ems_total_handles(unsigned int *total);                   /* 54h/0
  * the caller's mapping while it borrows windows; also the core of 4Eh. */
 void          ems_phys_snapshot(unsigned int out_pages[EMS_PHYS_PAGES]);
 unsigned char ems_phys_restore(const unsigned int pages[EMS_PHYS_PAGES]);
+/* Pin/unpin an EMS handle across interruptible fn 57h Move chunks (N3). */
+unsigned char ems_handle_pin(unsigned int handle);
+void          ems_handle_unpin(unsigned int handle);
 
 /* 58h: number of mappable physical pages (the page-frame windows). The array of
  * {segment, page#} entries is built from ems_frame_segment() in the dispatcher. */

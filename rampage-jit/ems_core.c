@@ -37,6 +37,7 @@ static unsigned int  g_free;                  /* free board pages              *
 /*--- handle table (handle 0 reserved) --------------------------------------*/
 static struct {
     unsigned char used;
+    unsigned char busy;    /* active fn 57h Move pin count (N3 IRQ safety)   */
     unsigned int  count;   /* logical pages owned                            */
     unsigned int  first;   /* head of the board-page chain / NIL             */
     unsigned char saved;   /* a page-map snapshot is held                    */
@@ -102,6 +103,7 @@ void ems_init(void)
     }
     for (i = 0; i < EMS_MAX_HANDLES; i++) {
         g_handle[i].used  = 0;
+        g_handle[i].busy  = 0;
         g_handle[i].count = 0;
         g_handle[i].first = EMS_NIL;
         g_handle[i].saved = 0;
@@ -183,6 +185,7 @@ unsigned char ems_alloc(unsigned int pages, unsigned int *handle)
     }
 
     g_handle[h].used  = 1;
+    g_handle[h].busy  = 0;
     g_handle[h].count = pages;
     g_handle[h].saved = 0;
     clear_name(h);
@@ -244,6 +247,7 @@ unsigned char ems_dealloc(unsigned int handle)
     EMS_LOCK(flags);
 
     if (!handle_ok(handle))     { EMS_UNLOCK(flags); return EMS_ERR_INVALID_HANDLE; }
+    if (g_handle[handle].busy)  { EMS_UNLOCK(flags); return EMS_ERR_INTERNAL; }     /* N3: pinned by active 57h Move */
     if (g_handle[handle].saved) { EMS_UNLOCK(flags); return EMS_ERR_SAVE_MAP; }      /* LIM 3.2/4.0: 0x86 */
 
     /* Unmap any physical window currently pointing at a page owned by this handle
@@ -491,6 +495,24 @@ unsigned char ems_phys_restore(const unsigned int pages[EMS_PHYS_PAGES])
         if (rc != EMS_OK) return rc;
     }
     return EMS_OK;
+}
+
+unsigned char ems_handle_pin(unsigned int handle)
+{
+    EMS_LOCK(flags);
+    if (!handle_ok(handle)) { EMS_UNLOCK(flags); return EMS_ERR_INVALID_HANDLE; }
+    if (g_handle[handle].busy == 0xFFu) { EMS_UNLOCK(flags); return EMS_ERR_INTERNAL; }
+    g_handle[handle].busy++;
+    EMS_UNLOCK(flags);
+    return EMS_OK;
+}
+
+void ems_handle_unpin(unsigned int handle)
+{
+    EMS_LOCK(flags);
+    if (handle_ok(handle) && g_handle[handle].busy > 0u)
+        g_handle[handle].busy--;
+    EMS_UNLOCK(flags);
 }
 
 /*============================================================================

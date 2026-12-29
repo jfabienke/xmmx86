@@ -72,27 +72,24 @@ static void          cfg22_wr(unsigned char reg, unsigned char v) { if (g_ncsim_
 
 unsigned int dma_mark_noncacheable(unsigned long base_kb, unsigned long size_kb)
 {
-    /* Round base_kb DOWN to 64 KB boundary so non-64KB-aligned top-of-RAM
-     * reserves are still covered cleanly by the boundary register. */
-    unsigned long base_u = base_kb >> 6;
     unsigned char r40, r48, r09;
 
-    /* Reject 0xFF (255) as well: on SCAT/Forex, 0xFF means NC-disabled AND is
-     * indistinguishable from a floating open bus on readback (HR9). */
-    if (size_kb == 0UL || base_u == 0UL || base_u >= 255UL) return 0;
+    if (size_kb == 0UL || base_kb == 0UL) return 0;
 
     /* C&T SCAT (82C235/82C236): exact versions {0x01, 0x04, 0x13} matching
      * ck286.c ct_scat_probe() + reg 0x48 != 0xFF -> boundary reg 0x1C (64 KB).
-     * Verify readback matches before reporting success (HR9). */
+     * Apply sentinel check in SCAT's native 64 KB units (0xFF = disabled/open bus, HR9/N5). */
     r40 = cfg22_rd(0x40);
     r48 = cfg22_rd(0x48);
     if ((r40 == 0x01 || r40 == 0x04 || r40 == 0x13) && r48 != 0xFF) {
+        unsigned long base_u = base_kb >> 6;
+        if (base_u == 0UL || base_u >= 255UL) return 0;
         cfg22_wr(0x1C, (unsigned char) base_u);
         return (cfg22_rd(0x1C) == (unsigned char) base_u) ? 1u : 0u;
     }
 
     /* Forex FRX36C300: reg 0x09 & 0xE0 == 0xC0 -> boundary reg 0x15 (1 MB units).
-     * Verify readback matches before reporting success (HR9). */
+     * Apply sentinel check in Forex's native 1 MB units so 16320 KB -> 0x0F works (N5)! */
     r09 = cfg22_rd(0x09);
     if (r09 != 0xFF && (r09 & 0xE0) == 0xC0) {
         unsigned long mb = base_kb >> 10;

@@ -95,8 +95,8 @@ static void fast_path_ensure(void)
     flags = xc_irq_save_cli();
     if (!g_fast_tested && xms_emb_alloc(1UL, &sh, &e)) {
         if (xms_emb_lock(sh, &lin, &e)) {
-            g_fast_tested = 1;
-            g_xfer_self_test((uint32_t) lin);       /* sets g_fast iff proven */
+            if (g_xfer_self_test((uint32_t) lin))
+                g_fast_tested = 1;                  /* CR1: set only when self-test succeeds */
             xms_emb_unlock(sh, &e);
         }
         xms_emb_free(sh, &e);
@@ -385,43 +385,71 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
      * 24-bit LOADALL addresses never wrap modulo 16 MB into conventional RAM. */
     if (caps.cpu == GXFER_CPU_286 && kb > 15360UL) kb = 15360UL;
 
-    /* Reserve the 64 KB HMA (1024..1088 KB, physical 0x100000..0x10FFFF) out of
-     * the EMB pool so neither fast_path_ensure() nor EMB handle 1 ever overlaps
-     * live DOS=HIGH! */
+#ifdef DMA_NIC
+    /* Layer 1 hole guard (N4): apply E801/88h hole-honoring ceiling BEFORE any
+     * mover self-test or pool carving so probes NEVER touch a 15-16 MB hole! */
+    if (kb > 0UL) kb = ext_hole_honoring_kb(kb);
+#endif
+
+    /* Establish bottom-up VDISK ownership BEFORE reserving HMA, running any
+     * mover proof, or publishing EMBs (CR1 / VCPI Appendix A.2). */
+#if defined(__WATCOMC__)
+    if (can_reach_ext && kb > 0UL) {
+        unsigned long vdisk_free_kb = 0UL;
+        int vd = xms_hma_vdisk_info(&vdisk_free_kb);
+        if (vd < 0) return 0;                   /* A20 failure during VDISK check (HR3/CR1) */
+        if (vd > 0) {
+            unsigned long pool_end_kb = emb_base + kb;
+            hma_exists = 0;                     /* HMA (100000h) belongs to VDISK */
+            xms_hma_init(hmamin_kb, 0);
+            if (vdisk_free_kb >= emb_base && vdisk_free_kb < pool_end_kb) {
+                emb_base = vdisk_free_kb;       /* exclude entire bottom-up VDISK span */
+                kb       = pool_end_kb - vdisk_free_kb;
+            } else {
+                kb = 0UL;                       /* VDISK consumes all ext RAM or invalid */
+            }
+        } else {
+            hma_exists = (kb >= 64UL) ? 1 : 0;
+            xms_hma_init(hmamin_kb, hma_exists);
+            if (hma_exists) {
+                emb_base += 64UL;
+                kb       -= 64UL;
+            }
+        }
+    } else {
+        hma_exists = 0;
+        xms_hma_init(hmamin_kb, 0);
+    }
+#else
     hma_exists = (can_reach_ext && kb >= 64UL) ? 1 : 0;
     xms_hma_init(hmamin_kb, hma_exists);
     if (hma_exists) {
         emb_base += 64UL;
         kb       -= 64UL;
     }
+#endif
 
 #if defined(__WATCOMC__)
     /* Prove the CPU-native fast mover non-destructively at the TOP of our
-     * INT 15h/88h-owned extended pool (strictly below the top-down ceiling AND
-     * away from any bottom-up VDISK allocation at 100000h). Only run when no
-     * VDISK signature is present (CR1), and propagate A20 restore failure (HR3). */
-    if (kb > 0UL && !g_fast_tested && xms_hma_vdisk_present() == 0) {
+     * verified, hole-clamped, VDISK-excluded extended pool (CR1/N4). Propagate
+     * any A20 restore failure cleanly out of xms_driver_init() (HR3)! */
+    if (kb > 0UL && !g_fast_tested) {
         unsigned char a20e = 0;
         int saved_a20 = 0;
         uint32_t top_scratch = (uint32_t)((emb_base + kb) * 1024UL - 16UL);
-        if (xms_a20_move_enter(&saved_a20, &a20e)) {
+        if (!xms_a20_move_enter(&saved_a20, &a20e)) return 0;
+        {
             int proved = g_xfer_self_test(top_scratch);
-            int a20_ok = xms_a20_move_leave(saved_a20, &a20e);
-            if (proved && a20_ok) g_fast_tested = 1;
-            else                  g_fast_tested = 0;
+            if (!xms_a20_move_leave(saved_a20, &a20e)) {
+                g_fast_tested = 0;
+                return 0;                       /* HR3: never succeed after A20 restore fail */
+            }
+            if (proved) g_fast_tested = 1;
         }
     }
 #endif
 
 #ifdef DMA_NIC
-    /* Layer 1 hole guard: clamp total extended memory (HMA + EMB) to a
-     * hole-honoring extent before carving XDMABUF from the top. */
-    {
-        unsigned long total_kb = (hma_exists ? 64UL : 0UL) + kb;
-        unsigned long clamped  = ext_hole_honoring_kb(total_kb);
-        kb = (clamped > (hma_exists ? 64UL : 0UL))
-             ? (clamped - (hma_exists ? 64UL : 0UL)) : 0UL;
-    }
     if (kb > (unsigned long) DMA_NIC_RESERVE_KB) {
         unsigned long top_phys = (emb_base + kb) * 1024UL;
         if (top_phys <= DMA_ISA_MAX_PHYS) {
@@ -429,10 +457,9 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
             unsigned long base_ph = top_phys - size;
             int dram_ok   = 1;
             int probe_ran = 0;
-            /* Layer 2 hole guard (386+ only): distinguish an unavailable probe
-             * (probe_ran == 0) from a confirmed open-bus / hole failure
-             * (probe_ran == 1 && dram_ok == 0). Confirmed bad addresses are
-             * excluded from BOTH DMA and XMS EMB allocators! */
+            int a20_ok    = 1;
+            /* Layer 2 hole guard (386+ only): keep confirmed DRAM verdict
+             * independent of A20 restore status so bad spans stay excluded (N4). */
             if (caps.cpu >= GXFER_CPU_386_PLUS) {
                 unsigned char a20e = 0;
                 int saved_a20 = 0;
@@ -440,7 +467,8 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
                 if (xms_a20_move_enter(&saved_a20, &a20e)) {
 #if defined(__WATCOMC__)
                     if (!g_fast_tested) {
-                        g_fast_tested = g_xfer_self_test((uint32_t)(top_phys - 16UL)) ? 1 : 0;
+                        if (g_xfer_self_test((uint32_t)(top_phys - 16UL)))
+                            g_fast_tested = 1;
                     }
                     if (g_xfer_fast()) {
                         probe_ran = 1;
@@ -456,21 +484,22 @@ int xms_driver_init(unsigned int hmamin_kb, unsigned int num_handles)
                         dram_ok   = dma_span_is_dram(base_ph, size);
                     }
 #endif
-                    if (!xms_a20_move_leave(saved_a20, &a20e)) {
-                        dram_ok   = 0;
-                        probe_ran = 0;
-                    }
+                    a20_ok = xms_a20_move_leave(saved_a20, &a20e);
+                } else {
+                    a20_ok = 0;
                 }
             }
+            if (probe_ran && !dram_ok) {
+                /* Confirmed open-bus / memory hole: ALWAYS exclude from EMBs (N4)! */
+                kb -= (unsigned long) DMA_NIC_RESERVE_KB;
+            }
+            if (!a20_ok) return 0;              /* HR3: propagate A20 restore failure */
             if (dram_ok) {
                 unsigned int nc_ok;
                 dma_pool_init(base_ph, size);
                 nc_ok = dma_mark_noncacheable((emb_base + kb) - DMA_NIC_RESERVE_KB,
                                               (unsigned long) DMA_NIC_RESERVE_KB);
                 dma_set_nc_active((int) nc_ok);
-                kb -= (unsigned long) DMA_NIC_RESERVE_KB;
-            } else if (probe_ran) {
-                /* Confirmed open-bus / memory hole: exclude from XMS EMBs too! */
                 kb -= (unsigned long) DMA_NIC_RESERVE_KB;
             }
         }

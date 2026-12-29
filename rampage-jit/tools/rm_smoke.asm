@@ -141,14 +141,17 @@ harness_start:
         mov     si, msg_banner
         call    ser_puts
 
-        ; --- TEST 1: C6 + MR2: test EACH malformed /CLAIM= variant in isolation! ---
-        mov     si, cmd_bad_1           ; /CLAIM=D00-E000 (short hex)
+        ; --- TEST 1: C6 + MR2: test bare /CLAIM=D00-E000 AND all 3 bad variants in isolation ---
+        mov     si, cmd_bad_bare        ; bare /CLAIM=D00-E000 (no /CLAIM=0-0): 0D00:0000 MUST stay 0xCAFE
+        call    test_bad_claim_bare
+        jc      .c6_fail
+        mov     si, cmd_bad_1           ; /CLAIM=0-0 /CLAIM=D00-E000 (must not override 0-0)
         call    test_bad_claim
         jc      .c6_fail
-        mov     si, cmd_bad_2           ; /CLAIM=D000-E0000 (5-digit hex)
+        mov     si, cmd_bad_2           ; /CLAIM=0-0 /CLAIM=D000-E0000 (5-digit hex)
         call    test_bad_claim
         jc      .c6_fail
-        mov     si, cmd_bad_3           ; /CLAIM=D000-D000 (nonzero empty range)
+        mov     si, cmd_bad_3           ; /CLAIM=0-0 /CLAIM=D000-D000 (nonzero empty range)
         call    test_bad_claim
         jc      .c6_fail
         mov     si, msg_c6_ok
@@ -171,10 +174,10 @@ harness_start:
         mov     ax, 0x2000
         call    call_driver_init
 
-        ; --- TEST 2: C2 resident-end >= 3800h + poison reclaimed tail with 0xCC ---
+        ; --- TEST 2: C2 resident-end >= 3900h + poison reclaimed tail with 0xCC ---
         cmp     word [rh_end_seg], 0x2000
         jne     .c2_fail
-        cmp     word [rh_end_off], 0x3800
+        cmp     word [rh_end_off], 0x3900
         jb      .c2_fail
         ; Simulate DOS reclaiming [2000:rh_end_off .. 2000:FFFF] by filling 0xCC (INT 3)
         push    es
@@ -335,7 +338,8 @@ harness_start:
         cmp     bl, 0xA6
         jne     .cr1_fail
 
-        ; Read adjacent H2[0..15] -> conv_dst and verify it is NOT self-test pat!
+        ; Read adjacent H2[0..15] -> conv_dst (with ES=0 explicitly, MR7!) and
+        ; verify BOTH: (1) != selftest_pat AND (2) == untouched zeroed RAM!
         mov     dword [mv_len], 16
         mov     ax, [handles+2]         ; H2 (adjacent handle)
         mov     word  [mv_sh], ax
@@ -348,12 +352,21 @@ harness_start:
         call    far [xms_fp]
         cmp     ax, 1
         jne     .cr1_fail
+        xor     ax, ax
+        mov     es, ax                  ; CRITICAL (MR7): INT 2Fh/4310h left ES=2000h!
         mov     si, conv_dst
         mov     di, selftest_pat
         mov     cx, 16
         cld
         repe    cmpsb
         je      .cr1_fail               ; FAIL if H2[0..15] == self-test pattern!
+        mov     cx, 16
+        xor     bx, bx
+.vfy_h2_zero:
+        cmp     byte [conv_dst+bx], 0   ; fresh QEMU extended RAM is zero -> untouched!
+        jne     .cr1_fail
+        inc     bx
+        loop    .vfy_h2_zero
 
         ;   (b) Fill conv_src[0..63] = 0x30+i, Move conv_src -> H1:0 (len 64)
         mov     cx, 64
@@ -546,7 +559,7 @@ harness_start:
 
         o32 sgdt [check_gdtr]
         o32 lgdt [saved_gdtr]
-        cmp     word  [check_gdtr+0], 0x0017       ; GDTR limit preserved (MR7!)
+        cmp     word  [check_gdtr+0], 0x002F       ; distinct GDTR limit != private 0x0017 (MR7!)
         jne     .gdt_fail
         cmp     dword [check_gdtr+2], 0x01234560   ; 32-bit GDTR base preserved!
         jne     .gdt_fail
@@ -646,6 +659,49 @@ harness_start:
         cli
         hlt
 
+; Bare /CLAIM=D00-E000 test (no /CLAIM=0-0): must NOT touch 0D00:0000!
+test_bad_claim_bare:
+        push    si
+        call    restore_bios_ivt
+        push    ds
+        push    es
+        mov     ax, 0x2000
+        mov     ds, ax
+        mov     ax, 0x3000
+        mov     es, ax
+        xor     si, si
+        xor     di, di
+        mov     cx, 0x8000
+        cld
+        rep     movsw
+        pop     es
+        pop     ds
+        push    es
+        mov     ax, 0x0D00
+        mov     es, ax
+        mov     word [es:0], 0xCAFE
+        pop     es
+        pop     si
+        mov     [rh_cmd_off], si
+        mov     word [rh_cmd_seg], 0
+        mov     word [rh_end_off], 0
+        mov     word [rh_end_seg], 0
+        mov     ax, 0x3000
+        call    call_driver_init
+        call    restore_bios_ivt
+        push    es
+        mov     ax, 0x0D00
+        mov     es, ax
+        mov     ax, [es:0]
+        pop     es
+        cmp     ax, 0xCAFE
+        jne     .tbcb_fail
+        clc
+        ret
+.tbcb_fail:
+        stc
+        ret
+
 ; Test one malformed /CLAIM= string (DS:SI) on a fresh 3000:0000 driver copy.
 ; Returns CF=0 if 0D00:0000 untouched AND driver fell back to low load (no bogus UMB).
 test_bad_claim:
@@ -679,7 +735,7 @@ test_bad_claim:
         mov     ax, 0x3000
         call    call_driver_init
         call    restore_bios_ivt
-        ; Verify 0D00:0000 sentinel intact AND resident-end stays full low (>= 3800h)
+        ; Verify 0D00:0000 sentinel intact AND resident-end stays full low (>= 3900h)
         push    es
         mov     ax, 0x0D00
         mov     es, ax
@@ -689,7 +745,7 @@ test_bad_claim:
         jne     .tbc_fail
         cmp     word [rh_end_seg], 0x3000
         jne     .tbc_fail
-        cmp     word [rh_end_off], 0x3800
+        cmp     word [rh_end_off], 0x3900
         jb      .tbc_fail
         clc
         ret
@@ -799,7 +855,7 @@ h_emb       dw 0
 fail_cnt    dw 0
 handles     times 32 dw 0
 
-test_gdtr   dw 0x0017
+test_gdtr   dw 0x002F
             dd 0x01234560
 saved_gdtr  times 6 db 0
 check_gdtr  times 6 db 0
@@ -818,10 +874,11 @@ rh_end_seg dw   0
 rh_cmd_off dw   0
 rh_cmd_seg dw   0
 
-cmd_low    db "XMMX86.SYS /CLAIM=0-0", 13, 10, 0
-cmd_bad_1  db "XMMX86.SYS /CLAIM=0-0 /CLAIM=D00-E000", 13, 10, 0
-cmd_bad_2  db "XMMX86.SYS /CLAIM=0-0 /CLAIM=D000-E0000", 13, 10, 0
-cmd_bad_3  db "XMMX86.SYS /CLAIM=0-0 /CLAIM=D000-D000", 13, 10, 0
+cmd_low      db "XMMX86.SYS /CLAIM=0-0", 13, 10, 0
+cmd_bad_bare db "XMMX86.SYS /CLAIM=D00-E000", 13, 10, 0
+cmd_bad_1    db "XMMX86.SYS /CLAIM=0-0 /CLAIM=D00-E000", 13, 10, 0
+cmd_bad_2    db "XMMX86.SYS /CLAIM=0-0 /CLAIM=D000-E0000", 13, 10, 0
+cmd_bad_3    db "XMMX86.SYS /CLAIM=0-0 /CLAIM=D000-D000", 13, 10, 0
 
 mv_len  dd 0
 mv_sh   dw 0
@@ -835,7 +892,7 @@ conv_dst times 64 db 0
 msg_banner      db "=== XMMX86 Hardened Real-Mode QEMU Test (SS=5000 != CS=2000) ===", 13, 10, 0
 msg_c6_ok       db "  PASS  C6+MR2: All 3 bad /CLAIM= variants rejected in isolation", 13, 10, 0
 msg_c6_fail     db "  FAIL  C6+MR2: Bad /CLAIM= corrupted RAM or claimed UMB!", 13, 10, 0
-msg_c2_ok       db "  PASS  C2: Low-load resident-end >= 3800h + reclaimed tail poisoned 0xCC", 13, 10, 0
+msg_c2_ok       db "  PASS  C2: Low-load resident-end >= 3900h + reclaimed tail poisoned 0xCC", 13, 10, 0
 msg_c2_fail     db "  FAIL  C2: Low-load resident-end truncated!", 13, 10, 0
 msg_abi_ok      db "  PASS  ABI: INT 2Fh 4300/4310 -> ES=2000h + EB 03 90 90 90 header", 13, 10, 0
 msg_abi_fail    db "  FAIL  ABI: INT 2Fh segment or hook header mismatch!", 13, 10, 0

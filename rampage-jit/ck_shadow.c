@@ -1065,9 +1065,10 @@ static int c17_shadow_set(int region, int mode)
         if (region < 4) r0 &= (unsigned char)~SIS_R0_CEN;    /* drop C (coarse: also drops D) */
         else            r0 &= (unsigned char)~SIS_R0_128K;   /* drop the 128K D extension     */
     } else {
-        /* If enabling C while CEN was clear, clear any stale pre-set 128K bit
-         * so C-only enable never activates an unchecked D region (HR6)! */
-        if (region < 4 && !(r0 & SIS_R0_CEN))
+        /* If enabling C while shadow was NOT already active (CEN==0 OR RDEN==0),
+         * clear any stale pre-set 128K bit so C-only enable never activates an
+         * unchecked D region (HR6)! */
+        if (region < 4 && (!(r0 & SIS_R0_CEN) || !(r1 & SIS_R1_RDEN)))
             r0 &= (unsigned char)~SIS_R0_128K;
         r0 |= SIS_R0_CEN;                                    /* enable C shadow               */
         if (region >= 4) r0 |= SIS_R0_128K;                  /* extend to 128K for D          */

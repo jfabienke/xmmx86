@@ -59,6 +59,7 @@ struct cache_cfg {
     unsigned long max_kb;                                    /* engine writes: probe search bound */
     unsigned long size_kb;                                   /* SEED writes:   probed extent size */
     unsigned long fast_base_kb;                              /* engine writes: fast pool base (latency ref) */
+    unsigned long fast_size_kb;                              /* engine writes: owned fast pool length (N2) */
     unsigned long bench_dst;                                 /* SEED writes:   copy() dst linear */
     unsigned long bench_src;                                 /* SEED writes:   copy() src linear */
     unsigned int  bench_len;                                 /* SEED writes:   copy() byte count */
